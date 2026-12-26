@@ -156,6 +156,7 @@ struct SessionEntry {
 }
 
 struct SessionShared {
+    activity_filter: comgu_jobs::presentation::ActivityFilter,
     suppress_activity: AtomicBool,
     state: Mutex<SessionState>,
     changed: Condvar,
@@ -179,7 +180,12 @@ struct JobSlot {
     summary: HeadTailBuffer,
 }
 
-fn safe_summary(buffer: &HeadTailBuffer, suppressed: bool, live: bool) -> String {
+fn safe_summary(
+    filter: &comgu_jobs::presentation::ActivityFilter,
+    buffer: &HeadTailBuffer,
+    suppressed: bool,
+    live: bool,
+) -> String {
     if suppressed {
         return comgu_jobs::presentation::REDACTED.into();
     }
@@ -193,7 +199,7 @@ fn safe_summary(buffer: &HeadTailBuffer, suppressed: bool, live: bool) -> String
     }
     let bytes = buffer.to_bytes_with_omission_marker();
     let text = String::from_utf8_lossy(&bytes);
-    if comgu_jobs::presentation::sensitive(&text) {
+    if filter.display(&text) == comgu_jobs::presentation::REDACTED {
         return comgu_jobs::presentation::REDACTED.into();
     }
     let visible = if live {
@@ -214,6 +220,7 @@ impl comgu_jobs::activity::OutputObserver for SessionShared {
             .or(state.scoped_summary.as_ref())?;
         Some((
             safe_summary(
+                &self.activity_filter,
                 summary,
                 self.suppress_activity.load(Ordering::Acquire),
                 matches!(state.status, ExecStatus::Running),
@@ -810,6 +817,7 @@ impl ExecManager {
             .as_ref()
             .map(|buffer| {
                 safe_summary(
+                    &entry.shared.activity_filter,
                     buffer,
                     entry.shared.suppress_activity.load(Ordering::Acquire),
                     false,
@@ -994,10 +1002,19 @@ impl ExecManager {
             )
         })?;
         drop(claim);
+        let activity_filter = self
+            .activity_outputs
+            .as_ref()
+            .map(|o| o.filter())
+            .unwrap_or_default();
+        let command = activity_filter.display(&display_command);
+        let cwd = activity_filter.display(&display_cwd);
         let shared = Arc::new(SessionShared {
-            suppress_activity: AtomicBool::new(comgu_jobs::presentation::sensitive(
-                &display_command,
-            )),
+            suppress_activity: AtomicBool::new(
+                command == comgu_jobs::presentation::REDACTED
+                    || cwd == comgu_jobs::presentation::REDACTED,
+            ),
+            activity_filter: activity_filter.clone(),
             state: Mutex::new(SessionState {
                 output: HeadTailBuffer::new(self.config.output_limit),
                 status: ExecStatus::Running,
@@ -1027,8 +1044,8 @@ impl ExecManager {
         if let Some(jobs) = &self.jobs {
             let key = format!("exec-{}-{}", self.nonce, id);
             let payload = serde_json::json!({
-                "command": comgu_jobs::presentation::display(&display_command),
-                "cwd": comgu_jobs::presentation::display(&display_cwd),
+                "command": command,
+                "cwd": cwd,
             })
             .to_string();
             let request = SubmitRequest::new(key, EXEC_COMMAND_KIND, EffectClass::SideEffecting)
@@ -1251,6 +1268,7 @@ fn run_session(
     shared.changed.notify_all();
     if let (Some(recorder), Some(job)) = (options.recorder, job) {
         let summary = safe_summary(
+            &shared.activity_filter,
             &job.summary,
             shared.suppress_activity.load(Ordering::Acquire),
             false,
@@ -1555,18 +1573,23 @@ mod tests {
 
     #[test]
     fn transcript_snapshot_does_not_drain_or_publish_partial_sensitive_lines() {
+        let filter =
+            comgu_jobs::presentation::ActivityFilter::new(|text| text.contains("example-value"));
+        let mut secret = HeadTailBuffer::new(4096);
+        secret.push(b"example-value\n");
+        assert_eq!(safe_summary(&filter, &secret, false, false), "[redacted]");
         let mut buf = HeadTailBuffer::new(4096);
         buf.push(b"line one\nsecond incomplete");
-        assert_eq!(safe_summary(&buf, false, true), "line one\n");
-        assert_eq!(safe_summary(&buf, false, true), "line one\n");
+        assert_eq!(safe_summary(&filter, &buf, false, true), "line one\n");
+        assert_eq!(safe_summary(&filter, &buf, false, true), "line one\n");
         buf.push(b" Authorization: Bearer clipped\n");
-        assert_eq!(safe_summary(&buf, false, false), "[redacted]");
+        assert_eq!(safe_summary(&filter, &buf, false, false), "[redacted]");
         let mut bounded = HeadTailBuffer::new(16);
         bounded.push(b"one-secret-echo-may-span-the-middle");
-        let txt = safe_summary(&bounded, false, false);
+        let txt = safe_summary(&filter, &bounded, false, false);
         assert!(txt.contains("bytes omitted"));
         assert!(!txt.contains("one-secret"));
-        assert_eq!(safe_summary(&bounded, true, false), "[redacted]");
+        assert_eq!(safe_summary(&filter, &bounded, true, false), "[redacted]");
     }
 
     #[test]

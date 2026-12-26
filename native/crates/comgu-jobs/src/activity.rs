@@ -32,9 +32,18 @@ type WeakObserver = std::sync::Weak<dyn OutputObserver>;
 #[derive(Clone, Default)]
 pub struct OutputRegistry(
     std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, WeakObserver>>>,
+    pub(crate) crate::presentation::ActivityFilter,
 );
 
 impl OutputRegistry {
+    pub fn with_filter(mut self, filter: crate::presentation::ActivityFilter) -> Self {
+        self.1 = filter;
+        self
+    }
+
+    pub fn filter(&self) -> crate::presentation::ActivityFilter {
+        self.1.clone()
+    }
     pub fn attach(&self, id: &str, observer: &std::sync::Arc<dyn OutputObserver>) {
         if let Ok(mut rows) = self.0.lock() {
             rows.retain(|_, entry| entry.strong_count() != 0);

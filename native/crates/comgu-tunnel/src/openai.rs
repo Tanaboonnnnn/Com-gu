@@ -76,6 +76,11 @@ impl OpenAiApiKey {
         }
     }
 
+    /// Match accidental disclosure without exporting the credential into a
+    /// display DTO or requiring a vault read to render a history row.
+    pub fn appears_in(&self, text: &str) -> bool {
+        text.contains(self.0.as_str())
+    }
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }

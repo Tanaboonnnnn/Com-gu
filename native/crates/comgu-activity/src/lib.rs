@@ -9,7 +9,7 @@ use std::path::Path;
 
 use comgu_jobs::JobRecord;
 use comgu_jobs::activity::{ACTIVITY_PAGE_LIMIT, ActivityList, ActivityReader, ActivitySummary};
-use comgu_jobs::presentation::{REDACTED, display};
+use comgu_jobs::presentation::{ActivityFilter, REDACTED};
 use comgu_local_control::activity::{
     ACTIVITY_COMMAND_LIMIT, ActivityError, ActivityJobDetail, ActivityJobSummary, ActivityListData,
 };
@@ -25,16 +25,22 @@ pub fn handle_with_outputs(
     request: &Request,
     outputs: Option<&comgu_jobs::activity::OutputRegistry>,
 ) -> Reply {
+    let filter = outputs.map(|r| r.filter()).unwrap_or_default();
     match request.method {
         Method::ActivityList => match list(profile, ACTIVITY_PAGE_LIMIT) {
-            Ok(data) => Reply::ActivityList(data),
+            Ok(mut data) => {
+                for row in data.running.iter_mut().chain(&mut data.history) {
+                    row.preview = filter.display(&row.preview).into_owned();
+                }
+                Reply::ActivityList(data)
+            }
             Err(error) => Reply::ActivityError(error),
         },
         Method::ActivityDetail => {
             let Some(id) = request.job_id.as_deref() else {
                 return Reply::ActivityError(ActivityError::Invalid);
             };
-            match detail(profile, id) {
+            match filtered_detail(profile, id, &filter) {
                 Ok(mut detail) => {
                     // Durable lookup above established the profile and job ID. Never
                     // load PTY state for old, malformed, foreign or settled rows.
@@ -43,11 +49,15 @@ pub fn handle_with_outputs(
                         && let Some((txt, truncated)) = outputs.and_then(|r| r.snapshot(id))
                         && txt.len() <= comgu_local_control::activity::ACTIVITY_OUTPUT_LIMIT
                     {
-                        execution.combined_output = Some(if execution.command == REDACTED {
-                            REDACTED.into()
-                        } else {
-                            display(&txt).into_owned()
-                        });
+                        execution.combined_output = Some(
+                            if execution.command == REDACTED
+                                || execution.cwd.as_deref() == Some(REDACTED)
+                            {
+                                REDACTED.into()
+                            } else {
+                                filter.display(&txt).into_owned()
+                            },
+                        );
                         execution.output_source = ActivityOutputSource::LivePty;
                         execution.output_truncated = Some(truncated);
                     }
@@ -76,6 +86,14 @@ pub fn list(profile: &Path, limit: usize) -> Result<ActivityListData, ActivityEr
 }
 
 pub fn detail(profile: &Path, id: &str) -> Result<ActivityJobDetail, ActivityError> {
+    filtered_detail(profile, id, &ActivityFilter::default())
+}
+
+fn filtered_detail(
+    profile: &Path,
+    id: &str,
+    filter: &ActivityFilter,
+) -> Result<ActivityJobDetail, ActivityError> {
     let reader = ActivityReader::open(profile).map_err(|_| ActivityError::Unavailable)?;
     let Some(reader) = reader else {
         return Err(ActivityError::NotFound);
@@ -84,7 +102,7 @@ pub fn detail(profile: &Path, id: &str) -> Result<ActivityJobDetail, ActivityErr
     let Some(job) = job else {
         return Err(ActivityError::NotFound);
     };
-    Ok(map_detail(&job))
+    Ok(map_detail(&job, filter))
 }
 
 fn map_list(list: ActivityList) -> ActivityListData {
@@ -109,20 +127,25 @@ fn map_summary(summary: ActivitySummary) -> ActivityJobSummary {
     }
 }
 
-fn map_detail(job: &JobRecord) -> ActivityJobDetail {
+fn map_detail(job: &JobRecord, filter: &ActivityFilter) -> ActivityJobDetail {
     let is_exec = matches!(job.kind.as_str(), "exec_command" | "scoped_exec_command");
     let mut truncated = false;
     let execution = is_exec
         .then(|| {
             let payload: serde_json::Value = serde_json::from_slice(&job.payload).ok()?;
             let raw = payload.get("command")?.as_str()?;
-            let (command, limited) = command_text(display(raw).as_bytes());
+            let (shown, limited) = command_text(filter.display(raw).as_bytes());
             truncated =
                 limited || (job.kind == "scoped_exec_command" && raw.chars().count() >= 1024);
+            let command = if truncated {
+                REDACTED.to_owned()
+            } else {
+                shown
+            };
             let cwd = payload
                 .get("cwd")
                 .and_then(|v| v.as_str())
-                .map(|v| command_text(display(v).as_bytes()).0);
+                .map(|v| command_text(filter.display(v).as_bytes()).0);
             let receipt = job
                 .outcome_detail
                 .as_deref()
@@ -131,13 +154,14 @@ fn map_detail(job: &JobRecord) -> ActivityJobDetail {
             let (exit_code, combined_output) = match receipt {
                 Some((status, body)) => {
                     let output = body.strip_prefix(' ').unwrap_or(body);
-                    let safe = if command == REDACTED || truncated {
-                        REDACTED.to_owned()
-                    } else if output.contains("bytes omitted") {
-                        "[bytes omitted; retained fragments withheld]".to_owned()
-                    } else {
-                        display(output).into_owned()
-                    };
+                    let safe =
+                        if command == REDACTED || truncated || cwd.as_deref() == Some(REDACTED) {
+                            REDACTED.to_owned()
+                        } else if output.contains("bytes omitted") {
+                            "[bytes omitted; retained fragments withheld]".to_owned()
+                        } else {
+                            filter.display(output).into_owned()
+                        };
                     (status.parse::<i32>().ok(), Some(safe))
                 }
                 None => (None, None),
@@ -169,7 +193,11 @@ fn map_detail(job: &JobRecord) -> ActivityJobDetail {
             truncated,
         )
     } else if job.kind == "exec" {
-        command_text(display(&String::from_utf8_lossy(&job.payload)).as_bytes())
+        command_text(
+            filter
+                .display(&String::from_utf8_lossy(&job.payload))
+                .as_bytes(),
+        )
     } else {
         (String::new(), false)
     };
@@ -199,7 +227,7 @@ fn map_detail(job: &JobRecord) -> ActivityJobDetail {
     } else {
         job.outcome_detail
             .as_deref()
-            .map(|v| display(v).into_owned())
+            .map(|v| filter.display(v).into_owned())
             .unwrap_or_default()
     };
     ActivityJobDetail {
