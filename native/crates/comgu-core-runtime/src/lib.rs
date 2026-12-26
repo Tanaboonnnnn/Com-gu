@@ -891,6 +891,7 @@ impl CoreRuntime {
             self.mcp.as_ref().map(RunningServer::projection_handle),
             Arc::clone(&self.settings),
         )
+        .with_activity_outputs(self.jobs.as_ref().map(|j| j.activity_outputs()))
     }
 
     /// Serve authenticated local-control requests on an already bound private

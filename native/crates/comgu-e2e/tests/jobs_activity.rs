@@ -192,6 +192,19 @@ fn exec_sessions_are_recorded_and_served_over_the_authenticated_control_channel(
         "{}",
         detail.command
     );
+    let receipt = detail.execution.as_ref().expect("real terminal receipt");
+    assert_eq!(receipt.exit_code, Some(0));
+    assert!(
+        receipt
+            .combined_output
+            .as_deref()
+            .unwrap()
+            .contains("ARGS:activity-one")
+    );
+    assert_eq!(
+        receipt.output_source,
+        comgu_local_control::activity::ActivityOutputSource::RecordedSummary
+    );
     assert!(!detail.command_truncated);
     assert!(detail.command.len() <= ACTIVITY_COMMAND_LIMIT);
     assert!(detail.output.contains("exit code: 0"), "{}", detail.output);

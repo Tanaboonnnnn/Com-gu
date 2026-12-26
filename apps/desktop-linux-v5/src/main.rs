@@ -61,6 +61,7 @@ fn main() -> ExitCode {
         .invoke_handler(tauri::generate_handler![
             activity::activity_list,
             activity::activity_detail,
+            lifecycle::activity_copy,
             activity::core_status,
             activity::core_start,
             activity::core_restart,

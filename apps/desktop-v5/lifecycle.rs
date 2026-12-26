@@ -31,6 +31,7 @@ pub(crate) struct Lifecycle {
     gemini_desktop_action: Arc<AtomicBool>,
     picker_action: Arc<AtomicBool>,
     candidate_eligibility: Arc<Mutex<Option<CandidateEligibility>>>,
+    activity_views: Arc<Mutex<ActivityViews>>,
 }
 
 impl Lifecycle {
@@ -49,6 +50,7 @@ impl Lifecycle {
             gemini_desktop_action: Arc::new(AtomicBool::new(false)),
             picker_action: Arc::new(AtomicBool::new(false)),
             candidate_eligibility: Arc::default(),
+            activity_views: Arc::default(),
         }
     }
 
@@ -753,6 +755,178 @@ pub async fn copy_connection_field(
         (field.is_url() || focus_window.is_focused().unwrap_or(false))
             && connection_copy_value(&lifecycle, &state, &owner, field)
                 .is_ok_and(|current| current == exact)
+    })
+    .await?;
+    Ok(true)
+}
+
+/// Native-owned, short-lived snapshots for explicit Copy. No arbitrary text
+/// ever crosses the renderer -> clipboard boundary. At most 8 x 8 KiB.
+#[derive(Default)]
+struct ActivityViews {
+    serial: u64,
+    rows: std::collections::VecDeque<ActivityView>,
+}
+
+struct ActivityView {
+    revision: String,
+    id: String,
+    when: Instant,
+    owner: std::sync::Weak<()>,
+    command: Option<String>,
+    combined: Option<String>,
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityField {
+    Command,
+    CombinedOutput,
+}
+
+impl ActivityField {
+    fn select_detail(self, detail: &crate::activity::wire::ActivityJobDetail) -> Option<&str> {
+        let exec = detail.execution.as_ref()?;
+        let text = match self {
+            Self::Command if !detail.command_truncated => Some(exec.command.as_str()),
+            Self::CombinedOutput if exec.output_truncated != Some(true) => {
+                exec.combined_output.as_deref()
+            }
+            _ => None,
+        }?;
+        (!text.is_empty() && text.len() <= 4096 && !text.contains('\0') && text != "[redacted]")
+            .then_some(text)
+    }
+    fn saved(self, view: &ActivityView) -> Option<&str> {
+        match self {
+            Self::Command => view.command.as_deref(),
+            Self::CombinedOutput => view.combined.as_deref(),
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+pub struct DesktopActivityDetail {
+    #[serde(flatten)]
+    detail: crate::activity::wire::ActivityJobDetail,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    copy_revision: Option<String>,
+}
+
+pub(crate) async fn presented_activity_detail(
+    state: ActivityState,
+    lifecycle: Lifecycle,
+    id: String,
+) -> Result<DesktopActivityDetail, String> {
+    let profile = state.current_profile().ok_or("Core not connected.")?;
+    // An externally owned core can provide a read-only view, but not clipboard authority.
+    let owner = lifecycle
+        .owner_identity(&state)
+        .ok()
+        .filter(|o| o.profile == profile);
+    let expected_profile = profile.clone();
+    let detail =
+        tauri::async_runtime::spawn_blocking(move || crate::activity::detail(&profile, &id))
+            .await
+            .map_err(|_| "Activity request failed.")??;
+    let current_profile = state.current_profile().ok_or("Activity profile changed.")?;
+    if expected_profile != current_profile
+        || owner
+            .as_ref()
+            .is_some_and(|o| o.profile != current_profile || !lifecycle.owner_current(&state, o))
+    {
+        return Err("Activity profile changed.".into());
+    }
+    let mut copy_revision = None;
+    if let Some(owner) = owner {
+        let command = ActivityField::Command
+            .select_detail(&detail)
+            .map(str::to_owned);
+        let combined = ActivityField::CombinedOutput
+            .select_detail(&detail)
+            .map(str::to_owned);
+        if (command.is_some() || combined.is_some())
+            && let Ok(mut views) = lifecycle.activity_views.lock()
+        {
+            views.rows.retain(|v| {
+                v.owner.strong_count() != 0 && v.when.elapsed() < Duration::from_secs(120)
+            });
+            if views.rows.len() >= 8 {
+                views.rows.pop_front();
+            }
+            views.serial = views
+                .serial
+                .checked_add(1)
+                .ok_or("Activity copy unavailable.")?;
+            let revision = views.serial.to_string();
+            views.rows.push_back(ActivityView {
+                revision: revision.clone(),
+                id: detail.id.clone(),
+                when: Instant::now(),
+                owner: Arc::downgrade(&owner.marker),
+                command,
+                combined,
+            });
+            copy_revision = Some(revision);
+        }
+    }
+    Ok(DesktopActivityDetail {
+        detail,
+        copy_revision,
+    })
+}
+
+#[tauri::command]
+pub async fn activity_copy(
+    window: tauri::WebviewWindow,
+    state: State<'_, ActivityState>,
+    lifecycle: State<'_, Lifecycle>,
+    id: String,
+    field: ActivityField,
+    revision: String,
+) -> Result<bool, String> {
+    const STALE: &str = "Activity changed or is unavailable. Reopen the row to copy.";
+    if !crate::activity::wire::valid_job_id(&id)
+        || revision.len() > 20
+        || window.label() != "home"
+        || !window.is_focused().unwrap_or(false)
+    {
+        return Err(STALE.into());
+    }
+    let lifecycle = lifecycle.inner().clone();
+    let state = state.inner().clone();
+    let _action = lifecycle.begin_picker_action()?;
+    let owner = lifecycle.owner_identity(&state)?;
+    let exact = {
+        let views = lifecycle
+            .activity_views
+            .lock()
+            .map_err(|_| STALE.to_owned())?;
+        let view = views
+            .rows
+            .iter()
+            .find(|v| {
+                v.id == id
+                    && v.revision == revision
+                    && v.when.elapsed() < Duration::from_secs(120)
+                    && v.owner.ptr_eq(&Arc::downgrade(&owner.marker))
+            })
+            .ok_or(STALE)?;
+        field.saved(view).ok_or(STALE)?.to_owned()
+    };
+    let profile = owner.profile.clone();
+    let fresh =
+        tauri::async_runtime::spawn_blocking(move || crate::activity::detail(&profile, &id))
+            .await
+            .map_err(|_| STALE)??;
+    if field.select_detail(&fresh) != Some(exact.as_str())
+        || !lifecycle.owner_current(&state, &owner)
+    {
+        return Err(STALE.into());
+    }
+    let focus = window.clone();
+    native_copy_value(window, exact, move || {
+        focus.is_focused().unwrap_or(false) && lifecycle.owner_current(&state, &owner)
     })
     .await?;
     Ok(true)

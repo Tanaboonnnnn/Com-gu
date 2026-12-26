@@ -418,6 +418,7 @@ version = "0.1.0"
 dependencies = [
  "comgu-jobs",
  "comgu-local-control",
+ "serde_json",
 ]
 
 [[package]]

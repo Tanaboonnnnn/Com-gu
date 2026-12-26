@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+serde_json = "=1.0.157"
 comgu-jobs = { path = "../comgu-jobs" }
 comgu-local-control = { path = "../comgu-local-control" }
 

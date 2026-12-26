@@ -21,6 +21,34 @@ use crate::store::{APP_ID, COLUMNS, DB_NAME, FORMAT, SQLITE_ROW_BYTES, check_sch
 pub const ACTIVITY_PAGE_LIMIT: usize = 100;
 pub const ACTIVITY_PREVIEW_BYTES: usize = 160;
 
+/// One process's display-safe, non-draining PTY projection. The registry is
+/// runtime-local and weak: reading Activity cannot prolong a session, read
+/// stdin, replay output, or cross profiles. It never touches the MCP cursor.
+pub trait OutputObserver: Send + Sync {
+    fn snapshot(&self) -> Option<(String, bool)>;
+}
+
+type WeakObserver = std::sync::Weak<dyn OutputObserver>;
+#[derive(Clone, Default)]
+pub struct OutputRegistry(
+    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, WeakObserver>>>,
+);
+
+impl OutputRegistry {
+    pub fn attach(&self, id: &str, observer: &std::sync::Arc<dyn OutputObserver>) {
+        if let Ok(mut rows) = self.0.lock() {
+            rows.retain(|_, entry| entry.strong_count() != 0);
+            if rows.len() < 256 && valid_id(id) {
+                rows.insert(id.to_owned(), std::sync::Arc::downgrade(observer));
+            }
+        }
+    }
+    pub fn snapshot(&self, id: &str) -> Option<(String, bool)> {
+        let observer = self.0.try_lock().ok()?.get(id)?.upgrade()?;
+        observer.snapshot()
+    }
+}
+
 const TERMINAL_STATES: [JobState; 5] = [
     JobState::Succeeded,
     JobState::Failed,
@@ -202,7 +230,11 @@ impl ActivityReader {
             .connection
             .prepare(
                 "SELECT id, seq, kind, state, created_at, started_at, finished_at, outcome_code, \
-                 substr(payload, 1, ?1) FROM main.jobs WHERE state = ?2 \
+                 substr(CASE WHEN kind IN ('exec_command','scoped_exec_command') THEN \
+                    CASE WHEN json_valid(CAST(payload AS TEXT)) THEN \
+                        CASE WHEN json_type(CAST(payload AS TEXT),'$.command')='text' THEN \
+                            CAST(json_extract(CAST(payload AS TEXT),'$.command') AS BLOB) ELSE X'' END \
+                    ELSE X'' END ELSE payload END, 1, ?1) FROM main.jobs WHERE state = ?2 \
                  ORDER BY created_at DESC, seq DESC LIMIT ?3",
             )
             .map_err(|_| JobError::WrongFormat)?;
@@ -279,7 +311,18 @@ fn decode_summary(row: &Row<'_>) -> Result<ActivitySummary, JobError> {
         return Err(invalid());
     }
     let preview = match row.get_ref(8).map_err(|_| invalid())? {
-        ValueRef::Blob(bytes) if bytes.len() <= ACTIVITY_PREVIEW_BYTES + 1 => preview_text(bytes),
+        ValueRef::Blob(bytes) if bytes.len() <= ACTIVITY_PREVIEW_BYTES + 1 => {
+            if bytes.len() > ACTIVITY_PREVIEW_BYTES
+                || bytes
+                    .first()
+                    .is_some_and(|b| matches!(b, b'{' | b'[') && !bytes.starts_with(b"[batch "))
+            {
+                String::new()
+            } else {
+                let text = String::from_utf8_lossy(bytes);
+                preview_text(crate::presentation::display(&text).as_bytes())
+            }
+        }
         _ => return Err(invalid()),
     };
     match state {
