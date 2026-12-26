@@ -1617,3 +1617,48 @@ test('managed Tailscale opens only one native-gated exact issuer, never a caller
   d.querySelector('[data-focus=hosted-tailscale-stop]').click();await settle();
   assert.equal(calls.filter(c=>c.command==='stop_hosted_tailscale').length,1);
 });
+
+
+test('Tailscale with historical paired flag and expired refresh may explicitly request native repair',async t=>{
+  const status={available:true,busy:false,retained:true,proof_ready:true,paired:true,resumable:true};
+  const roots=[{alias:'project',path:'/project',gemini:'read',chatgpt:false}];
+  let outcome='The gateway is not ready for a new local pairing.';
+  const {d,calls,poll}=await setup(t,false,false,{responses:{
+    folder_list:()=>({roots,hosted_tailscale:status}),
+    arm_hosted_tailscale_pairing:()=>{throw outcome;},
+  }});
+  d.querySelector('nav [data-page=connections]').click();await settle();
+  chooseRoute(d,'tailscale');await settle();
+  const pair=()=>d.querySelector('[data-focus=hosted-tailscale-pair]');
+  assert.equal(pair(),null);
+  status.resumable=false;await poll();
+  assert.ok(pair());
+  assert.match(d.querySelector('#setup-body').textContent,/earlier OAuth pairing cannot resume/);
+  assert.ok(!calls.some(c=>c.command==='arm_hosted_tailscale_pairing'));
+  pair().click();await settle();
+  assert.equal(calls.filter(c=>c.command==='arm_hosted_tailscale_pairing').length,1);
+  assert.match(d.querySelector('#toast').textContent,/cannot start a new OAuth pairing/);
+  outcome='unexpected secret-like stderr fixture';
+  pair().click();await settle();
+  assert.doesNotMatch(d.body.textContent,/unexpected secret-like stderr fixture/);
+});
+
+test('Tailscale ambiguous mapping and cleanup failure have separate fixed diagnostics, never auto-retry',async t=>{
+  const status={available:true,busy:false,retained:false,proof_ready:false,paired:false,resumable:false};
+  const roots=[{alias:'project',path:'/project',gemini:'read',chatgpt:false}];
+  let outcome='Tailscale did not confirm the exact mapping; the session was closed without retrying.';
+  const {d,w,calls}=await setup(t,false,false,{responses:{
+    folder_list:()=>({roots,hosted_tailscale:status}),
+    connect_hosted_tailscale:()=>{throw outcome;},
+  }});
+  d.querySelector('nav [data-page=connections]').click();await settle();chooseRoute(d,'tailscale');
+  async function submit() {
+    const draft=d.querySelector('[data-managed-tailscale]');draft.open=true;await settle();
+    const form=draft.querySelector('form');form.elements.issuer.value='https://fixture.tailnet.ts.net/comgu';
+    form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await settle();
+  }
+  await submit();assert.match(d.querySelector('#toast').textContent,/closed without retrying/);
+  outcome='The local listener is closed, but Tailscale removal could not be confirmed.';
+  await submit();assert.match(d.querySelector('#toast').textContent,/removal.*could not be confirmed/);
+  assert.equal(calls.filter(c=>c.command==='connect_hosted_tailscale').length,2);
+});
