@@ -352,7 +352,9 @@ jobs:
         run: node --test apps/desktop-v5/tests/settings-accessibility.cjs
 
       - name: Verify native CLI archive format and readback (fixtures)
-        run: python -m unittest discover -s scripts/rewrite -p test_package_v5_cli.py
+        run: |
+          python -m unittest discover -s scripts/rewrite -p test_package_v5_cli.py
+          python -m unittest discover -s scripts/rewrite -p test_stage_openai_provider.py
 
 
   windows-gemini-probe:
