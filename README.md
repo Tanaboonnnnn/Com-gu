@@ -25,8 +25,8 @@ ComGu 5.0.3 ยังไม่เผยแพร่ ตารางนี้แ�
 
 | Platform | Asset | Notes |
 | --- | --- | --- |
-| **Windows x64** | `ComGu5.msi` | Per-user MSI (`InstallScope="perUser"`, `InstallPrivileges="limited"`) ติดตั้ง `ComGu5Desktop.exe` (แอปเดียวที่ host Core ไว้ในตัว) และ `comgu-cua-driver.exe` (CUA sidecar) ไว้ที่ `%LOCALAPPDATA%\ComGu5NativeProgram`; `MajorUpgrade` แทนที่ ComGu 5 รุ่นเก่าที่ใช้ UpgradeCode เดียวกัน; มี Start Menu shortcut และ standard install dialogs; ไม่มี service หรือ elevation |
-| **Ubuntu 24.04 amd64** | `comgu5_5.0.3_amd64.deb` | Package `comgu5` 5.0.3: `/usr/bin/comgu5-desktop` (แอปเดียวที่ host Core ไว้ในตัว), `/usr/bin/comgu-cua-driver` (CUA sidecar), desktop entry และ copyright; `Depends` derive จาก qualified desktop และ cua-driver role ELFs กับ verified Noble sysroot |
+| **Windows x64** | `ComGu5.msi` | Per-user MSI (`InstallScope="perUser"`, `InstallPrivileges="limited"`) ติดตั้ง `ComGu5Desktop.exe` (แอปเดียวที่ host Core ไว้ในตัว) และ `comgu-cua-driver.exe` (CUA sidecar) ไว้ที่ `%LOCALAPPDATA%\ComGu5NativeProgram` พร้อม OpenAI tunnel helper และไฟล์กำกับ 4 ไฟล์ใน `provider\`; `MajorUpgrade` แทนที่ ComGu 5 รุ่นเก่าที่ใช้ UpgradeCode เดียวกัน; มี Start Menu shortcut และ standard install dialogs; ไม่มี service หรือ elevation |
+| **Ubuntu 24.04 amd64** | `comgu5_5.0.3_amd64.deb` | Package `comgu5` 5.0.3: `/usr/bin/comgu5-desktop` (แอปเดียวที่ host Core ไว้ในตัว), `/usr/bin/comgu-cua-driver` (CUA sidecar), helper และไฟล์กำกับ 4 ไฟล์ใน `/usr/lib/comgu5/provider/`, desktop entry และ copyright; `Depends` รวมไลบรารีของ native roles และ `libsecret-tools` สำหรับคลัง credentials บน Ubuntu |
 | **Checksums** | `SHA256SUMS.txt` | SHA-256 ของทุก asset ใน release เดียวกัน — ตรวจก่อนรัน |
 | **SBOM (Windows)** | `comgu5-windows-x64.cdx.json` | CycloneDX-style SBOM พร้อม MSI identity และ MSI authoring source hashes |
 | **SBOM (Linux)** | `comgu5-linux-x64.cdx.json` | CycloneDX-style SBOM พร้อม `.deb` identity และ packaging metadata |
@@ -91,18 +91,15 @@ v5 มี native CLI อยู่ใน `native/crates/comgu-cli` (`version`, `s
     "gemini_gateway": false,
     "tailscale": false,
     "zrok2": false,
-    "openai_tunnel": {
-      "enabled": false,
-      "tunnel_id": "tunnel_<32 hex>",
-      "api_key": "<OpenAI tunnel API key>",
-      "binary_path": "/absolute/path/to/tunnel-client"
-    }
+    "openai_tunnel": false
   },
   "read_only": false
 }
 ```
 
-`settings.json` อาจเก็บ channel configuration และ credentials ของ `openai_tunnel`, `tailscale`, `zrok2` และจะไม่ import v4 settings; ไฟล์นี้ต้องเป็น regular non-symlink file ที่เจ้าของบัญชีถืออยู่ (profile dir เป็น `0700`), ไม่เกิน 256 KiB, strict JSON (ไม่มี unknown/duplicate field); ถ้าไม่มีไฟล์ถือเป็น unconfigured profile (ไม่มี approved roots, ไม่มี connections, read-write); `connections` แต่ละช่องเป็น bool หรือ object ที่มี `enabled` + ฟิลด์ของช่องนั้น: `openai_tunnel` (`tunnel_id`, `api_key`, `binary_path` = absolute path ของ regular file, บน Unix ต้องเป็นของ effective user, ปฏิเสธ `\\`/`//` UNC และ control characters, `surface` = `core`|`gemini`), `tailscale` (`issuer`, `selected_root`, `local_port`, `endpoint` = trusted user config: absolute Unix socket path หรือ numeric loopback `http://127.0.0.1:<port>` / `http://[::1]:<port>`), `zrok2` (`api_base_url`, `account_token`, `reserved_name`, `surface`, `proof_base_url`, `proof_path`, `proof_response`); ช่องที่เปิดแต่ config ไม่ครบ/ไม่ถูกต้องจะรายงาน `refused` พร้อมเหตุผลคงที่ (เช่น `openai tunnel id invalid`, `openai api key invalid`, `openai tunnel client binary invalid`, `tailscale route issuer is not configured`, `zrok account token is not configured`); `gemini_gateway` restore saved pairing state จาก `<profile>/gemini/`; secrets ใน `settings.json` (API key, tunnel ID, zrok account token, proof path/response, issuer host, binary path) ถูก redact จาก Debug และไม่ปรากฏใน `core.log`/`settings.summary`; บน Unix ไฟล์ที่มี channel config ต้องเป็น owner-only (`mode & 0o077 == 0`, เช่น `0600`/`0400`) ไม่งั้น refuse
+กรอก OpenAI tunnel API key ผ่านหน้า Connections ไม่ต้องเขียนคีย์ลง JSON หรือเลือก binary เองในการติดตั้งปกติ เมื่อยืนยันแล้วแอปใช้ helper ที่ติดมากับแพ็กเกจและตรวจสอบว่าไฟล์ตรงกับรุ่นที่กำหนด ส่วนการใช้ binary ที่เจ้าของเลือกเองเป็นกรณีพิเศษ รุ่น 5.0.3 เก็บค่า OpenAI API key และ zrok account token แบบป้องกันด้วยบัญชี Windows ปัจจุบัน (DPAPI) หรือ Secret Service บน Ubuntu; ไม่ย้อนกลับไปเซฟ plaintext ถ้าเปิดคลังไม่ได้ การตั้งค่าและหลักฐาน OAuth ของ Gemini เป็นคนละส่วนกัน ดู [credential storage และข้อจำกัด](docs/rewrite/PROVIDER_CREDENTIAL_STORAGE.md)
+
+`settings.json` เก็บ approved roots, สถานะ/ตัวเลือกของช่องทางเชื่อมต่อ และข้อมูลอ้างอิง credentials ที่ป้องกันแล้ว ไฟล์ต้องเป็น regular non-symlink ของบัญชีเจ้าของ (บน Unix ใช้โปรไฟล์ `0700` และไฟล์ config ที่มีข้อมูลช่องทางต้อง owner-only) สูงสุด 256 KiB; config ไม่ครบจะรายงาน `refused` โดยไม่พิมพ์ค่าคีย์ลง log ไม่ใช้ไฟล์โปรไฟล์ v4 โดยอัตโนมัติ
 
 **Gemini routing:** OpenAI tunnel / zrok2 แบบ raw `surface: "gemini"` ถูกปฏิเสธก่อนเปิด tunnel เพราะไม่สามารถรักษาขอบเขต OAuth ที่ผูกกับ workspace ได้ ให้ใช้ Gemini OAuth gateway ที่ได้รับอนุญาตแทน; Core routes เดิมยังอยู่ การจับคู่ Gemini v5 แบบเก่าที่ไม่ผูก scope ต้องจับคู่ใหม่ครั้งเดียว ส่วนสิทธิ์เดิมที่ไม่เปลี่ยนยังรองรับการ restart.
 

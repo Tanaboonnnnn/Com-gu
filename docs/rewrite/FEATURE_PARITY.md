@@ -1,5 +1,7 @@
 # Feature parity inventory (initial)
 
+**5.0.3 recovery:** source updates and explicit limits are summarized in the [current task checkpoint](TASK_STATE.md#503-recovery-integration-2026-12-26-source-checkpoint). Prior evidence in this matrix belongs to its recorded version; it is not a pass for 5.0.3 or a real provider account.
+
 All runtime rows below are unqualified in v5. Views or fixture results never imply a live provider passed. Local test counts are from the Windows x64 gnu host (`cargo test --locked --workspace`); Unix-only tests are compiled by the Linux/macOS cross-target `check` and run in hosted probes only; macOS `clippy` currently fails on `comgu-exec/tests/confinement.rs:103` (see RELEASE_READINESS).
 
 | ID | v4.1.7 anchor | Contract to preserve | v5 and evidence |

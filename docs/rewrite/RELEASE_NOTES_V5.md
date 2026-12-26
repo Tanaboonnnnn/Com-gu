@@ -13,6 +13,9 @@ is built from the native workspace and is not included in these installers.
 - Provider credentials are protected with Windows current-user DPAPI or Linux desktop Secret Service. The program refuses a plaintext fallback when the store is unavailable.
 - Native packages include pinned, platform-matched OpenAI tunnel-client distribution files. Actual account connectivity and desktop usability are not asserted by an installer checksum.
 
+- Select an already-approved primary Gemini folder for the existing hosted zrok reserved name; the native dialog lists the complete authorized folder set. An unchanged previously proved route can be reproved on restart without creating a new PIN just because the access token expired. See [hosted zrok](ZROK_HOSTED_OWNER.md).
+- The owner can confirm a managed Tailscale Funnel or cancel without overwriting an existing shared port configuration. Changing rights on the same approved route requires a second explicit confirmation, fresh proof and fresh pairing. See [Tailscale limitations](TAILSCALE_OWNER_RECOVERY.md).
+
 ## Existing behavior since 5.0.2
 
 - **Refined desktop UI**: Home holds canonical tool permissions and compact
@@ -62,13 +65,7 @@ is built from the native workspace and is not included in these installers.
   `observe` and `computer` are live when the sibling `comgu-cua-driver[.exe]`
   sidecar is present and return `TOOL_UNAVAILABLE` when it is absent
   (fail-closed). Read-only mode keeps screen observation and `clipboard_read`.
-- **Channel configuration in `settings.json`**: `openai_tunnel`, `tailscale`
-  and `zrok2` entries can carry their channel fields (tunnel ID, API key,
-  binary path, zrok account token/proof values, Tailscale issuer/root/port,
-  endpoints). Stored secrets are redacted from Debug output and never written
-  to `core.log` or `settings.summary`; on Unix a settings file that stores
-  channel configuration must be owner-only. Enabled channels with incomplete
-  or invalid configuration report `refused` with fixed reasons.
+- **Channel configuration**: owner-only settings hold the channel choices and protected credentials. Enter provider credentials in Connections; a locked or unavailable secure store is not permission to write a plaintext replacement. Gemini OAuth stores verifiers and expiry separately from provider configuration. See [credential storage](PROVIDER_CREDENTIAL_STORAGE.md).
 - **v5→v5 auto-update**: the app checks GitHub Releases for `comgu5-x.y.z`
   tags only, downloads the platform installer over HTTPS, verifies its SHA-256
   against `SHA256SUMS.txt`, and installs only when the user chooses Install
@@ -83,8 +80,8 @@ is built from the native workspace and is not included in these installers.
 
 | Asset | Platform | What it is |
 | --- | --- | --- |
-| `ComGu5.msi` | Windows x64 | Per-user MSI (`InstallScope="perUser"`, `InstallPrivileges="limited"`, `Platform="x64"`) that installs `ComGu5Desktop.exe` (the single app, which hosts Core in-process) and `comgu-cua-driver.exe` (the CUA desktop driver sidecar) into `%LOCALAPPDATA%\ComGu5NativeProgram`. `<MajorUpgrade>` replaces older ComGu 5 MSIs that share the fixed UpgradeCode and refuses downgrades. Includes a Start Menu shortcut and branded ARP icon; no custom actions, services, elevation or automatic launch. Unsigned. |
-| `comgu5_5.0.3_amd64.deb` | Ubuntu 24.04 amd64 | Provisional package with `/usr/bin/comgu5-desktop` (the single app, which hosts Core in-process), `/usr/bin/comgu-cua-driver` (the CUA driver sidecar), `/usr/share/applications/com.comgu.v5.desktop` and `/usr/share/doc/comgu5/copyright`. Runtime `Depends` are derived from the qualified desktop and cua-driver role ELFs against the verified Noble sysroot. Unsigned. |
+| `ComGu5.msi` | Windows x64 | Per-user MSI (`InstallScope="perUser"`, `InstallPrivileges="limited"`, `Platform="x64"`) that installs `ComGu5Desktop.exe` (the single app, which hosts Core in-process) and `comgu-cua-driver.exe` (the CUA desktop driver sidecar) into `%LOCALAPPDATA%\ComGu5NativeProgram`, alongside the four pinned provider files in its `provider/` subdirectory. `<MajorUpgrade>` replaces older ComGu 5 MSIs that share the fixed UpgradeCode and refuses downgrades. Includes a Start Menu shortcut and branded ARP icon; no custom actions, services, elevation or automatic launch. Unsigned. |
+| `comgu5_5.0.3_amd64.deb` | Ubuntu 24.04 amd64 | Provisional package with `/usr/bin/comgu5-desktop` (the single app, which hosts Core in-process), `/usr/bin/comgu-cua-driver` (the CUA driver sidecar), four provider files under `/usr/lib/comgu5/provider/`, `/usr/share/applications/com.comgu.v5.desktop` and `/usr/share/doc/comgu5/copyright`. Runtime `Depends` include the verified dynamic application dependencies and `libsecret-tools`. Unsigned. |
 | `SHA256SUMS.txt` | all | SHA-256 checksums for every attached asset. Verify before running anything. |
 | `comgu5-windows-x64.cdx.json` | Windows x64 | CycloneDX-style SBOM (deterministic, no timestamp) with the MSI identity (`comgu:windows:msi:sha256` / `:bytes`) and MSI authoring source hashes. |
 | `comgu5-linux-x64.cdx.json` | Ubuntu 24.04 amd64 | CycloneDX-style SBOM with the `.deb` identity (`comgu:linux:deb:sha256` / `:bytes`) and packaging metadata. |
@@ -97,10 +94,10 @@ is built from the native workspace and is not included in these installers.
 - **Windows x64** (`windows-2025`, MSVC, Rust 1.100.1): the reviewed same-job
   product MSI prototype builds `comgu-v5-desktop.exe` (`apps/desktop-windows-v5`,
   Tauri 2, release) and `comgu-cua-driver.exe` (`comgu-cua-driver`, release),
-  stages the two payloads, compiles `native/packaging/windows-v5/ComGu5.wxs`
+  stages these two payloads and the four pinned OpenAI provider distribution files, compiles `native/packaging/windows-v5/ComGu5.wxs`
   with WiX 3.14.1 `candle.exe`, binds with `light.exe -sval`, reads the MSI
-  tables and both embedded cabinets back through `msi.dll`, and prints
-  `PRODUCT_MSI_STATIC_PASS msi_bytes=<n> msi_sha256=<hex> role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`.
+  tables and all six embedded cabinets back through `msi.dll`, and prints
+  `PRODUCT_MSI_STATIC_PASS msi_bytes=<n> msi_sha256=<hex> role_count=6 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`.
   The workflow re-hashes the MSI on disk against that readback, writes
   `ComGu5.msi.sha256`, and generates and re-checks the SBOM with
   `--msi-sha256`/`--msi-bytes`.
@@ -156,9 +153,7 @@ recorded in the generated build record section of the release body.
   network denial is not enforced; on Linux, device `ioctl` is not restricted;
   on platforms without a supported mechanism, the default mode refuses
   execution rather than falling back to an unconfined child.
-- **Settings secrets**: `settings.json` may store channel credentials; on
-  Unix a file that stores channel configuration must be owner-only
-  (`mode & 0o077 == 0`) and is refused otherwise.
+- **Settings secrets**: the owner-scoped secure store is required for reusable provider credentials. A pre-existing unsealed credential cannot be sent by its affected provider if migration fails. Unlock the same account's store and restart; ComGu does not remove backups made elsewhere.
 - **macOS is Core-only in V1**: no macOS packaging exists and no macOS
   installer or artifact is attached; macOS runtime is NOT_RUN.
 - **Linux**: the Ubuntu 24.04 amd64 `.deb` is the only Linux package; Linux
