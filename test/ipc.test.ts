@@ -511,8 +511,9 @@ describe('root namespace invariants', () => {
       expect(getConfig().roots.map(root => [root.enabled, root.gemini])).toEqual([
         [false, 'edit'], [false, 'off'], [true, 'off']
       ]);
+      // One unified Gemini tier: any folder can now be toggled on directly.
       const root = getConfig().roots[2]!;
-      await expect(invoke(event, { root, patch: { gemini: 'edit' } })).resolves.toMatchObject({ ok: false });
+      await expect(invoke(event, { root, patch: { gemini: 'edit' } })).resolves.toMatchObject({ ok: true });
     } finally { setGeminiCandidateSetup(null); }
   });
 
@@ -533,19 +534,15 @@ describe('root namespace invariants', () => {
       expect(picker).not.toHaveBeenCalled();
       await expect(add(event, undefined)).resolves.toMatchObject({ ok: true });
       const requested = getConfig().roots[1]!;
-      expect(requested).toMatchObject({ enabled: false, gemini: 'read', geminiGrantId: expect.any(String) });
+      expect(requested).toMatchObject({ enabled: false, gemini: 'edit', geminiGrantId: expect.any(String) });
       const change = (patch: object, root = requested) => set(event, { root, patch });
       await expect(change({ enabled: true, path: dir })).resolves.toMatchObject({ ok: false });
       await expect(change({ enabled: true })).resolves.toMatchObject({ ok: true });
       expect(getConfig().roots[1]).toEqual({ ...requested, enabled: true });
-      await expect(change({ gemini: 'edit' })).resolves.toMatchObject({ ok: false });
+      await expect(change({ gemini: 'off' }, getConfig().roots[1])).resolves.toMatchObject({ ok: true });
       await expect(change({ gemini: 'edit' }, getConfig().roots[1])).resolves.toMatchObject({ ok: true });
-      const edited = getConfig().roots[1]!;
-      expect(edited.geminiEditId).toBeTruthy();
-      await expect(change({ gemini: 'off' }, edited)).resolves.toMatchObject({ ok: true });
-      await expect(change({ gemini: 'read' }, getConfig().roots[1])).resolves.toMatchObject({ ok: true });
       await expect(change({ gemini: 'edit' }, { ...requested, enabled: true })).resolves.toMatchObject({ ok: false });
-      expect(getConfig().roots[1]).toMatchObject({ enabled: true, gemini: 'read' });
+      expect(getConfig().roots[1]).toMatchObject({ enabled: true, gemini: 'edit' });
     } finally {
       picker.mockRestore();
       setGeminiCandidateSetup(null);

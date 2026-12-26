@@ -1,5 +1,10 @@
 # Changelog
 
+## [4.1.8]
+
+- Gemini OAuth tokens now survive access-token expiry without re-pairing: one-hour access tokens rotate, the refresh token stays valid for one year, and every refresh is fsynced to the existing pairing file. `handshake-status.ndjson` records credential-free rejection reasons such as `refreshInvalid`, `refreshExpired`, `clientMismatch` and `missingClientSecret`.
+- Gemini uses one unified tool tier: remove the Gemini read-only/edit split so every enabled Gemini folder gets the full Gemini tool set (read, find, files_patch_v1, project tasks, window-scoped observe/computer), still bounded by host capabilities and native consent. Existing paired profiles keep their pairing across upgrade. ChatGPT Core/Desktop tools and permissions are unchanged.
+
 ## [4.1.7]
 
 - On Windows, one Gemini MCP adds separately approved window-scoped Computer Use and confined project tasks, while preserving the existing pairing and scoped file tools.

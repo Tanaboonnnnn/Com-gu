@@ -432,7 +432,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
     const window = getWindow();
     if (!window) throw new Error('No window');
     const result = await dialog.showOpenDialog(window, {
-      title: geminiOnly ? 'Approve a folder for Gemini (read and search)' : 'Approve a folder for ChatGPT',
+      title: geminiOnly ? 'Approve a folder for Gemini' : 'Approve a folder for ChatGPT',
       properties: ['openDirectory']
     });
     if (result.canceled || !result.filePaths[0]) return buildState();
@@ -444,7 +444,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
       addedName = name;
       // One atomic save. A Gemini-only folder is never temporarily visible to GPT.
       const root: Config['roots'][number] = {
-        name, path: real, enabled: !geminiOnly, gemini: geminiOnly ? 'read' : 'off'
+        name, path: real, enabled: !geminiOnly, gemini: geminiOnly ? 'edit' : 'off'
       };
       return { ...config, roots: [...config.roots, root] };
     });
@@ -479,11 +479,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
         throw new Error('Folder permissions changed. Check the folder and try again.');
       }
       const enabled = patch.enabled ?? live.enabled;
-      const editable = !config.readOnly && config.capabilities.edit && config.capabilities.read;
-      if (patch.gemini === 'edit' && (live.gemini !== 'read' || !editable)) {
-        throw new Error('Enable Gemini reading and file editing permissions first.');
-      }
-      const gemini = patch.gemini ?? live.gemini ?? (legacy ? (editable ? 'edit' : 'read') : 'off');
+      const gemini = patch.gemini ?? live.gemini ?? (legacy ? 'edit' : 'off');
       return { ...config, roots: config.roots.map(item => item === live ? { ...live, enabled, gemini } : item) };
     });
     logInfo(`updated providers for /${root.name}`);

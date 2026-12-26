@@ -4,7 +4,7 @@ import { createHash,randomBytes } from 'node:crypto';
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-test('single-client pairing, exact callback, PKCE, one-use code, bounded rotating tokens, restart and revocation',async(t)=>{
+test('single-client pairing, exact callback, PKCE, one-use code, durable tokens with stable refresh, restart and revocation',async(t)=>{
  const {createPairing}=await import('./pairing.mjs');
  const dir=await mkdtemp(join(tmpdir(),'comgu-oauth-test-'));
  t.after(()=>rm(dir,{recursive:true,force:true}));
@@ -30,12 +30,21 @@ test('single-client pairing, exact callback, PKCE, one-use code, bounded rotatin
  assert.equal(await g.principal(tok.refresh_token),null);
  const next=await createPairing(opt);
  assert.equal(await next.verify(tok.access_token),true);
+ // Access rotates on every refresh; refresh stays stable so a lost response or
+ // a client replaying a cached refresh token never forces a full re-pair.
  const rotated=await next.refresh({client:c.client,secret:c.secret,token:tok.refresh_token});
- await assert.rejects(next.refresh({client:c.client,secret:c.secret,token:tok.refresh_token}));
+ assert.equal(rotated.refresh_token,undefined);
  assert.equal(await next.verify(rotated.access_token),true);
+ const again=await next.refresh({client:c.client,secret:c.secret,token:tok.refresh_token});
+ assert.equal(await next.verify(again.access_token),true);
+ assert.notEqual(again.access_token,rotated.access_token);
+ await assert.rejects(next.refresh({client:c.client,secret:c.secret,token:tok.access_token}),{reason:'refreshInvalid'});
  assert.equal(await next.principal(tok.access_token),null);
- assert.equal(await next.principal(rotated.access_token),pairedPrincipal);
+ assert.equal(await next.principal(again.access_token),pairedPrincipal);
  assert.equal(await next.isCurrentPrincipal(pairedPrincipal),true);
+ const restarted=await createPairing(opt);
+ assert.equal(await restarted.verify(again.access_token),true);
+ assert.equal((await restarted.refresh({client:c.client,secret:c.secret,token:tok.refresh_token})).expires_in,3600);
  await next.revoke();
  assert.equal(await next.verify(rotated.access_token),false);
  assert.equal(await next.isCurrentPrincipal(pairedPrincipal),false);
@@ -85,7 +94,7 @@ for (const phase of ['pending exchange', 'expired refresh']) {
     const exchange = { ...request, code, verifier, secret: first.secret };
     const issued = phase === 'expired refresh' ? await initial.exchange(exchange) : null;
     const restarted = await createPairing(settings);
-    now += issued ? 30 * 86400000 - 1 : 90000 - 1;
+    now += issued ? 365 * 86400000 - 1 : 90000 - 1;
     assert.equal(await restarted.canResume(), Boolean(issued));
     await assert.rejects(restarted.arm({manual:true}));
     now++;

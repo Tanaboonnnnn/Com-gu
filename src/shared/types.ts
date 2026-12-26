@@ -104,10 +104,11 @@ export interface Root {
   path: string;
   /** GPT authority. Missing means enabled for pre-3.3 configs. */
   enabled?: boolean;
-  /** Missing only on legacy roots; only the old route's one selection qualifies. */
+  /** Missing only on legacy roots; `read` and `edit` are now one unified Gemini tier. */
   gemini?: 'off' | 'read' | 'edit';
   /** Local grant generations. Off/on between two requests cannot revive the old client. */
   geminiGrantId?: string;
+  /** Kept only so legacy paired profiles keep the same pairing filename on upgrade. */
   geminiEditId?: string;
 }
 

@@ -43,12 +43,12 @@ type Grant = {
   invalidate(): void;
 };
 
-function liveTools(edit: boolean): string[] {
+function liveTools(): string[] {
   const caps = effectiveCapabilities(getConfig());
   return [
     ...(caps.read ? ['read'] : []),
     ...(caps.search ? ['find'] : []),
-    ...(edit && caps.read && caps.edit ? ['files_patch_v1'] : [])
+    ...(caps.read && caps.edit ? ['files_patch_v1'] : [])
   ];
 }
 
@@ -76,12 +76,10 @@ async function pinScope(selectedRoot: string) {
         const live = matches[0];
         if (!live || matches.length !== 1 || profile !== mcpCredentialDirectory() ||
             live.path !== configured || geminiMode(live, selectedRoot) === 'off' ||
-            (original.mode === undefined) !== (live.gemini === undefined) ||
-            original.grantId !== live.geminiGrantId) throw denied();
-        // The approval ceiling and current edit generation must both permit a patch.
-        // An off/on ABA change cannot revive authority between two cached calls.
-        const edit = geminiMode(live, selectedRoot) === 'edit' && live.geminiEditId === original.editId;
-        return { roots: [{ name, path: configured }], allowedTools: liveTools(edit) };
+            original.grantId !== live.geminiGrantId || original.editId !== live.geminiEditId) throw denied();
+        // One unified Gemini tool list for every enabled Gemini folder. An off/on
+        // ABA change invalidates the grant generation and cannot revive authority.
+        return { roots: [{ name, path: configured }], allowedTools: liveTools() };
       }
     });
     return grant;

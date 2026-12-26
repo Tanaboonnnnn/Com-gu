@@ -536,13 +536,12 @@ async function commitRootRename(input: HTMLInputElement, rename: RootRenameState
   paintRoots(state?.config.roots ?? []);
 }
 
-function providerControls(root: AppState['config']['roots'][number], config: AppState['config']): HTMLElement {
+function providerControls(root: AppState['config']['roots'][number]): HTMLElement {
   const providers = el('div', 'root-providers');
   providers.setAttribute('role', 'group');
   providers.setAttribute('aria-label', '/' + root.name);
   const gpt = root.enabled !== false;
   const mode = geminiMode(root, geminiStatus?.root);
-  const editable = !config.readOnly && config.capabilities.edit && config.capabilities.read;
 
   async function save(patch: Parameters<AppApi['setRootProviders']>[1]) {
     for (const item of providers.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input,button')) {
@@ -566,19 +565,14 @@ function providerControls(root: AppState['config']['roots'][number], config: App
     return input;
   }
   toggle('root-enabled-toggle', 'GPT', gpt, enabled => void save({ enabled }));
-  toggle('root-gemini-toggle', 'Gemini', mode !== 'off', on => void save({ gemini: on ? 'read' : 'off' }));
-  const edit = toggle('root-gemini-edit-toggle', tr('home.geminiEdit'), mode === 'edit',
-    on => void save({ gemini: on ? 'edit' : 'read' }));
-  // A suspended grant may always be withdrawn, even while global read-only is on.
-  edit.disabled = mode === 'off' || (!editable && mode !== 'edit');
-  if (!editable) edit.title = tr('home.geminiNoEdit');
+  toggle('root-gemini-toggle', 'Gemini', mode !== 'off', on => void save({ gemini: on ? 'edit' : 'off' }));
   if (!gpt || mode === 'off') {
     const both = document.createElement('button');
     both.type = 'button';
     both.className = 'btn root-use-both';
     both.textContent = tr('home.useBoth');
     both.addEventListener('click', () => void save(
-      mode === 'off' ? { enabled: true, gemini: 'read' } : { enabled: true }
+      mode === 'off' ? { enabled: true, gemini: 'edit' } : { enabled: true }
     ));
     providers.append(both);
   }
@@ -653,7 +647,7 @@ function rootRow(root: AppState['config']['roots'][number]): HTMLElement {
   row.append(icon('i-folder'), label, path);
   if (state?.platform?.family === 'windows') {
     row.classList.add('root-multi');
-    row.append(rename, remove, providerControls(root, state.config));
+    row.append(rename, remove, providerControls(root));
     return row;
   }
   const enabled = document.createElement('input');

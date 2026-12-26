@@ -1,5 +1,5 @@
 import {makeServer} from './boundary.mjs';
-import {createPairing} from './pairing.mjs';
+import {createPairing,PairingDenied} from './pairing.mjs';
 import {isZrokIssuer} from './zrok-ingress.mjs';
 import {appendFileSync,statSync,truncateSync} from 'node:fs';
 import {dirname,join} from 'node:path';
@@ -72,6 +72,8 @@ export async function createGateway({issuer,db,readFixture,workspaceCore,workspa
    appendFileSync(diagnostic,JSON.stringify({time:new Date().toISOString(),phase,...info})+'\n',{mode:0o600});
   }catch{}
  };
+ // Only allowlisted, credential-free reason strings reach the local diagnostic.
+ const rejectionReason=error=>typeof error?.reason==='string'&&/^[a-zA-Z][a-zA-Z0-9]{0,31}$/.test(error.reason)?error.reason:'invalidRequest';
  const toRequest=x=>({client:x.client_id,redirect:x.redirect_uri,challenge:x.code_challenge,method:x.code_challenge_method,state:x.state,resource:x.resource??resource});
  const approvalForm=(x,retry=false)=>{
    const hidden=authFields.filter(k=>x[k]!=null).map(k=>'<input type="hidden" name="'+k+'" value="'+escape(x[k])+'">').join('');
@@ -131,22 +133,30 @@ export async function createGateway({issuer,db,readFixture,workspaceCore,workspa
    }
    if(req.method==='POST'&&path==='/token'&&!u.search){
     const x=await parse(req,'application/x-www-form-urlencoded');
-    report(phase,{codeGrant:x.grant_type==='authorization_code',refreshGrant:x.grant_type==='refresh_token',hasVerifier:!!x.code_verifier,hasClient:!!x.client_id,basic:typeof req.headers.authorization==='string'});
+    report(phase,{codeGrant:x.grant_type==='authorization_code',refreshGrant:x.grant_type==='refresh_token',hasVerifier:!!x.code_verifier,hasClient:!!x.client_id,hasSecret:!!x.client_secret,hasRefreshToken:!!x.refresh_token,hasResource:!!x.resource,basic:typeof req.headers.authorization==='string'});
     let mode=x.client_secret===undefined?'none':'client_secret_post';
     let client=x.client_id,secret=x.client_secret??'';
     if(req.headers.authorization!==undefined){
-     if(x.client_secret!==undefined||x.client_id!==undefined||!/^Basic [A-Za-z0-9+/=]+$/i.test(req.headers.authorization))throw Error('auth');
+     if(x.client_secret!==undefined||x.client_id!==undefined||!/^Basic [A-Za-z0-9+/=]+$/i.test(req.headers.authorization))throw new PairingDenied('invalidClientAuth');
      const s=Buffer.from(req.headers.authorization.slice(6),'base64').toString('utf8');
-     const i=s.indexOf(':');if(i<=0)throw Error('auth');
+     const i=s.indexOf(':');if(i<=0)throw new PairingDenied('invalidClientAuth');
      client=decodeURIComponent(s.slice(0,i));secret=decodeURIComponent(s.slice(i+1));mode='client_secret_basic';
     }
-    if(zrok&&(!secret||!methods.includes(mode)))throw Error('auth');
-    if(x.grant_type==='authorization_code')return output(res,200,await pairing.exchange({client,secret,authMethod:mode,code:x.code,verifier:x.code_verifier,redirect:x.redirect_uri,resource:x.resource??resource}));
-    if(x.grant_type==='refresh_token')return output(res,200,await pairing.refresh({client,secret,authMethod:mode,token:x.refresh_token,resource:x.resource}));
-    throw Error('grant');
+    if(zrok&&(!secret||!methods.includes(mode)))throw new PairingDenied(secret?'authMethodUnsupported':'missingClientSecret');
+    if(x.grant_type==='authorization_code'){
+     const tokens=await pairing.exchange({client,secret,authMethod:mode,code:x.code,verifier:x.code_verifier,redirect:x.redirect_uri,resource:x.resource??resource});
+     report(phase,{accepted:true});
+     return output(res,200,tokens);
+    }
+    if(x.grant_type==='refresh_token'){
+     const tokens=await pairing.refresh({client,secret,authMethod:mode,token:x.refresh_token,resource:x.resource});
+     report(phase,{accepted:true});
+     return output(res,200,tokens);
+    }
+    throw new PairingDenied('unsupportedGrant');
    }
    return output(res,404,{error:'not_found'});
-  }catch{if(phase!=='unknown')report(phase,{accepted:false});return output(res,400,{error:'invalid_request'});}
+  }catch(error){if(phase!=='unknown')report(phase,{accepted:false,reason:rejectionReason(error)});return output(res,400,{error:'invalid_request'});}
  }});
  return {app,pairing};
 }

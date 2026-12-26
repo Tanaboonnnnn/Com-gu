@@ -65,7 +65,7 @@ function scope(settings: Settings, name: string) {
   const roots = geminiRoots(settings.roots, name);
   const { read, search, edit } = settings.capabilities;
   // Compare immutable snapshots, not references to mutable settings. A user may
-  // toggle another folder or adjust edit scope while the prompt is open.
+  // toggle another folder or adjust capabilities while the prompt is open.
   const workspace = roots.map(r => [r.name, r.path, r.gemini, r.geminiGrantId, r.geminiEditId]);
   const key = JSON.stringify([workspace, read, search, edit, settings.readOnly]);
   const capabilities = (read ? 1 : 0) | (search ? 2 : 0) |

@@ -134,6 +134,8 @@ const rootSchema = z.object({
     .regex(/^[a-z0-9][a-z0-9._-]*$/, 'Root names are lowercase letters, digits, dot, dash, underscore'),
   path: z.string().min(2).max(4096),
   enabled: z.boolean().optional(),
+  // Legacy `read` rows stay byte-identical on disk so an upgrade preserves the
+  // exact grant key and its paired tokens; `geminiMode` treats both as one tier.
   gemini: z.enum(['off', 'read', 'edit']).optional(),
   geminiGrantId: z.uuid().optional(),
   geminiEditId: z.uuid().optional()
@@ -538,19 +540,19 @@ export function effectiveCapabilities(config: Config, platform: NodeJS.Platform 
 
 async function persistConfig(next: Config): Promise<Config> {
   const parsed = enforceFeatureDependencies(configSchema.parse(next));
-  // Generate identities here, not in the renderer. An old settings snapshot cannot
-  // restore a revoked grant. Dropping edit need not interrupt a read-only session.
+  // Generate the grant identity here, not in the renderer. An old settings
+  // snapshot cannot restore a revoked grant. Legacy `geminiEditId` is kept only
+  // to preserve the existing pairing filename across an upgrade.
   for (const root of parsed.roots) {
     const before = current.roots.find(r => r.name === root.name && r.path === root.path);
-    if (root.gemini === 'read' || root.gemini === 'edit') {
-      root.geminiGrantId = before?.gemini === 'read' || before?.gemini === 'edit'
-        ? before.geminiGrantId : randomUUID();
-      if (root.gemini === 'edit') {
-        root.geminiEditId = before?.gemini === 'edit' ? before.geminiEditId : randomUUID();
-      } else delete root.geminiEditId;
-    } else {
+    if (root.gemini === undefined || root.gemini === 'off') {
       delete root.geminiGrantId;
       delete root.geminiEditId;
+    } else {
+      root.geminiGrantId = (before?.gemini === 'read' || before?.gemini === 'edit')
+        ? before.geminiGrantId : randomUUID();
+      if (before?.gemini === 'read' || before?.gemini === 'edit') root.geminiEditId = before.geminiEditId;
+      else delete root.geminiEditId;
     }
   }
   const tmp = `${configPath}.tmp`;

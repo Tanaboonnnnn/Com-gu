@@ -6,7 +6,7 @@ import path from 'node:path';
 import { app, BrowserWindow, Menu, Tray, clipboard, dialog, nativeImage, nativeTheme, screen, session, shell } from 'electron';
 import { getConfig, initConfigPath, loadConfig } from './config.js';
 import { checkForUpdatesInBackground, registerIpc, setGeminiCandidateSetup } from './ipc.js';
-import { geminiMode, geminiRoots } from '../shared/gemini-roots.js';
+import { geminiRoots } from '../shared/gemini-roots.js';
 import { isPathIssuer } from './gemini-route.js';
 import { GEMINI_SHARED_MOUNTS } from './gemini-path.js';
 import { createGeminiSetup } from './gemini-setup.js';
@@ -360,7 +360,7 @@ const desktopBootstrap = app.whenReady().then(async () => {
       const list = selected.map(root => {
         const permissions = [
           capabilities.read && 'read', capabilities.search && 'find',
-          capabilities.read && capabilities.edit && !readOnly && geminiMode(root, route.selectedRoot) === 'edit' && 'edit'
+          capabilities.read && capabilities.edit && !readOnly && 'edit'
         ].filter(Boolean).join(', ');
         return '/' + root.name + ' (' + permissions + '): ' + root.path;
       });

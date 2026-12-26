@@ -581,7 +581,7 @@ it('toggles folder authority from the Home row and repaints only from the main-p
   expect(doc.querySelector<HTMLInputElement>('.root .sw input.root-enabled-toggle')!.checked).toBe(false);
 });
 
-it('offers Gemini read first, explicit edit and independent GPT control only on Windows', async () => {
+it('offers one unified Gemini toggle and independent GPT control only on Windows', async () => {
   const writes: object[] = [];
   let remote: any;
   const mounted = await mountDesktop({ platform: { family: 'windows', desktopAutomation: true } }, {
@@ -598,26 +598,21 @@ it('offers Gemini read first, explicit edit and independent GPT control only on 
   expect(doc.getElementById('addGeminiFolder')!.hidden).toBe(false);
   expect(control('enabled-toggle').checked).toBe(true);
   expect(control('gemini-toggle').checked).toBe(false);
-  expect(control('gemini-edit-toggle').disabled).toBe(true);
+  expect(control('gemini-edit-toggle')).toBeNull();
   control('gemini-toggle').click();
   await settle();
-  expect(writes).toEqual([{ gemini: 'read' }]);
-  expect(control('gemini-edit-toggle').checked).toBe(false);
-  control('gemini-edit-toggle').click();
-  await settle();
-  expect(writes.at(-1)).toEqual({ gemini: 'edit' });
+  expect(writes).toEqual([{ gemini: 'edit' }]);
   control('enabled-toggle').click();
   await settle();
   expect(writes.at(-1)).toEqual({ enabled: false });
-  expect(control('gemini-edit-toggle').checked).toBe(true);
+  expect(control('gemini-toggle').checked).toBe(true);
   expect(doc.getElementById('wizFolders')!.textContent).not.toContain('/repo');
   control('gemini-toggle').click();
   await settle();
   expect(writes.at(-1)).toEqual({ gemini: 'off' });
   control('use-both').click();
   await settle();
-  expect(writes.at(-1)).toEqual({ enabled: true, gemini: 'read' });
-  expect(control('gemini-edit-toggle').checked).toBe(false);
+  expect(writes.at(-1)).toEqual({ enabled: true, gemini: 'edit' });
   remote.platform.family = 'linux';
   mounted.push(structuredClone(remote));
   expect(doc.getElementById('addGeminiFolder')!.hidden).toBe(true);

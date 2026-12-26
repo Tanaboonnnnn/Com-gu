@@ -89,8 +89,8 @@ export function createGeminiRouteEditor({ api, tr, changed, unverified, saved }:
     // provider field. That preserves the old pairing, not consent to a new one.
     legacyFolder = roots.some(root => root.name === status?.root && root.enabled !== false &&
       (!('gemini' in root) || root.gemini === undefined));
-    const names = roots.filter(root => 'gemini' in root &&
-      (root.gemini === 'read' || root.gemini === 'edit')).map(root => root.name);
+    const names = roots.filter(root => 'gemini' in root && root.gemini !== 'off' &&
+      root.gemini !== undefined).map(root => root.name);
     const options = ['', ...names].map(name => {
       const option = document.createElement('option');
       option.value = name;

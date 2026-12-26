@@ -3,9 +3,14 @@ import type { Root } from './types.js';
 /**
  * A legacy route is itself the single explicit selection. Never treat every old
  * GPT folder as a Gemini grant. New roots always get an explicit provider mode.
+ *
+ * Gemini has one unified capability tier: any enabled Gemini folder gets the full
+ * Gemini tool set (read/find/patch plus separately consented project tasks and
+ * window-scoped computer use), bounded by host permissions. A stored legacy
+ * `read` value migrates to `edit` and never creates a read-only Gemini profile.
  */
-export function geminiMode(root: Root, selectedRoot?: string): 'off' | 'read' | 'edit' {
-  if (root.gemini !== undefined) return root.gemini;
+export function geminiMode(root: Root, selectedRoot?: string): 'off' | 'edit' {
+  if (root.gemini !== undefined) return root.gemini === 'off' ? 'off' : 'edit';
   return root.name === selectedRoot && root.enabled !== false ? 'edit' : 'off';
 }
 

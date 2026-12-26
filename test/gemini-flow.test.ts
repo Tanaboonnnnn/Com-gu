@@ -232,7 +232,8 @@ test('same alias, two profiles: isolate first reads, multi-folder grants, restar
       await mkdir(root.path, { recursive: true });
       await writeFile(path.join(root.path, 'note.txt'), 'marker-' + id + '-' + root.name);
     }
-    await saveConfig({ ...defaultConfig(), roots });
+    await saveConfig({ ...defaultConfig(), roots,
+      capabilities: { ...defaultConfig().capabilities, command: false, screen: false, control: false } });
     return { profileDirectory, issuer: 'https://' + id + '.tailnet.ts.net:8443', selectedRoot: 'projects' };
   };
   const open = async (profile: Awaited<ReturnType<typeof makeProfile>>) => {
@@ -268,7 +269,7 @@ test('same alias, two profiles: isolate first reads, multi-folder grants, restar
       expect(await first.status?.()).toEqual({ paired: false, readSucceeded: false });
       tokenA = await consent(first.base, pair, a.issuer);
       const listed = await (await first.rpc(tokenA, 'tools/list')).json();
-      expect(toolNames(listed.result.tools)).toEqual(['read', 'find', ...windowsTools]);
+      expect(toolNames(listed.result.tools)).toEqual(['read', 'find', 'files_patch_v1']);
       const deniedJob = await first.rpc(tokenA, 'tools/call', projectCall);
       expect(deniedJob.status).toBe(200);
       expect(await deniedJob.json()).toMatchObject({ error: { code: -32602 } });
@@ -285,7 +286,7 @@ test('same alias, two profiles: isolate first reads, multi-folder grants, restar
       expect(pair.workspaceLabel).toBe('projects, extra');
       tokenB = await consent(second.base, pair, b.issuer, 'projects, extra');
       const listed = await (await second.rpc(tokenB, 'tools/list')).json();
-      expect(toolNames(listed.result.tools)).toEqual(['read', 'find', ...windowsTools]);
+      expect(toolNames(listed.result.tools)).toEqual(['read', 'find', 'files_patch_v1']);
       for (const workspace of ['projects', 'extra']) {
         const deniedJob = await second.rpc(tokenB, 'tools/call', {
           ...projectCall, arguments: { ...projectCall.arguments, workspace }

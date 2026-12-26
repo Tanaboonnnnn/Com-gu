@@ -51,23 +51,19 @@ test('legacy retains only the pre-existing selected folder; explicit off wins ev
   expect(enabledRoots(getConfig().roots).map(r => r.name)).toEqual(['docs', 'code', 'private']);
 });
 
-test('single Gemini-only read scope excludes edit and stays independent of GPT access', async () => {
-  await set('docs', 'read', false);
+test('one unified Gemini scope keeps GPT access independent and exposes the full tool set', async () => {
+  await set('docs', 'edit', false);
   await loadConfig();
   expect(enabledRoots(getConfig().roots).map(r => r.name)).toEqual(['code', 'private']);
   const { workspaceCore: core } = await pair();
-  expect((await core.listTools()).map((t: {name:string}) => t.name)).toEqual(['read', 'find']);
-  expect(JSON.stringify(await core.callTool('read', { paths: ['note.txt'] }))).toContain('docs original');
-  await set('docs', 'read', true);
+  expect((await core.listTools()).map((t: {name:string}) => t.name)).toEqual(['read', 'find', 'files_patch_v1']);
   expect(JSON.stringify(await core.callTool('read', { paths: ['note.txt'] }))).toContain('docs original');
   await set('docs', 'edit', true);
-  const { workspace: _, ...args } = edit('docs');
-  expect((await core.callTool('files_patch_v1', args)).isError).toBe(true);
-  expect(await readFile(path.join(dir, 'docs/note.txt'), 'utf8')).toBe('docs original');
+  expect(JSON.stringify(await core.callTool('read', { paths: ['note.txt'] }))).toContain('docs original');
 });
 
 test('a multi-folder request is one explicit root, never a default, union or parent', async () => {
-  await set('docs', 'read', false);
+  await set('docs', 'edit', false);
   await set('code', 'edit');
   const { workspaceCore: core, workspaceGrant } = await pair();
   expect(workspaceGrant.root.name).toBe('docs, code');
@@ -75,7 +71,7 @@ test('a multi-folder request is one explicit root, never a default, union or par
   expect(tools.map((t: {name:string}) => t.name)).toEqual(['read', 'find', 'files_patch_v1']);
   for (const t of tools) {
     expect(t.inputSchema.required).toContain('workspace');
-    expect(t.inputSchema.properties.workspace).toMatchObject({ enum: t.name === 'files_patch_v1' ? ['code'] : ['docs', 'code'] });
+    expect(t.inputSchema.properties.workspace).toMatchObject({ enum: ['docs', 'code'] });
     expect(JSON.stringify(t)).not.toContain(dir);
   }
   for (const workspace of [undefined, 'private', 'unknown']) {
@@ -87,14 +83,14 @@ test('a multi-folder request is one explicit root, never a default, union or par
   expect(JSON.stringify(results[1])).toContain('code original');
   expect(JSON.stringify(await core.callTool('read', { workspace:'docs', paths:['/code/note.txt'] }))).not.toContain('code original');
   expect(JSON.stringify(await core.callTool('find', { workspace:'code', query:'note.txt' }))).not.toContain('/docs/');
-  expect((await core.callTool('files_patch_v1', edit('docs'))).isError).toBe(true);
+  expect((await core.callTool('files_patch_v1', edit('docs'))).isError ?? false).toBe(false);
   expect((await core.callTool('files_patch_v1', edit('code'))).isError ?? false).toBe(false);
-  expect(await readFile(path.join(dir, 'docs/note.txt'), 'utf8')).toBe('docs original');
+  expect(await readFile(path.join(dir, 'docs/note.txt'), 'utf8')).toBe('docs edited');
   expect(await readFile(path.join(dir, 'code/note.txt'), 'utf8')).toBe('code edited');
 });
 
 test('revoking a folder invalidates cached calls through off/on, without losing the other grant', async () => {
-  await set('docs', 'read');
+  await set('docs', 'edit');
   await set('code', 'edit');
   const { workspaceCore: core, workspaceGrant } = await pair();
   const before = workspaceGrant.storageKey;
@@ -106,23 +102,23 @@ test('revoking a folder invalidates cached calls through off/on, without losing 
   expect((await core.callTool('files_patch_v1', edit('code'))).isError).toBe(true);
   expect((await core.callTool('read', { paths:['note.txt'] })).isError).toBe(true);
   expect(JSON.stringify(await core.callTool('read', { workspace:'docs', paths:['note.txt'] }))).toContain('docs original');
-  expect((await core.listTools()).map((t: {name:string}) => t.name)).toEqual(['read', 'find']);
+  expect((await core.listTools()).map((t: {name:string}) => t.name)).toEqual(['read', 'find', 'files_patch_v1']);
   expect((await pair()).workspaceGrant.storageKey).not.toBe(before);
 });
 
-test('edit revocation preserves read but cached writes cannot return before fresh approval', async () => {
+test('off/on revocation invalidates cached writes before fresh approval', async () => {
   await set('docs', 'edit');
   const { workspaceCore: core } = await pair();
-  await set('docs', 'read');
+  await set('docs', 'off');
   await set('docs', 'edit');
-  expect(JSON.stringify(await core.callTool('read', { paths:['note.txt'] }))).toContain('docs original');
+  expect((await core.callTool('read', { paths:['note.txt'] })).isError).toBe(true);
   const { workspace: _, ...args } = edit('docs');
   expect((await core.callTool('files_patch_v1', args)).isError).toBe(true);
   expect(await readFile(path.join(dir, 'docs/note.txt'), 'utf8')).toBe('docs original');
 });
 
 test('a revoked primary cannot be selected by a cached call; the other folder retains its own tools', async () => {
-  await set('docs', 'read');
+  await set('docs', 'edit');
   await set('code', 'edit', false);
   const { workspaceCore: core, unchanged } = await pair();
   await set('docs', 'off');
@@ -137,7 +133,7 @@ test('a revoked primary cannot be selected by a cached call; the other folder re
 });
 
 test('a stored disconnect only clears this profile, issuer and exact set, never creates a missing file', async () => {
-  await set('docs', 'read', false);
+  await set('docs', 'edit', false);
   const options = { selectedRoot: 'docs', issuer: 'https://issuer.example.test', profileDirectory: dir };
   const { workspaceGrant } = await pair();
   const db = geminiPairingPath(dir, options.issuer, workspaceGrant.storageKey);
@@ -148,7 +144,7 @@ test('a stored disconnect only clears this profile, issuer and exact set, never 
   await expect(revokeStoredGeminiPairing({ ...options, profileDirectory: path.join(dir, 'private') })).rejects.toThrow();
   await revokeStoredGeminiPairing({ ...options, issuer: 'https://other.example.test' });
   expect(JSON.parse(await readFile(db, 'utf8'))).toEqual(original);
-  await set('code', 'read');
+  await set('code', 'edit');
   await revokeStoredGeminiPairing(options);
   expect(JSON.parse(await readFile(db, 'utf8'))).toEqual(original);
   await set('code', 'off');

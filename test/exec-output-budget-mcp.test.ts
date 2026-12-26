@@ -102,6 +102,9 @@ async function execOutput(url: string, maxOutputTokens: number | undefined): Pro
         arguments: {
           cmd: PROBE_CMD,
           workdir: '/probe',
+          // Under parallel CI load a 200 KB PowerShell write can outlive the default
+          // 500 ms yield window; wait for exit rather than reporting a flaky running session.
+          yield_time_ms: 10_000,
           ...(maxOutputTokens === undefined ? {} : { max_output_tokens: maxOutputTokens })
         }
       }

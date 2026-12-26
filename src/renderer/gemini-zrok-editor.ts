@@ -220,7 +220,7 @@ export function createGeminiZrokEditor({ document, api, tr, changed, tailscaleAc
           return element;
         };
         folder.replaceChildren(option('', tr('setup.geminiZrokChooseFolder')),
-          ...roots.filter(root => root.gemini === 'edit' || root.gemini === 'read')
+          ...roots.filter(root => root.gemini !== undefined && root.gemini !== 'off')
             .map(root => option(root.name, '/' + root.name)));
         if ([...folder.options].some(item => item.value === selected)) folder.value = selected;
         void refresh();

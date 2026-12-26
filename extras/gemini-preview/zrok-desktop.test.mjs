@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { startDesktopCandidate } from './desktop-runtime.mjs';
 
@@ -182,3 +182,82 @@ test('verified zrok completes confidential PKCE and reuses the same pair across 
   assert.deepEqual(JSON.parse(after.body).result.content, [{ type: 'text', text: 'synthetic fixture' }]);
   assert.deepEqual(await readFile(db), pairBytes, 'resume did not arm or rewrite the stored pair');
 });
+
+test('long-lived refresh survives access expiry and restart; handshake log records credential-free rejection reasons', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { candidate, db, restart } = await createFixture(t);
+  const diagnostic = join(dirname(db), 'handshake-status.ndjson');
+  const reasons = async () => (await readFile(diagnostic, 'utf8')).trim().split('\n')
+    .map(line => JSON.parse(line)).filter(entry => entry.accepted === false);
+  await candidate.proveZrok(async () => true);
+  const client = await candidate.begin();
+  const verifier = 'X'.repeat(43);
+  const redirect = 'https://oauth-redirect.googleusercontent.com/r/comgu-fixture';
+  const fields = {
+    response_type: 'code', client_id: client.clientId, redirect_uri: redirect,
+    code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+    code_challenge_method: 'S256', state: 'synthetic-state', resource
+  };
+  const form = await web(candidate.port, '/authorize?' + new URLSearchParams(fields));
+  const confirmation = /name="confirmation" value="([^"]+)"/.exec(form.body)?.[1];
+  assert.ok(confirmation);
+  const consent = await web(candidate.port, '/authorize', { method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: issuer },
+    body: new URLSearchParams({ ...fields, confirmation, pin: client.pin }).toString() });
+  const callback = new URL(/id="continue" href="([^"]+)"/.exec(consent.body)[1].replaceAll('&amp;', '&'));
+  const basic = Buffer.from(client.clientId + ':' + client.clientSecret).toString('base64');
+  const exchange = await web(candidate.port, '/token', { method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: 'Basic ' + basic },
+    body: new URLSearchParams({ grant_type: 'authorization_code', code: callback.searchParams.get('code'),
+      redirect_uri: redirect, code_verifier: verifier, resource }).toString() });
+  assert.equal(exchange.status, 200);
+  const issued = JSON.parse(exchange.body);
+  assert.equal(issued.expires_in, 3600);
+  assert.ok(issued.refresh_token);
+  const stored = JSON.parse(await readFile(db, 'utf8'));
+  assert.equal(stored.tokens.accessUntil, now + 3600000);
+  assert.equal(stored.tokens.refreshUntil, now + 365 * 86400000);
+  const post = body => web(candidate.port, '/token', { method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(body).toString() });
+  // Failures must be diagnosable from the local log without leaking credentials.
+  assert.equal((await post({ grant_type: 'refresh_token', client_id: client.clientId,
+    refresh_token: issued.refresh_token, resource })).status, 400);
+  assert.equal((await post({ grant_type: 'refresh_token', client_id: client.clientId,
+    client_secret: client.clientSecret, refresh_token: issued.access_token, resource })).status, 400);
+  assert.equal((await post({ grant_type: 'refresh_token', client_id: 'n'.repeat(43),
+    client_secret: client.clientSecret, refresh_token: issued.refresh_token, resource })).status, 400);
+  const logged = await reasons();
+  assert.deepEqual(logged.slice(-3).map(item => item.reason),
+    ['missingClientSecret', 'refreshInvalid', 'clientMismatch']);
+  assert.ok(logged.slice(-3).every(item => !JSON.stringify(item).includes(client.clientSecret) &&
+    !JSON.stringify(item).includes(issued.refresh_token)));
+  // Access expiry and repeated renewals never invalidate the original refresh token.
+  now += 3600001;
+  assert.equal((await post({ grant_type: 'refresh_token', client_id: client.clientId,
+    client_secret: client.clientSecret, refresh_token: issued.refresh_token, resource })).status, 200);
+  const renewed = await post({ grant_type: 'refresh_token', client_id: client.clientId,
+    client_secret: client.clientSecret, refresh_token: issued.refresh_token, resource });
+  assert.equal(renewed.status, 200);
+  const fresh = JSON.parse(renewed.body);
+  assert.equal(fresh.refresh_token, undefined);
+  assert.notEqual(fresh.access_token, issued.access_token);
+  const pairBytes = await readFile(db);
+  const reopened = await restart();
+  await reopened.proveZrok(() => reopened.canResume());
+  assert.equal(await reopened.canResume(), true);
+  assert.deepEqual(await readFile(db), pairBytes, 'renewals and restart do not re-arm or rotate the refresh token');
+  const rpc = { method: 'POST', headers: { 'Content-Type': 'application/json',
+    Authorization: 'Bearer ' + fresh.access_token },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'read_fixture', arguments: {} } }) };
+  assert.equal((await web(reopened.port, '/mcp', rpc)).status, 200);
+  now += 365 * 86400000;
+  const expiredRefresh = await web(reopened.port, '/token', { method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'refresh_token', client_id: client.clientId,
+      client_secret: client.clientSecret, refresh_token: issued.refresh_token, resource }).toString() });
+  assert.equal(expiredRefresh.status, 400);
+  assert.equal((await reasons()).at(-1).reason, 'refreshExpired');
+});
+

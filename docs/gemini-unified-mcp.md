@@ -6,8 +6,10 @@ unchanged. A Gemini-side schema refresh may be needed after upgrade.
 
 | Tool | Behavior |
 | --- | --- |
-| read, find, files_patch_v1 | Existing workspace-scoped contracts and file permissions. |
-| run_project_task | Requests native ComGu approval for an existing Node project script: test, build or typecheck. Requires Gemini edit and the host command capability. Returns a job ID before execution. |
+| read, find, files_patch_v1 | Existing workspace-scoped contracts and file permissions. Any folder enabled for Gemini gets the same unified tool set; there is no Gemini read-only profile. |
+
+Gemini OAuth access tokens rotate hourly; the refresh token stays stable for one year and is persisted durably with the pairing, so access-token expiry does not force a new pairing. Failed local token or authorization requests record a credential-free `reason` in `handshake-status.ndjson`.
+| run_project_task | Requests native ComGu approval for an existing Node project script: test, build or typecheck. Requires the host command capability. Returns a job ID before execution. |
 | job_status, job_logs, cancel_job | Scoped to the exact approved workspace and paired OAuth client; refresh tokens do not change the owner. Raw process output is withheld. |
 | observe, computer | One Gemini MCP endpoint for a window-scoped PNG and guarded input. The image and interaction apply only to a foreground window locally approved for up to five minutes. The host screen/control switches remain master limits. No silent cross-window input or unrestricted shell or clipboard access. |
 
