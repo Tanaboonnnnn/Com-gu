@@ -3109,6 +3109,16 @@ impl VaultRecord {
             .ok_or("secure provider credential scope unavailable")?;
         provider_vault::open(scope,&self.record).map_err(|_|"secure credential store unavailable; unlock the desktop keyring or use the original Windows account")
     }
+    /// A redaction matcher may read an already unlocked owner credential
+    /// without starting a provider, requesting keyring unlock or saving state.
+    pub(crate) fn open_without_prompt(&self) -> Result<String, &'static str> {
+        let scope = self
+            .scope
+            .as_ref()
+            .ok_or("secure provider credential scope unavailable")?;
+        provider_vault::open_without_prompt(scope,&self.record)
+            .map_err(|_| "secure credential store unavailable; unlock the desktop keyring or use the original Windows account")
+    }
 }
 
 fn parse_provider_secret(
