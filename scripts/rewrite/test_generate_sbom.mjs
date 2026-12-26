@@ -18,6 +18,7 @@ import {
   renderSbom,
   sha256,
   validateSbom,
+  providerComponents,
 } from './generate-sbom.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -26,6 +27,13 @@ const generator = path.join(scriptDir, 'generate-sbom.mjs');
 const tempBase = process.env.TMP || process.env.TEMP || os.tmpdir();
 const passed = [];
 
+
+function providerFixture() {
+  const payloads=JSON.parse(readFileSync(new URL('./openai-provider-v0012.json',import.meta.url),'utf8')).targets['linux-amd64'].payloads;
+  const names={'tunnel-client':'openai-client','cloudflared':'openai-cloudflared','cloudflared-manifest.json':'openai-cloudflared-manifest','openai-provider-notices.txt':'openai-provider-notices'};
+  return { roles: Object.fromEntries(Object.entries(names).map(([n,r])=>[r,{...payloads[n],component:'openai/tunnel-client',version:'v0.0.12'}])),
+    files:Object.keys(names).map(n=>({...payloads[n],path:'/usr/lib/comgu5/provider/'+n,mode:['tunnel-client','cloudflared'].includes(n)?'0755':'0644'}))};
+}
 function caseRun(name, fn) {
   fn();
   passed.push(name);
@@ -208,6 +216,7 @@ try {
         files: [
           { role: 'desktop', path: '/usr/bin/comgu5-desktop' },
           { role: 'cua-driver', path: '/usr/bin/comgu-cua-driver' },
+          ...Object.keys(providerFixture().roles).map((role,i)=>({role,path:providerFixture().files[i].path})),
           { role: 'desktop-entry', path: '/usr/share/applications/com.comgu.v5.desktop' },
         ],
       },
@@ -216,7 +225,7 @@ try {
       packageName: 'comgu5',
       architecture: 'amd64',
       depends: 'libc6 (>= 2.34)',
-      roles: ['cua-driver', 'desktop'],
+      roles: ['cua-driver','desktop',...Object.keys(providerFixture().roles)].sort(),
       desktopEntry: 'com.comgu.v5.desktop',
     });
     assert.throws(() => parseRoleContract({
@@ -336,7 +345,7 @@ try {
     const properties = new Map(first.metadata.component.properties.map((p) => [p.name, p.value]));
     assert.equal(properties.get('comgu:linux:package'), 'comgu5');
     assert.equal(properties.get('comgu:linux:architecture'), 'amd64');
-    assert.equal(properties.get('comgu:linux:roles'), 'cua-driver,desktop');
+    assert.equal(properties.get('comgu:linux:roles'), ['cua-driver','desktop',...Object.keys(providerFixture().roles)].sort().join(','));
     assert.equal(properties.get('comgu:linux:desktop-entry'), 'com.comgu.v5.desktop');
     assert.equal(
       properties.get('comgu:windows:msi:source:apps/desktop-windows-v5/icons/icon.ico'),
@@ -349,7 +358,7 @@ try {
     assert.match(properties.get('comgu:linux:depends'), /^libc6 \(>= 2\.39\), .*libwebkit2gtk-4\.1-0 \(>= 2\.39\.91\)$/);
     assert.equal(properties.get('comgu:windows:msi:product'), 'ComGu 5');
     assert.equal(properties.get('comgu:windows:msi:upgrade-code'), '{710B4979-2448-49B2-80FB-CC89287DA7C6}');
-    assert.equal(properties.get('comgu:windows:msi:payloads'), 'ComGu5Desktop.exe,comgu-cua-driver.exe');
+    assert.equal(properties.get('comgu:windows:msi:payloads'), ['ComGu5Desktop.exe','comgu-cua-driver.exe',...providerComponents(repoRoot,'windows-amd64').map(c=>c.name)].sort().join(','));
     assert.equal(
       properties.get('comgu:windows:msi:source:native/packaging/windows-v5/ComGu5.wxs'),
       sha256(readFileSync(path.join(repoRoot, 'native/packaging/windows-v5/ComGu5.wxs'))),
@@ -366,6 +375,7 @@ try {
       package: 'comgu5',
       version: '5.0.3',
       depends: 'libc6 (>= 2.34), libgcc-s1 (>= 4.2)',
+      roles: {desktop:{}, 'cua-driver':{},...providerFixture().roles},files:providerFixture().files,
       deb: { sha256: 'c'.repeat(64), bytes: 123456 },
     };
     const properties = new Map(
@@ -380,6 +390,11 @@ try {
     assert.equal(properties.get('comgu:linux:deb:bytes'), '123456');
     assert.equal(properties.get('comgu:windows:msi:sha256'), 'd'.repeat(64));
     assert.equal(properties.get('comgu:windows:msi:bytes'), '654321');
+    const {components: linux} = buildSbom({root:repoRoot,debReceipt:receipt});
+    assert.equal(linux.filter(c=>c.type==='file').length,4);
+    assert.ok(linux.filter(c=>c.type==='file').every(c=>c.purl.endsWith('platform=linux-amd64')));
+    assert.throws(()=>buildPackagingMetadata(repoRoot,{debReceipt:{...receipt,files:receipt.files.slice(1)}}), /provider receipt/);
+    assert.throws(()=>buildPackagingMetadata(repoRoot,{debReceipt:{...receipt,roles:{...receipt.roles,'openai-client':{...receipt.roles['openai-client'],bytes:1}}}}), /provider receipt/);
     assert.throws(() => buildPackagingMetadata(repoRoot, { debReceipt: { ...receipt, format: 'bad' } }));
     assert.throws(() => buildPackagingMetadata(repoRoot, { msiSha256: 'd'.repeat(64) }));
     assert.throws(() => buildPackagingMetadata(repoRoot, { msiSha256: 'short', msiBytes: 1 }));
@@ -408,6 +423,7 @@ try {
         package: 'comgu5',
         version: '5.0.3',
         depends: 'libc6 (>= 2.34), libgcc-s1 (>= 4.2)',
+        roles:{desktop:{},'cua-driver':{},...providerFixture().roles},files:providerFixture().files,
         deb: { sha256: 'e'.repeat(64), bytes: 222 },
       }), 'utf8');
       const wired = runCli([
@@ -428,6 +444,7 @@ try {
         package: 'comgu5',
         version: '9.9.9',
         depends: 'libc6',
+        roles:{desktop:{},'cua-driver':{},...providerFixture().roles},files:providerFixture().files,
         deb: { sha256: 'e'.repeat(64), bytes: 222 },
       }), 'utf8');
       assert.equal(runCli(['--deb-receipt', badReceipt]).status, 1);

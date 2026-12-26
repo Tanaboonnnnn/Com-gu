@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { providerComponents } from './generate-sbom.mjs';
 import { BundleError, assembleBundle } from './v5-release-bundle.mjs';
 
 const scriptPath = fileURLToPath(new URL('./v5-release-bundle.mjs', import.meta.url));
@@ -12,6 +13,13 @@ const tempBase = process.env.TMP || process.env.TEMP || os.tmpdir();
 const roots = [];
 const passed = [];
 
+
+function providerFixture() {
+  const payloads=JSON.parse(readFileSync(new URL('./openai-provider-v0012.json',import.meta.url),'utf8')).targets['linux-amd64'].payloads;
+  const names={'tunnel-client':'openai-client','cloudflared':'openai-cloudflared','cloudflared-manifest.json':'openai-cloudflared-manifest','openai-provider-notices.txt':'openai-provider-notices'};
+  return { roles: Object.fromEntries(Object.entries(names).map(([n,r])=>[r,{...payloads[n],component:'openai/tunnel-client',version:'v0.0.12'}])),
+    files:Object.keys(names).map(n=>({...payloads[n],path:'/usr/lib/comgu5/provider/'+n,mode:['tunnel-client','cloudflared'].includes(n)?'0755':'0644'}))};
+}
 function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
@@ -37,7 +45,9 @@ function fixture(label) {
   const debSha = sha256(deb);
   const windows = path.join(downloaded, 'comgu5-windows-x64-msi');
   const linux = path.join(downloaded, 'comgu5-linux-x64-deb');
+  const repoRoot=path.resolve(path.dirname(scriptPath),'../..');
   const windowsSbom = {
+    components:providerComponents(repoRoot,'windows-amd64'),
     bomFormat: 'CycloneDX',
     specVersion: '1.5',
     version: 1,
@@ -53,6 +63,7 @@ function fixture(label) {
     },
   };
   const linuxSbom = {
+    components:providerComponents(repoRoot,'linux-amd64'),
     bomFormat: 'CycloneDX',
     specVersion: '1.5',
     version: 1,
@@ -73,10 +84,12 @@ function fixture(label) {
     version: '5.0.3',
     architecture: 'amd64',
     roles: {
+      ...providerFixture().roles,
       desktop: { bytes: 111, sha256: '1'.repeat(64) },
       'cua-driver': { bytes: 222, sha256: '2'.repeat(64) },
     },
     files: [
+      ...providerFixture().files,
       { path: '/usr/bin/comgu5-desktop' },
       { path: '/usr/bin/comgu-cua-driver' },
       { path: '/usr/share/applications/com.comgu.v5.desktop' },

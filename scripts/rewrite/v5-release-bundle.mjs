@@ -13,6 +13,9 @@ import {
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { providerComponents, verifyProviderReceipt } from './generate-sbom.mjs';
+const sourceRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
 const SHA256 = /^[a-f0-9]{64}$/;
 const TAG = /^[a-z0-9][a-z0-9._-]{0,99}$/;
 const COMMIT = /^[a-f0-9]{40}$/;
@@ -141,6 +144,10 @@ function verifySbom(bytes, label, expectedProperties) {
   if (bom?.bomFormat !== 'CycloneDX' || bom?.specVersion !== '1.5' || bom?.version !== 1) {
     refuse(`${label}: unexpected SBOM header`);
   }
+  const platform=label==='linux SBOM'?'linux-amd64':'windows-amd64';
+  const providerFiles=(bom.components || []).filter(c=>c?.purl?.startsWith('pkg:generic/comgu-openai-provider/'));
+  const wanted=providerComponents(sourceRoot,platform);
+  if(providerFiles.length !== wanted.length || wanted.some(c=>!providerFiles.some(actual=>actual['bom-ref']===c.purl && actual.name===c.name && actual.type==='file' && actual.version===c.version && actual.hashes?.length===1 && actual.hashes[0].alg==='SHA-256' && actual.hashes[0].content===c.hashes[0].content && c.properties.every(p=>actual.properties?.some(a=>a.name===p.name && a.value===p.value))))) refuse(label+': provider component identity');
   const component = bom?.metadata?.component;
   if (
     !component ||
@@ -300,6 +307,7 @@ export function assembleBundle(options) {
   ) {
     refuse('deb receipt does not list the desktop and cua-driver roles');
   }
+  try {verifyProviderReceipt(sourceRoot,receipt);} catch { refuse('deb receipt: pinned provider files differ'); }
   const linuxCli = readRegular(linux, 'ComGu-CLI-linux-x64.tar.gz', MAX_MSI);
   verifySbom(readRegular(linux, 'comgu5-linux-x64.cdx.json', MAX_TEXT), 'linux SBOM', {
     'comgu:cli:sha256': sha256(linuxCli),
