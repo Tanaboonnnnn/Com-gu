@@ -1376,7 +1376,10 @@ fn saved_cloudflared_without_fresh_native_receipt_never_starts_public_helper() {
     let scratch = Scratch::new("saved-quick-tunnel");
     let profile = scratch.profile();
     let lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
-    let binary = support::mock_tunnel_client_binary();
+    // This is non-launching Cloudflared setup, which deliberately requires
+    // trusted ancestor directories. The OpenAI hard-link fixture lives in
+    // system temporary storage and is not valid under that separate policy.
+    let binary = support::built_mock_tunnel_client_binary();
     let probe = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = probe.local_addr().unwrap().port();
     drop(probe);
