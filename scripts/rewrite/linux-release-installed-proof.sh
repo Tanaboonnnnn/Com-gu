@@ -74,6 +74,13 @@ sudo -n apt-get install -y --no-install-recommends --no-remove "$candidate"
 dpkg-deb -x "$candidate" "$scratch/exact"
 cmp -s /usr/bin/comgu5-desktop "$scratch/exact/usr/bin/comgu5-desktop"
 cmp -s /usr/bin/comgu-cua-driver "$scratch/exact/usr/bin/comgu-cua-driver"
+for role in tunnel-client cloudflared cloudflared-manifest.json openai-provider-notices.txt; do
+  path="/usr/lib/comgu5/provider/$role"
+  [[ -f "$path" && ! -L "$path" ]]
+  mode=644; if [[ "$role" == tunnel-client || "$role" == cloudflared ]]; then mode=755; fi
+  [[ "$(stat -c '%u:%g:%a:%h' -- "$path")" == "0:0:$mode:1" ]]
+  cmp -s "$path" "$scratch/exact$path"
+done
 phase=fresh_app
 /usr/bin/python3 -B apps/desktop-linux-v5/tests/gui_smoke.py \
   /usr/bin/comgu5-desktop "$cli" "$scratch/fresh-gui"
@@ -93,6 +100,13 @@ sudo -n apt-get install -y --no-install-recommends --no-remove "$candidate"
    ! -e /usr/lib/comgu5/comgu5-core ]]
 cmp -s /usr/bin/comgu5-desktop "$scratch/exact/usr/bin/comgu5-desktop"
 cmp -s /usr/bin/comgu-cua-driver "$scratch/exact/usr/bin/comgu-cua-driver"
+for role in tunnel-client cloudflared cloudflared-manifest.json openai-provider-notices.txt; do
+  path="/usr/lib/comgu5/provider/$role"
+  [[ -f "$path" && ! -L "$path" ]]
+  mode=644; if [[ "$role" == tunnel-client || "$role" == cloudflared ]]; then mode=755; fi
+  [[ "$(stat -c '%u:%g:%a:%h' -- "$path")" == "0:0:$mode:1" ]]
+  cmp -s "$path" "$scratch/exact$path"
+done
 phase=upgraded_app
 /usr/bin/python3 -B scripts/rewrite/linux-release-installed-proof.py upgrade "$scratch" "$cli"
 printf 'LINUX_RELEASE_INSTALL_PROOF PASS fresh=PASS upgrade=PASS deb_sha256=%s prior_sha256=%s\n' \

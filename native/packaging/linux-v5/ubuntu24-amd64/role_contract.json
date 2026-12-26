@@ -62,6 +62,42 @@
         "uid": 0,
         "gid": 0,
         "source": "apps/desktop-linux-v5/icons/icon.png"
+      },
+      {
+        "role": "openai-client",
+        "path": "/usr/lib/comgu5/provider/tunnel-client",
+        "kind": "ordinary-file",
+        "mode": "0755",
+        "uid": 0,
+        "gid": 0,
+        "source": "scripts/rewrite/openai-provider-v0012.json"
+      },
+      {
+        "role": "openai-cloudflared",
+        "path": "/usr/lib/comgu5/provider/cloudflared",
+        "kind": "ordinary-file",
+        "mode": "0755",
+        "uid": 0,
+        "gid": 0,
+        "source": "scripts/rewrite/openai-provider-v0012.json"
+      },
+      {
+        "role": "openai-cloudflared-manifest",
+        "path": "/usr/lib/comgu5/provider/cloudflared-manifest.json",
+        "kind": "ordinary-file",
+        "mode": "0644",
+        "uid": 0,
+        "gid": 0,
+        "source": "scripts/rewrite/openai-provider-v0012.json"
+      },
+      {
+        "role": "openai-provider-notices",
+        "path": "/usr/lib/comgu5/provider/openai-provider-notices.txt",
+        "kind": "ordinary-file",
+        "mode": "0644",
+        "uid": 0,
+        "gid": 0,
+        "source": "scripts/rewrite/openai-provider-v0012.json"
       }
     ],
     "packageAuthoredMaintainerScripts": [],
