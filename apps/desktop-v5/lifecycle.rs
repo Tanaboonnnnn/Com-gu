@@ -31,6 +31,7 @@ pub(crate) struct Lifecycle {
     gemini_desktop_action: Arc<AtomicBool>,
     picker_action: Arc<AtomicBool>,
     candidate_eligibility: Arc<Mutex<Option<CandidateEligibility>>>,
+    activity_views: Arc<Mutex<ActivityViews>>,
 }
 
 impl Lifecycle {
@@ -49,6 +50,7 @@ impl Lifecycle {
             gemini_desktop_action: Arc::new(AtomicBool::new(false)),
             picker_action: Arc::new(AtomicBool::new(false)),
             candidate_eligibility: Arc::default(),
+            activity_views: Arc::default(),
         }
     }
 
@@ -512,6 +514,41 @@ impl Lifecycle {
         Ok(result)
     }
 
+    fn hosted_tailscale_session(
+        &self,
+    ) -> Result<(Arc<()>, comgu_core_runtime::HostedTailscaleOwner), String> {
+        self.require_open()?;
+        let slot = self.slot.try_lock().map_err(|_| "Core is busy.")?;
+        slot.as_ref()
+            .and_then(CoreHost::hosted_tailscale_owner)
+            .ok_or_else(|| "Hosted Tailscale setup is unavailable for this owned Core.".to_owned())
+    }
+
+    fn hosted_tailscale_current(&self, marker: &Arc<()>, require_proof: bool) -> bool {
+        self.hosted_tailscale_session()
+            .is_ok_and(|(session, owner)| {
+                Arc::ptr_eq(marker, &session) && (!require_proof || owner.status().proof_ready)
+            })
+    }
+
+    fn with_hosted_tailscale<T>(
+        &self,
+        marker: &Arc<()>,
+        operation: impl FnOnce(comgu_core_runtime::HostedTailscaleOwner) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let (session, owner) = self.hosted_tailscale_session()?;
+        if !Arc::ptr_eq(marker, &session) {
+            return Err("Core changed. Approve the route again.".into());
+        }
+        // No lifecycle slot is held during bounded native route operations;
+        // the owner's revocation callback and held-profile lease pin scope.
+        let result = operation(owner)?;
+        if !self.hosted_tailscale_current(marker, false) {
+            return Err("Core changed. Approve the route again.".into());
+        }
+        Ok(result)
+    }
+
     async fn save(&self, state: &ActivityState, edit: SettingsEdit) -> Result<(), String> {
         let lifecycle = self.clone();
         let state = state.clone();
@@ -758,6 +795,185 @@ pub async fn copy_connection_field(
     Ok(true)
 }
 
+/// Native-owned, short-lived snapshots for explicit Copy. No arbitrary text
+/// ever crosses the renderer -> clipboard boundary. At most 8 x 8 KiB.
+#[derive(Default)]
+struct ActivityViews {
+    serial: u64,
+    rows: std::collections::VecDeque<ActivityView>,
+}
+
+struct ActivityView {
+    revision: String,
+    id: String,
+    when: Instant,
+    owner: std::sync::Weak<()>,
+    command: Option<String>,
+    combined: Option<String>,
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityField {
+    Command,
+    CombinedOutput,
+}
+
+impl ActivityField {
+    fn select_detail(self, detail: &crate::activity::wire::ActivityJobDetail) -> Option<&str> {
+        if detail.capture_withheld_reason.is_some() {
+            return None;
+        }
+        let exec = detail.execution.as_ref()?;
+        let text = match self {
+            Self::Command if !detail.command_truncated => Some(exec.command.as_str()),
+            Self::CombinedOutput
+                if exec.output_truncated != Some(true)
+                    && exec.output_source
+                        == crate::activity::wire::ActivityOutputSource::RecordedSummary =>
+            {
+                exec.combined_output.as_deref()
+            }
+            _ => None,
+        }?;
+        (!text.is_empty() && text.len() <= 4096 && !text.contains('\0') && text != "[redacted]")
+            .then_some(text)
+    }
+    fn saved(self, view: &ActivityView) -> Option<&str> {
+        match self {
+            Self::Command => view.command.as_deref(),
+            Self::CombinedOutput => view.combined.as_deref(),
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+pub struct DesktopActivityDetail {
+    #[serde(flatten)]
+    detail: crate::activity::wire::ActivityJobDetail,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    copy_revision: Option<String>,
+}
+
+pub(crate) async fn presented_activity_detail(
+    state: ActivityState,
+    lifecycle: Lifecycle,
+    id: String,
+) -> Result<DesktopActivityDetail, String> {
+    let profile = state.current_profile().ok_or("Core not connected.")?;
+    // An externally owned core can provide a read-only view, but not clipboard authority.
+    let owner = lifecycle
+        .owner_identity(&state)
+        .ok()
+        .filter(|o| o.profile == profile);
+    let expected_profile = profile.clone();
+    let detail =
+        tauri::async_runtime::spawn_blocking(move || crate::activity::detail(&profile, &id))
+            .await
+            .map_err(|_| "Activity request failed.")??;
+    let current_profile = state.current_profile().ok_or("Activity profile changed.")?;
+    if expected_profile != current_profile
+        || owner
+            .as_ref()
+            .is_some_and(|o| o.profile != current_profile || !lifecycle.owner_current(&state, o))
+    {
+        return Err("Activity profile changed.".into());
+    }
+    let mut copy_revision = None;
+    if let Some(owner) = owner {
+        let command = ActivityField::Command
+            .select_detail(&detail)
+            .map(str::to_owned);
+        let combined = ActivityField::CombinedOutput
+            .select_detail(&detail)
+            .map(str::to_owned);
+        if (command.is_some() || combined.is_some())
+            && let Ok(mut views) = lifecycle.activity_views.lock()
+        {
+            views.rows.retain(|v| {
+                v.owner.strong_count() != 0 && v.when.elapsed() < Duration::from_secs(120)
+            });
+            if views.rows.len() >= 8 {
+                views.rows.pop_front();
+            }
+            views.serial = views
+                .serial
+                .checked_add(1)
+                .ok_or("Activity copy unavailable.")?;
+            let revision = views.serial.to_string();
+            views.rows.push_back(ActivityView {
+                revision: revision.clone(),
+                id: detail.id.clone(),
+                when: Instant::now(),
+                owner: Arc::downgrade(&owner.marker),
+                command,
+                combined,
+            });
+            copy_revision = Some(revision);
+        }
+    }
+    Ok(DesktopActivityDetail {
+        detail,
+        copy_revision,
+    })
+}
+
+#[tauri::command]
+pub async fn activity_copy(
+    window: tauri::WebviewWindow,
+    state: State<'_, ActivityState>,
+    lifecycle: State<'_, Lifecycle>,
+    id: String,
+    field: ActivityField,
+    revision: String,
+) -> Result<bool, String> {
+    const STALE: &str = "Activity changed or is unavailable. Reopen the row to copy.";
+    if !crate::activity::wire::valid_job_id(&id)
+        || revision.len() > 20
+        || window.label() != "home"
+        || !window.is_focused().unwrap_or(false)
+    {
+        return Err(STALE.into());
+    }
+    let lifecycle = lifecycle.inner().clone();
+    let state = state.inner().clone();
+    let _action = lifecycle.begin_picker_action()?;
+    let owner = lifecycle.owner_identity(&state)?;
+    let exact = {
+        let views = lifecycle
+            .activity_views
+            .lock()
+            .map_err(|_| STALE.to_owned())?;
+        let view = views
+            .rows
+            .iter()
+            .find(|v| {
+                v.id == id
+                    && v.revision == revision
+                    && v.when.elapsed() < Duration::from_secs(120)
+                    && v.owner.ptr_eq(&Arc::downgrade(&owner.marker))
+            })
+            .ok_or(STALE)?;
+        field.saved(view).ok_or(STALE)?.to_owned()
+    };
+    let profile = owner.profile.clone();
+    let fresh =
+        tauri::async_runtime::spawn_blocking(move || crate::activity::detail(&profile, &id))
+            .await
+            .map_err(|_| STALE)??;
+    if field.select_detail(&fresh) != Some(exact.as_str())
+        || !lifecycle.owner_current(&state, &owner)
+    {
+        return Err(STALE.into());
+    }
+    let focus = window.clone();
+    native_copy_value(window, exact, move || {
+        focus.is_focused().unwrap_or(false) && lifecycle.owner_current(&state, &owner)
+    })
+    .await?;
+    Ok(true)
+}
+
 #[derive(Clone, Copy)]
 enum OwnerDialogKind {
     Confirm,
@@ -975,19 +1191,30 @@ struct PairingCopyContext {
     marker: Arc<()>,
     deadline: Instant,
     action: Arc<OwnerAction>,
+    tailscale: bool,
 }
 
 impl PairingCopyContext {
     fn current(&self, url: &str, field: Option<PairCopyField>) -> bool {
-        Instant::now() < self.deadline
-            && self
-                .lifecycle
+        if Instant::now() >= self.deadline {
+            return false;
+        }
+        if self.tailscale {
+            self.lifecycle
+                .with_hosted_tailscale(&self.marker, |owner| owner.connection_details())
+                .is_ok_and(|details| {
+                    details.mcp_url == url
+                        && (matches!(field, Some(PairCopyField::Url)) || !details.resumable)
+                })
+        } else {
+            self.lifecycle
                 .with_hosted_zrok(&self.marker, |owner| owner.connection_details())
                 .is_ok_and(|details| {
                     details.mcp_url == url
                         && (matches!(field, Some(PairCopyField::Url))
                             || (!details.paired && !details.resumable))
                 })
+        }
     }
 }
 
@@ -997,6 +1224,7 @@ async fn native_pairing_copy_details(
     marker: Arc<()>,
     action: Arc<OwnerAction>,
     pair: comgu_core_runtime::HostedZrokPairing,
+    tailscale: bool,
 ) -> Result<bool, String> {
     // All credential strings remain in this one native command invocation;
     // no subsequent renderer action can request a PIN/client secret.
@@ -1005,6 +1233,7 @@ async fn native_pairing_copy_details(
         marker,
         deadline: Instant::now() + Duration::from_secs(120),
         action,
+        tailscale,
     });
     let mut page = 0;
     let mut notice = String::new();
@@ -1174,9 +1403,16 @@ pub async fn folder_list(
             // No saved URL, proof path/response, PIN or OAuth client returned.
             // Recheck the in-process incarnation after the status snapshot.
             lifecycle.hosted_zrok_current(&marker, false).then(|| {
-                serde_json::json!({"available":status.available, "saved_ready":status.saved_ready,
+                serde_json::json!({"available":status.available, "busy":status.busy, "retry_wait":status.retry_wait, "saved_ready":status.saved_ready,
                     "proof_ready":status.proof_ready, "paired":status.paired, "resumable":status.resumable})
             })
+        });
+        let hosted_tailscale = lifecycle.hosted_tailscale_session().ok().and_then(|(marker,owner)| {
+            let status=owner.status();
+            lifecycle.hosted_tailscale_current(&marker,false).then(|| serde_json::json!({
+                "available":status.available,"busy":status.busy,"retained":status.retained,"proof_ready":status.proof_ready,
+                "paired":status.paired,"resumable":status.resumable
+            }))
         });
         let cloudflared_configured = settings.cloudflared_configured();
         let cloudflared = lifecycle.cloudflared_access(&state, &owner).map(|access| access.status());
@@ -1216,6 +1452,7 @@ pub async fn folder_list(
             "gemini_desktop_enabled":settings.gemini_desktop_enabled,
             "gemini_desktop_available":owner.desktop_available,
             "hosted_zrok":hosted_zrok,
+            "hosted_tailscale":hosted_tailscale,
             "manual_origin":manual_origin,
             "connector_copy":connector_copy,
             "connector_copy_urls":connector_copy_urls,
@@ -1522,7 +1759,8 @@ pub async fn show_cloudflared_origin(
 }
 
 // The key is write-only. The frontend cannot provide an executable path;
-// the owner must select the trusted helper in the native file picker.
+// installed builds resolve their pinned bundle natively; a retained custom helper
+// or development build continues to require the explicit native file picker.
 #[tauri::command]
 pub async fn configure_openai_core(
     window: tauri::WebviewWindow,
@@ -1537,27 +1775,45 @@ pub async fn configure_openai_core(
     let action = Arc::new(lifecycle.begin_picker_action()?);
     let owner = Arc::new(lifecycle.owner_identity(&state)?);
     let profile = owner.profile.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        if !Settings::load(&profile).map_err(|e| e.to_string())?.openai_setup_available(&profile) {
+    let bundled = tauri::async_runtime::spawn_blocking(move || {
+        let settings = Settings::load(&profile).map_err(|e| e.to_string())?;
+        if !settings.openai_setup_available(&profile) {
             return Err("Verified private credential storage is unavailable, or the provider must be disabled first.".to_owned());
         }
-        Ok(())
+        comgu_core_runtime::installed_openai_setup_helper(
+            settings.connection_settings.openai_tunnel.binary_path.as_deref()
+        ).map_err(str::to_owned)
     }).await.map_err(|_| "Could not check provider setup.".to_owned())??;
     Settings::validate_openai_credentials(&tunnel_id, &api_key).map_err(|e| e.to_string())?;
     let desktop_tunnel_id = desktop_tunnel_id.filter(|id| !id.is_empty());
     Settings::validate_openai_desktop_id(&tunnel_id, desktop_tunnel_id.as_deref())
         .map_err(|e| e.to_string())?;
-    let Some(binary) = native_picker(
-        window,
-        lifecycle.clone(),
-        state.clone(),
-        Arc::clone(&owner),
-        Arc::clone(&action),
-        PickerKind::OpenAiExecutable,
-    )
-    .await?
-    else {
-        return Ok(false);
+    let binary = if let Some(verified) = bundled {
+        let check_lifecycle = lifecycle.clone();
+        let check_state = state.clone();
+        let check_owner = Arc::clone(&owner);
+        if !native_owner_dialog(window, "Use the verified ComGu OpenAI tunnel helper?",
+            "Save these tunnel credentials for the verified OpenAI helper included in this installation? The provider stays disabled. This does not start a tunnel, publish a service, or contact OpenAI.".to_owned(),
+            OwnerDialogKind::Confirm,
+            move || check_lifecycle.owner_current(&check_state, &check_owner),
+        ).await? {
+            return Ok(false);
+        }
+        verified
+    } else {
+        let Some(selected) = native_picker(
+            window,
+            lifecycle.clone(),
+            state.clone(),
+            Arc::clone(&owner),
+            Arc::clone(&action),
+            PickerKind::OpenAiExecutable,
+        )
+        .await?
+        else {
+            return Ok(false);
+        };
+        selected
     };
     tauri::async_runtime::spawn_blocking(move || {
         lifecycle.save_disabled_provider(
@@ -1607,26 +1863,204 @@ pub async fn configure_tailscale_observer(
 // fresh explicit native consent for this exact reserved issuer/root.
 // No externally supplied proof path, credentials, target port or API host.
 #[tauri::command]
-pub async fn connect_hosted_zrok(
+pub async fn connect_hosted_tailscale(
     window: tauri::WebviewWindow,
     lifecycle: State<'_, Lifecycle>,
     issuer: String,
     selected_root: String,
 ) -> Result<bool, String> {
     let lifecycle = lifecycle.inner().clone();
+    // Cross-provider native owner action gate: no simultaneous pairing menus.
+    let _action = lifecycle.begin_hosted_zrok_action()?;
+    let (marker, owner) = lifecycle.hosted_tailscale_session()?;
+    let check_issuer = issuer.clone();
+    let check_root = selected_root.clone();
+    let folders =
+        tauri::async_runtime::spawn_blocking(move || owner.validate(&check_issuer, &check_root))
+            .await
+            .map_err(|_| "Could not validate Tailscale owner.".to_owned())??;
+    let description = format!(
+        "Tailscale public HTTPS issuer: {issuer}\nPrimary folder: /{selected_root}\nAlready enabled Gemini folders:\n{folders}\n\nPermit this Core to open one proof-gated local listener and foreground public Tailscale Funnel at the exact free route? The existing Tailscale node must match. This will not overwrite another route or change unrelated daemon configuration. Gemini OAuth pairing remains required; existing credentials for this exact scope can resume after verified proof. Other already-approved Gemini tools (including Desktop only if granted) retain their existing scope. The foreground publication ends on Stop or Core shutdown. Future startup requires fresh consent."
+    );
+    let check = lifecycle.clone();
+    let session = Arc::clone(&marker);
+    if !native_owner_dialog(
+        window.clone(),
+        "Verify and connect Tailscale",
+        description,
+        OwnerDialogKind::Confirm,
+        move || check.hosted_tailscale_current(&session, false),
+    )
+    .await?
+    {
+        return Ok(false);
+    }
+
+    let worker = lifecycle.clone();
+    let session = Arc::clone(&marker);
+    let attempt_issuer = issuer.clone();
+    let attempt_root = selected_root.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let closing = Arc::clone(&worker.close_state);
+        worker.with_hosted_tailscale(&session, move |owner| {
+            owner.connect(&attempt_issuer, &attempt_root, move || {
+                closing.load(Ordering::Acquire) == OPEN
+            })
+        })
+    })
+    .await
+    .map_err(|_| "Tailscale verification could not complete.".to_owned())??;
+    let approval = match outcome {
+        comgu_core_runtime::HostedTailscaleConnect::Connected => return Ok(true),
+        comgu_core_runtime::HostedTailscaleConnect::RegrantRequired(approval) => approval,
+    };
+
+    // The ticket is opaque and never leaves this native owner action. Re-read
+    // the exact current scope for the second deliberate authorization. A
+    // changed Core or scope cannot recycle the first confirmation.
+    let worker = lifecycle.clone();
+    let session = Arc::clone(&marker);
+    let current_issuer = issuer.clone();
+    let current_root = selected_root.clone();
+    let current_scope = tauri::async_runtime::spawn_blocking(move || {
+        worker.with_hosted_tailscale(&session, |owner| {
+            owner.validate(&current_issuer, &current_root)
+        })
+    })
+    .await
+    .map_err(|_| "Could not verify the updated approved scope.".to_owned())??;
+    if current_scope != folders {
+        return Err("The local owner approval is no longer current.".into());
+    }
+    let notice = format!(
+        "The approved Gemini rights changed for the same Tailscale public issuer and primary folder.\nIssuer: {issuer}\nPrimary folder: /{selected_root}\nCurrent approved scope:\n{current_scope}\n\nReplace the previous approval only after a new successful route proof? The old Tailscale OAuth pairing will not be reused. Authorize a fresh Gemini pairing after the new route is verified. Cancel leaves the previous saved pairing unchanged."
+    );
+    let check = lifecycle.clone();
+    let session = Arc::clone(&marker);
+    if !native_owner_dialog(
+        window,
+        "Confirm changed Tailscale pairing scope",
+        notice,
+        OwnerDialogKind::Confirm,
+        move || check.hosted_tailscale_current(&session, false),
+    )
+    .await?
+    {
+        return Ok(false);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let closing = Arc::clone(&lifecycle.close_state);
+        lifecycle.with_hosted_tailscale(&marker, move |owner| {
+            owner.regrant(
+                &issuer,
+                &selected_root,
+                move || closing.load(Ordering::Acquire) == OPEN,
+                approval,
+            )
+        })?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "Tailscale re-verification could not complete.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn stop_hosted_tailscale(
+    window: tauri::WebviewWindow,
+    lifecycle: State<'_, Lifecycle>,
+) -> Result<bool, String> {
+    let lifecycle = lifecycle.inner().clone();
+    let _action = lifecycle.begin_hosted_zrok_action()?;
+    let (marker, _) = lifecycle.hosted_tailscale_session()?;
+    let check = lifecycle.clone();
+    let session = Arc::clone(&marker);
+    if !native_owner_dialog(window,"Stop Tailscale Gemini route","Stop only this Core’s managed Tailscale foreground publication and local listener? Saved OAuth credentials remain private.".into(),OwnerDialogKind::Confirm,move||check.hosted_tailscale_current(&session,false)).await? {return Ok(false);}
+    tauri::async_runtime::spawn_blocking(move || {
+        lifecycle.with_hosted_tailscale(&marker, |owner| owner.stop())?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "Tailscale stop could not complete.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn show_hosted_tailscale_url(
+    window: tauri::WebviewWindow,
+    lifecycle: State<'_, Lifecycle>,
+) -> Result<bool, String> {
+    let lifecycle = lifecycle.inner().clone();
+    let _action = lifecycle.begin_hosted_zrok_action()?;
+    let (marker, _) = lifecycle.hosted_tailscale_session()?;
+    let worker = lifecycle.clone();
+    let session = Arc::clone(&marker);
+    let info = tauri::async_runtime::spawn_blocking(move || {
+        worker.with_hosted_tailscale(&session, |owner| owner.connection_details())
+    })
+    .await
+    .map_err(|_| "Tailscale URL unavailable.".to_owned())??;
+    let check = lifecycle.clone();
+    native_owner_dialog(
+        window,
+        "Verified Gemini Tailscale MCP URL",
+        format!(
+            "Gemini MCP URL: {}\nPublic route proof is current. OAuth pairing is a separate step.",
+            info.mcp_url
+        ),
+        OwnerDialogKind::Details,
+        move || check.hosted_tailscale_current(&marker, true),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn arm_hosted_tailscale_pairing(
+    window: tauri::WebviewWindow,
+    lifecycle: State<'_, Lifecycle>,
+) -> Result<bool, String> {
+    let lifecycle = lifecycle.inner().clone();
+    let action = Arc::new(lifecycle.begin_hosted_zrok_action()?);
+    let (marker, _) = lifecycle.hosted_tailscale_session()?;
+    let check = lifecycle.clone();
+    let session = Arc::clone(&marker);
+    if !native_owner_dialog(window.clone(),"Create Gemini Tailscale OAuth pairing","Create a new five-minute pairing window for the currently proven Tailscale route? Credentials are revealed once in this native dialog, not sent to the renderer.".into(),OwnerDialogKind::Confirm,move||check.hosted_tailscale_current(&session,true)).await? {return Ok(false);}
+    let worker = lifecycle.clone();
+    let session = Arc::clone(&marker);
+    let pairing = tauri::async_runtime::spawn_blocking(move || {
+        worker.with_hosted_tailscale(&session, |owner| owner.arm_pairing())
+    })
+    .await
+    .map_err(|_| "Tailscale pairing unavailable.".to_owned())??;
+    native_pairing_copy_details(window, lifecycle, marker, action, pairing, true).await
+}
+
+#[tauri::command]
+pub async fn connect_hosted_zrok(
+    window: tauri::WebviewWindow,
+    lifecycle: State<'_, Lifecycle>,
+    issuer: String,
+    selected_root: String,
+    resume_on_startup: Option<bool>,
+) -> Result<bool, String> {
+    let lifecycle = lifecycle.inner().clone();
     let _action = lifecycle.begin_hosted_zrok_action()?;
     let (marker, owner) = lifecycle.hosted_zrok_session()?;
     let validate_issuer = issuer.clone();
     let validate_root = selected_root.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let folder_scope = tauri::async_runtime::spawn_blocking(move || {
         owner
-            .validate_request(&validate_issuer, &validate_root)
+            .confirmation_scope(&validate_issuer, &validate_root)
             .map_err(hosted_zrok_error)
     })
     .await
     .map_err(|_| "Could not validate reserved route.".to_owned())??;
+    let resume_on_startup = resume_on_startup.unwrap_or(false);
+    let persistence = if resume_on_startup {
+        "Also permit fresh verification after each ComGu start for this exact share, primary folder and unchanged grants. If the share is temporarily unreachable ComGu may retry with backoff, then at most hourly, with up to 30 days of retry delays per Core launch. Only successful proof reopens OAuth for existing authorized clients. Stop revokes this permission."
+    } else {
+        "This verification is for this Core run only. ComGu will not automatically reopen the route next time."
+    };
     let description = format!(
-        "Reserved issuer: {issuer}\nApproved Gemini root: /{selected_root}\n\nPermit one anonymous HTTPS proof of this existing share on this Core? ComGu will start its gated local OAuth listener at 127.0.0.1:43829. This does not create, change or release the hosted share, use provider credentials, or authorize a Gemini account. OAuth pairing is a separate action."
+        "Reserved issuer: {issuer}\nPrimary Gemini folder: /{selected_root}\nAll Gemini-enabled folders and their existing grants: {folder_scope}\nSeparately approved desktop permissions remain unchanged.\n\nPermit one anonymous HTTPS proof of this existing share on this Core? ComGu will start its gated local OAuth listener at 127.0.0.1:43829. This does not create, change or release the hosted share, use provider credentials, or authorize a Gemini account. OAuth pairing is a separate action.\n\n{persistence}"
     );
     if !hosted_zrok_dialog(
         window,
@@ -1644,9 +2078,12 @@ pub async fn connect_hosted_zrok(
     tauri::async_runtime::spawn_blocking(move || {
         let closing = Arc::clone(&lifecycle.close_state);
         lifecycle.with_hosted_zrok(&marker, move |owner| {
-            owner.connect(&issuer, &selected_root, move || {
-                closing.load(Ordering::Acquire) == OPEN
-            })
+            owner.connect_with_startup_proof(
+                &issuer,
+                &selected_root,
+                resume_on_startup,
+                move || closing.load(Ordering::Acquire) == OPEN,
+            )
         })?;
         Ok(true)
     })
@@ -1730,7 +2167,7 @@ pub async fn arm_hosted_zrok_pairing(
     .map_err(|_| "Gemini pairing credentials unavailable.".to_owned())??;
     // Only this native one-time dialog owns the newly armed credentials.
     // Individual clipboard writes require explicit native field buttons.
-    native_pairing_copy_details(window, lifecycle, marker, action, pairing).await
+    native_pairing_copy_details(window, lifecycle, marker, action, pairing, false).await
 }
 
 #[tauri::command]

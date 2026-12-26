@@ -28,7 +28,13 @@ mod connections;
 mod control;
 mod cua;
 mod gateway;
+#[cfg(any(target_os = "linux", windows))]
+mod hosted_tailscale;
 mod hosted_zrok;
+#[cfg(any(target_os = "linux", windows))]
+mod tailscale_owner_records;
+#[cfg(any(target_os = "linux", windows))]
+pub use hosted_tailscale::{HostedTailscaleConnect, HostedTailscaleOwner, HostedTailscaleRegrant};
 pub use hosted_zrok::{
     HostedZrokConnection, HostedZrokOwner, HostedZrokOwnerError, HostedZrokPairing,
     HostedZrokStatus,
@@ -43,6 +49,8 @@ mod gemini_edit_backend;
 #[cfg(windows)]
 mod gemini_patch;
 mod log;
+mod provider_bundle;
+pub use provider_bundle::installed_openai_setup_helper;
 mod providers;
 mod settings;
 mod tokens;
@@ -466,10 +474,27 @@ impl CoreRuntime {
         lease: Arc<ProfileLease>,
     ) -> Result<Self, RuntimeError> {
         validate_profile(&config.profile)?;
-        let settings = match config.settings {
+        let mut settings = match config.settings {
             Some(settings) => settings,
             None => Settings::load(&config.profile).map_err(|_| RuntimeError::Settings)?,
         };
+        let migration_blocked = settings
+            .migrate_provider_credentials(&config.profile)
+            .is_err();
+        let blocked_openai = migration_blocked
+            && settings
+                .connection_settings
+                .openai_tunnel
+                .api_key
+                .take()
+                .is_some();
+        let blocked_zrok = migration_blocked
+            && settings
+                .connection_settings
+                .zrok2
+                .account_token
+                .take()
+                .is_some();
         // An advertised host ceiling alone is not a GUI backend. The exact
         // pairing fingerprint must exclude desktop authority when no native
         // backend is installed, even if the owner's opt-in is saved for later.
@@ -499,7 +524,43 @@ impl CoreRuntime {
         let log = BoundedLog::open(&config.profile, config.log_limit_bytes);
         let mut roots_config = settings.root_pairs();
         roots_config.extend(config.roots.iter().cloned());
-        let connections = config.connections.merged_with(settings.connection_config());
+        let mut from_disk = settings.connection_config();
+        from_disk.refuse_unmigrated(blocked_openai, blocked_zrok);
+        // Reuse the already resolved saved providers, including when a runtime
+        // override shadows one. For inactive providers a non-interactive,
+        // owner-bound vault read can match the credential without opening the
+        // connection or asking to unlock the user's keyring.
+        let mut saved_keys = Vec::new();
+        let mut hidden_provider = blocked_openai || blocked_zrok;
+        let openai = &settings.connection_settings.openai_tunnel;
+        let zrok = &settings.connection_settings.zrok2;
+        for selected in [
+            saved_activity_key(
+                openai.protected_api_key.as_ref(),
+                from_disk.openai.as_ref().map(|cfg| cfg.api_key.clone()),
+                settings::VaultRecord::open_without_prompt,
+            ),
+            saved_activity_key(
+                zrok.protected_account_token.as_ref(),
+                from_disk
+                    .zrok
+                    .as_ref()
+                    .and_then(|cfg| comgu_tunnel::OpenAiApiKey::new(&cfg.account_token)),
+                settings::VaultRecord::open_without_prompt,
+            ),
+        ] {
+            match selected {
+                Ok(Some(key)) => saved_keys.push(key),
+                Ok(None) => (),
+                Err(()) => hidden_provider = true,
+            }
+        }
+        let connections = config.connections.merged_with(from_disk);
+        let activity_filter = if hidden_provider {
+            comgu_jobs::presentation::ActivityFilter::credential_unavailable()
+        } else {
+            activity_filter(&settings, &connections, &tokens, &control_token, saved_keys)
+        };
         let capabilities = settings.restrict(config.capabilities);
         let runtime_settings = Arc::new(RuntimeSettings {
             roots: roots_config.clone(),
@@ -532,7 +593,7 @@ impl CoreRuntime {
         let (jobs, recovery) =
             JobRuntime::open(&config.profile, mode, config.runtime.clone(), handlers)
                 .map_err(|_| RuntimeError::JobStore)?;
-        let jobs = Arc::new(jobs);
+        let jobs = Arc::new(jobs.with_activity_filter(activity_filter));
         health.jobs_open.store(true, Ordering::Release);
 
         let roots = Arc::new(ApprovedRoots::new());
@@ -692,6 +753,16 @@ impl CoreRuntime {
             && let Some(grant) = hosted_grant
             && let Ok(target) = comgu_tunnel::LoopbackTarget::parse(mcp.gemini_url())
         {
+            connections.install_hosted_tailscale(
+                &config.profile,
+                &lease,
+                grant.clone(),
+                &settings,
+                &roots_config,
+                gemini_host,
+                target.clone(),
+                mcp.authenticated_gemini_desktop(),
+            );
             connections.install_hosted_zrok(
                 &config.profile,
                 &lease,
@@ -868,6 +939,11 @@ impl CoreRuntime {
 
     /// Trusted in-process owner only. Never exported through the local-control
     /// token wire or the remote MCP tool registry.
+    #[cfg(any(target_os = "linux", windows))]
+    pub fn hosted_tailscale_owner(&self) -> Option<HostedTailscaleOwner> {
+        self.connections.hosted_tailscale_owner()
+    }
+
     pub fn hosted_zrok_owner(&self) -> Option<HostedZrokOwner> {
         self.connections.hosted_zrok_owner()
     }
@@ -891,6 +967,7 @@ impl CoreRuntime {
             self.mcp.as_ref().map(RunningServer::projection_handle),
             Arc::clone(&self.settings),
         )
+        .with_activity_outputs(self.jobs.as_ref().map(|j| j.activity_outputs()))
     }
 
     /// Serve authenticated local-control requests on an already bound private
@@ -1033,6 +1110,68 @@ fn validate_profile(profile: &Path) -> Result<(), RuntimeError> {
     Ok(())
 }
 
+// Never use this key to authenticate or enable a provider. Reusing the
+// existing opaque, non-Debug-plaintext wrapper limits it to containment tests.
+fn saved_activity_key<R>(
+    record: Option<&R>,
+    resolved: Option<comgu_tunnel::OpenAiApiKey>,
+    open_without_prompt: impl FnOnce(&R) -> Result<String, &'static str>,
+) -> Result<Option<comgu_tunnel::OpenAiApiKey>, ()> {
+    let Some(record) = record else {
+        return Ok(None);
+    };
+    if let Some(key) = resolved {
+        return Ok(Some(key));
+    }
+    let plaintext = open_without_prompt(record).map_err(|_| ())?;
+    comgu_tunnel::OpenAiApiKey::new(&plaintext)
+        .map(Some)
+        .ok_or(())
+}
+
+fn activity_filter(
+    settings: &Settings,
+    connections: &ConnectionConfig,
+    routes: &RouteTokens,
+    control: &ControlToken,
+    mut saved_keys: Vec<comgu_tunnel::OpenAiApiKey>,
+) -> comgu_jobs::presentation::ActivityFilter {
+    let mut literals = vec![
+        control.as_str().to_owned(),
+        routes.core().to_owned(),
+        routes.desktop().to_owned(),
+        routes.gemini().to_owned(),
+    ];
+    for secret in [
+        settings.connection_settings.openai_tunnel.api_key.as_ref(),
+        settings.connection_settings.zrok2.account_token.as_ref(),
+        connections.zrok.as_ref().map(|z| &z.account_token),
+        connections.zrok.as_ref().map(|z| &z.proof_response),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !secret.is_empty() {
+            literals.push(secret.clone());
+        }
+    }
+    saved_keys.extend(
+        [
+            connections.openai.as_ref(),
+            connections.openai_desktop.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|o| o.api_key.clone()),
+    );
+    comgu_jobs::presentation::ActivityFilter::new(move |text| {
+        literals
+            .iter()
+            .any(|s| !s.is_empty() && text.contains(s.as_str()))
+            || saved_keys.iter().any(|k| k.appears_in(text))
+    })
+}
+
 fn load_control_token(profile: &Path) -> Result<ControlToken, RuntimeError> {
     match read_token(profile) {
         Ok(token) => Ok(token),
@@ -1052,6 +1191,38 @@ fn job_store_mode(profile: &Path) -> Result<Mode, RuntimeError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn inactive_protected_provider_does_not_hide_unrelated_activity_and_locked_fails_closed() {
+        let record = "synthetic-credential";
+        let key = super::saved_activity_key(Some(&record), None, |s| Ok((*s).into()))
+            .unwrap()
+            .unwrap();
+        let filter =
+            comgu_jobs::presentation::ActivityFilter::new(move |text| key.appears_in(text));
+        assert_eq!(filter.display("cargo fmt"), "cargo fmt");
+        assert_eq!(filter.display("echo synthetic-credential"), "[redacted]");
+        // Already resolved credentials must not touch the vault a second time.
+        let resolved = comgu_tunnel::OpenAiApiKey::new("active-key").unwrap();
+        assert!(
+            super::saved_activity_key(Some(&record), Some(resolved), |_| panic!(
+                "unexpected lookup"
+            ))
+            .unwrap()
+            .unwrap()
+            .appears_in("active-key")
+        );
+        // Absent credentials also require no lookup; a real locked store with
+        // protected credentials is different and returns an explicit refusal.
+        assert!(
+            super::saved_activity_key(None::<&()>, None, |_| panic!("unexpected lookup"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(super::saved_activity_key(Some(&record), None, |_| Err("locked")).is_err());
+        let blocked = comgu_jobs::presentation::ActivityFilter::credential_unavailable();
+        assert!(blocked.capture_unavailable());
+        assert_eq!(blocked.display("cargo fmt"), "[redacted]");
+    }
     use super::*;
 
     #[test]

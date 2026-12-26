@@ -18,9 +18,9 @@ public static class ComGuProductMsiReadback
     private const uint VariantString = 30; // VT_LPSTR even when consumed via the W API.
     private const uint VariantInteger = 3;
     private const string Msi = "msi.dll";
-    private static readonly string[] Names = { "ComGu5Desktop.exe", "comgu-cua-driver.exe" };
-    private static readonly string[] Keys = { "V5DesktopExe", "V5CuaDriverExe" };
-    private static readonly string[] Cabs = { "ComGu5Desktop.cab", "ComGu5CuaDriver.cab" };
+    private static readonly string[] Names = { "ComGu5Desktop.exe", "comgu-cua-driver.exe", "provider/tunnel-client.exe", "provider/cloudflared.exe", "provider/cloudflared-manifest.json", "provider/openai-provider-notices.txt" };
+    private static readonly string[] Keys = { "V5DesktopExe", "V5CuaDriverExe", "V5TunnelClientExe", "V5CloudflaredExe", "V5CloudflaredManifest", "V5ProviderNotices" };
+    private static readonly string[] Cabs = { "ComGu5Desktop.cab", "ComGu5CuaDriver.cab", "ComGu5TunnelClient.cab", "ComGu5Cloudflared.cab", "ComGu5CloudflaredManifest.cab", "ComGu5ProviderNotices.cab" };
     private const string IconName = "V5AppIcon.ico";
     private const int IconBytes = 53397;
     private const string IconSha = "7f9365a5f2fd8b4e1e198b32b40c84f0767d71a6d832b96a95b5e83bbbf7b20a";
@@ -211,11 +211,11 @@ public static class ComGuProductMsiReadback
         return n;
     }
 
-    private static byte[] Stream(uint r, uint i, int exactIconBytes = 0)
+    private static byte[] Stream(uint r, uint i, int exactIconBytes = 0, int maxBytes = ComGuProductCabinet.MaxBytes)
     {
         uint n = 0;
         Require(!MsiRecordIsNull(r, i) && MsiRecordReadStream(r, i, null, ref n) == 0 &&
-            (exactIconBytes != 0 ? n == exactIconBytes : n >= 60 && n <= ComGuProductCabinet.MaxBytes),
+            (exactIconBytes != 0 ? n == exactIconBytes : n >= 60 && n <= maxBytes),
             "bounded binary stream extent");
         var bytes = new byte[(int)n];
         uint actual = n;
@@ -485,7 +485,7 @@ public static class ComGuProductMsiReadback
             Environment.GetEnvironmentVariable("ImageVersion") == "20261213.340.1",
             "stock caller scope");
         RequireLiveInput(database, MaxMsi);
-        Require(holds.Length == 2 && payloads.Length == 2 && productCode.Length == 38 &&
+        Require(holds.Length == Names.Length && payloads.Length == Names.Length && productCode.Length == 38 &&
             version.Length <= 11 && PlainText(productCode) && PlainText(version), "bounded payload/identity");
         string? work = Path.GetDirectoryName(database.Name);
         string? scratch = work == null ? null : Path.GetDirectoryName(work);
@@ -506,22 +506,22 @@ public static class ComGuProductMsiReadback
         Require(leaf.StartsWith(prefix, StringComparison.Ordinal) &&
             Regex.IsMatch(leaf[prefix.Length..], @"\A[0-9a-f]{32}\z", RegexOptions.CultureInvariant),
             "job-owned scratch leaf");
-        var expected = new object[2][];
-        var sha = new string[2];
-        var size = new int[2];
-        for (int i = 0; i < 2; i++)
+        var expected = new object[Names.Length][];
+        var sha = new string[Names.Length];
+        var size = new int[Names.Length];
+        for (int i = 0; i < Names.Length; i++)
         {
-            RequireLiveInput(holds[i], ComGuProductCabinet.MaxBytes);
+            RequireLiveInput(holds[i], ComGuProductCabinet.MaxBytesForKey(Keys[i]));
             object[] row = payloads[i];
             Require(row.Length == 5 && Equals(row[0], Names[i]) && row[1] is long bytes &&
-                bytes == holds[i].Length && bytes >= 176 && row[2] is string hash &&
+                bytes == holds[i].Length && bytes >= (i < 4 ? 176 : 1) && row[2] is string hash &&
                 hash.Length == 64 && Regex.IsMatch(hash, @"\A[0-9a-f]{64}\z", RegexOptions.CultureInvariant) &&
-                Equals(row[3], "amd64") && Equals(row[4], "pe32+") &&
-                Same(holds[i].Name, Path.Combine(scratch!, "msi-input", Names[i])), "fixed held staged role");
+                Equals(row[3], i < 4 ? "amd64" : "none") && Equals(row[4], i < 4 ? "pe32+" : "data") &&
+                Same(holds[i].Name, Path.Combine(scratch!, "msi-input", Names[i].Replace('/', Path.DirectorySeparatorChar))), "fixed held staged role");
             size[i] = checked((int)(long)row[1]);
             sha[i] = (string)row[2];
             Require(Same(HashHeld(holds[i], size[i]), sha[i]), "held staged SHA-256");
-            expected[i] = new object[] { Names[i], size[i], sha[i], "amd64", "pe32+" };
+            expected[i] = new object[] { Names[i], size[i], sha[i], row[3], row[4] };
         }
         trace.Boundary = ReadbackBoundary.HeldMsiDigest;
         long msiBytes = database.Length;
@@ -575,9 +575,9 @@ public static class ComGuProductMsiReadback
             ["upgrade"] = Data(d, "Upgrade", 2, "sSSSiSs",
                 "UpgradeCode", "VersionMin", "VersionMax", "Language", "Attributes", "Remove", "ActionProperty"),
             ["launchConditions"] = Data(d, "LaunchCondition", 1, "ss", "Condition", "Description"),
-            ["directories"] = Data(d, "Directory", 4, "sSs", "Directory", "Directory_Parent", "DefaultDir"),
-            ["featureComponents"] = Data(d, "FeatureComponents", 3, "ss", "Feature_", "Component_"),
-            ["registry"] = Data(d, "Registry", 3, "sissss",
+            ["directories"] = Data(d, "Directory", 5, "sSs", "Directory", "Directory_Parent", "DefaultDir"),
+            ["featureComponents"] = Data(d, "FeatureComponents", Names.Length + 1, "ss", "Feature_", "Component_"),
+            ["registry"] = Data(d, "Registry", Names.Length + 1, "sissss",
                 "Registry", "Root", "Key", "Name", "Value", "Component_"),
             ["shortcuts"] = Data(d, "Shortcut", 1, "sssssSSISIISSISI",
                 "Shortcut", "Directory_", "Name", "Component_", "Target", "Arguments", "Description",
@@ -597,7 +597,7 @@ public static class ComGuProductMsiReadback
             // Our authored UI uses no list boxes: require the exact empty typed table.
             ["listBoxes"] = Data(d, "ListBox", 0, "sisS",
                 "Property", "Order", "Value", "Text"),
-            ["removeFiles"] = Data(d, "RemoveFile", 1, "ssSsi",
+            ["removeFiles"] = Data(d, "RemoveFile", 2, "ssSsi",
                 "FileKey", "Component_", "FileName", "DirProperty", "InstallMode"),
         };
         var icons = new List<object[]>(1);
@@ -618,24 +618,24 @@ public static class ComGuProductMsiReadback
         if (feature[0][1] == null) feature[0][1] = "";
         observed["features"] = TakeColumns(feature, 4);
 
-        var components = Data(d, "Component", 3, "sssisS",
+        var components = Data(d, "Component", Names.Length + 1, "sssisS",
             "Component", "ComponentId", "Directory_", "Attributes", "KeyPath", "Condition");
         // KeyPath is the fixed HKCU value (secondary exact comparison by projection).
-        Require(components.Length == 3 && components.All(r => r[5] == null), "component condition");
+        Require(components.Length == Names.Length + 1 && components.All(r => r[5] == null), "component condition");
         observed["components"] = TakeColumns(components, 5);
 
-        var media = Data(d, "Media", 2, "iisSSS",
+        var media = Data(d, "Media", Names.Length, "iisSSS",
             "DiskId", "LastSequence", "Cabinet", "Source", "DiskPrompt", "VolumeLabel");
-        Require(media.Length == 2 && media.All(r => r[3] == null && r[4] == null && r[5] == null),
+        Require(media.Length == Names.Length && media.All(r => r[3] == null && r[4] == null && r[5] == null),
             "media source/label");
         observed["media"] = TakeColumns(media, 3);
 
         trace.Boundary = ReadbackBoundary.FileMetadata;
-        var files = Data(d, "File", 2, "sssiiiSS",
+        var files = Data(d, "File", Names.Length, "sssiiiSS",
             "File", "Component_", "FileName", "FileSize", "Attributes", "Sequence", "Version", "Language");
-        Require(files.Length == 2, "exact file rows");
+        Require(files.Length == Names.Length, "exact file rows");
         var hashes = new Dictionary<string, int[]>(StringComparer.Ordinal);
-        for (int i = 0; i < 2; i++)
+        for (int i = 0; i < Names.Length; i++)
         {
             object?[][] role = files.Where(r => Equals(r[0], Keys[i])).ToArray();
             Require(role.Length == 1 && Equals(role[0][3], size[i]), "exact file key and length");
@@ -658,10 +658,10 @@ public static class ComGuProductMsiReadback
         observed["files"] = TakeColumns(files, 6);
 
         trace.Boundary = ReadbackBoundary.CabinetInventory;
-        var members = new List<object[]>(2);
+        var members = new List<object[]>(Names.Length);
         var remaining = new HashSet<string>(Cabs, StringComparer.Ordinal);
         bool sawIconStream = false;
-        ReadRows(d, "_Streams", 4, "sb", r =>
+        ReadRows(d, "_Streams", Names.Length + 2, "sb", r =>
         {
             trace.Boundary = ReadbackBoundary.CabinetInventoryName;
             string name = CabinetStreamName(r);
@@ -681,12 +681,12 @@ public static class ComGuProductMsiReadback
                 return;
             }
             trace.Boundary = ReadbackBoundary.CabinetInventoryUnexpected;
-            int i = Same(name, Cabs[0]) ? 0 : Same(name, Cabs[1]) ? 1 : -1;
+            int i = Array.FindIndex(Cabs, expectedName => Same(name, expectedName));
             Require(i >= 0, "unexpected embedded stream");
             trace.Boundary = ReadbackBoundary.CabinetInventoryDuplicate;
             Require(remaining.Remove(name), "duplicate cabinet stream");
             trace.Boundary = ReadbackBoundary.CabinetStreamBytes;
-            byte[] contained = Stream(r, 2);
+            byte[] contained = Stream(r, 2, maxBytes: ComGuProductCabinet.MaxBytesForKey(Keys[i]));
             trace.Boundary = ReadbackBoundary.CabinetMember;
             string hash;
             try

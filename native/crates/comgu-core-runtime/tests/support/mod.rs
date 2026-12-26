@@ -276,6 +276,37 @@ pub fn find_mock_tunnel_client(exe: &Path) -> Result<PathBuf, Vec<PathBuf>> {
 }
 
 pub fn mock_tunnel_client_binary() -> PathBuf {
+    // Cargo may hard-link its build output. Exercise the same ordinary,
+    // non-shared file that a user chooses rather than granting a test bypass.
+    thread_local! {
+        static HELPER: (Scratch, PathBuf) = {
+            let dir = Scratch::new("isolated-openai-helper");
+            let to = dir.path.join(mock_tunnel_client_name());
+            fs::copy(built_mock_tunnel_client_binary(), &to).unwrap();
+            #[cfg(unix)] {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&to, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            // Windows TEMP paths may contain a DOS 8.3 alias. Native owner
+            // setup saves the canonical local drive path, and retained helper
+            // validation properly rejects changed paths/aliases. Give the
+            // fixture that same canonical identity rather than weakening the
+            // check or accepting a UNC target.
+            #[cfg(windows)]
+            let to = {
+                let canonical = fs::canonicalize(to).unwrap();
+                let text = canonical.to_str().unwrap();
+                let local = text.strip_prefix(r"\\?\").expect("local canonical path");
+                assert!(local.as_bytes().get(1) == Some(&b':'));
+                PathBuf::from(local)
+            };
+            (dir, to)
+        };
+    }
+    HELPER.with(|entry| entry.1.clone())
+}
+
+pub fn built_mock_tunnel_client_binary() -> PathBuf {
     if let Ok(path) = std::env::var("COMGU_MOCK_TUNNEL_CLIENT") {
         return PathBuf::from(path);
     }

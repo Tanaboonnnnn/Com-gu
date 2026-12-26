@@ -1,11 +1,11 @@
 ComGu 5
 Copyright (c) 2026 Chat On Steroids contributors
 
-Provisional legal data for the private v5 package recipe, derived from the
-repository LICENSE. This package installs only the two ComGu 5 native
-executables and does not bundle third-party runtime libraries. Third-party
-notices and a distribution-appropriate legal review remain open before any
-publication.
+The ComGu application is licensed under the repository MIT license below.
+The amd64 OpenAI tunnel-client package (v0.0.12) includes cloudflared.
+Its upstream LICENSE, NOTICE, dependency licenses and SPDX inventory are
+installed verbatim in /usr/lib/comgu5/provider/openai-provider-notices.txt.
+The package does not activate a tunnel at installation.
 
 MIT License
 

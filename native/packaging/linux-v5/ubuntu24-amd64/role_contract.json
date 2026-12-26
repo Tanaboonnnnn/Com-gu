@@ -7,9 +7,9 @@
     "architecture": "amd64",
     "legacyPackage": "comgu",
     "coexistence": "fresh separate setup; no legacy ownership or data changes",
-    "controlVersion": "5.0.2",
+    "controlVersion": "5.0.3",
     "publicMaintainer": "REQUIRED_BUILD_INPUT",
-    "depends": "libc6 (>= 2.39), libcairo2 (>= 1.10.0), libgcc-s1 (>= 4.2), libgdk-pixbuf-2.0-0 (>= 2.36.9), libglib2.0-0t64 (>= 2.66.0), libgtk-3-0t64 (>= 3.21.5), libjavascriptcoregtk-4.1-0, libsoup-3.0-0 (>= 3.0.3), libwebkit2gtk-4.1-0 (>= 2.39.91)"
+    "depends": "libc6 (>= 2.39), libcairo2 (>= 1.10.0), libgcc-s1 (>= 4.2), libgdk-pixbuf-2.0-0 (>= 2.36.9), libglib2.0-0t64 (>= 2.66.0), libgtk-3-0t64 (>= 3.21.5), libjavascriptcoregtk-4.1-0, libsecret-tools, libsoup-3.0-0 (>= 3.0.3), libwebkit2gtk-4.1-0 (>= 2.39.91)"
   },
   "archive": {
     "directories": {
@@ -62,6 +62,42 @@
         "uid": 0,
         "gid": 0,
         "source": "apps/desktop-linux-v5/icons/icon.png"
+      },
+      {
+        "role": "openai-client",
+        "path": "/usr/lib/comgu5/provider/tunnel-client",
+        "kind": "ordinary-file",
+        "mode": "0755",
+        "uid": 0,
+        "gid": 0,
+        "source": "scripts/rewrite/openai-provider-v0012.json"
+      },
+      {
+        "role": "openai-cloudflared",
+        "path": "/usr/lib/comgu5/provider/cloudflared",
+        "kind": "ordinary-file",
+        "mode": "0755",
+        "uid": 0,
+        "gid": 0,
+        "source": "scripts/rewrite/openai-provider-v0012.json"
+      },
+      {
+        "role": "openai-cloudflared-manifest",
+        "path": "/usr/lib/comgu5/provider/cloudflared-manifest.json",
+        "kind": "ordinary-file",
+        "mode": "0644",
+        "uid": 0,
+        "gid": 0,
+        "source": "scripts/rewrite/openai-provider-v0012.json"
+      },
+      {
+        "role": "openai-provider-notices",
+        "path": "/usr/lib/comgu5/provider/openai-provider-notices.txt",
+        "kind": "ordinary-file",
+        "mode": "0644",
+        "uid": 0,
+        "gid": 0,
+        "source": "scripts/rewrite/openai-provider-v0012.json"
       }
     ],
     "packageAuthoredMaintainerScripts": [],

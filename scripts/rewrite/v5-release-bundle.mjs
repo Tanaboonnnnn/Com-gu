@@ -13,6 +13,9 @@ import {
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { providerComponents, verifyProviderReceipt } from './generate-sbom.mjs';
+const sourceRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
 const SHA256 = /^[a-f0-9]{64}$/;
 const TAG = /^[a-z0-9][a-z0-9._-]{0,99}$/;
 const COMMIT = /^[a-f0-9]{40}$/;
@@ -39,11 +42,11 @@ const ARTIFACTS = {
   linux: {
     dir: 'comgu5-linux-x64-deb',
     files: [
-      'comgu5_5.0.2_amd64.deb',
-      'comgu5_5.0.2_amd64.deb.sha256',
+      'comgu5_5.0.3_amd64.deb',
+      'comgu5_5.0.3_amd64.deb.sha256',
       'ComGu-CLI-linux-x64.tar.gz',
       'comgu5-linux-x64.cdx.json',
-      'comgu5_5.0.2_amd64.receipt.json',
+      'comgu5_5.0.3_amd64.receipt.json',
       'SHA256SUMS.linux-x64',
     ],
   },
@@ -56,8 +59,8 @@ const RELEASE_ASSETS = [
   'SHA256SUMS.txt',
   'comgu5-linux-x64.cdx.json',
   'comgu5-windows-x64.cdx.json',
-  'comgu5_5.0.2_amd64.deb',
-  'comgu5_5.0.2_amd64.receipt.json',
+  'comgu5_5.0.3_amd64.deb',
+  'comgu5_5.0.3_amd64.receipt.json',
 ];
 
 export class BundleError extends Error {}
@@ -141,6 +144,10 @@ function verifySbom(bytes, label, expectedProperties) {
   if (bom?.bomFormat !== 'CycloneDX' || bom?.specVersion !== '1.5' || bom?.version !== 1) {
     refuse(`${label}: unexpected SBOM header`);
   }
+  const platform=label==='linux SBOM'?'linux-amd64':'windows-amd64';
+  const providerFiles=(bom.components || []).filter(c=>c?.purl?.startsWith('pkg:generic/comgu-openai-provider/'));
+  const wanted=providerComponents(sourceRoot,platform);
+  if(providerFiles.length !== wanted.length || wanted.some(c=>!providerFiles.some(actual=>actual['bom-ref']===c.purl && actual.name===c.name && actual.type==='file' && actual.version===c.version && actual.hashes?.length===1 && actual.hashes[0].alg==='SHA-256' && actual.hashes[0].content===c.hashes[0].content && c.properties.every(p=>actual.properties?.some(a=>a.name===p.name && a.value===p.value))))) refuse(label+': provider component identity');
   const component = bom?.metadata?.component;
   if (
     !component ||
@@ -168,12 +175,12 @@ function verifyPrototypeLog(bytes, msiBytes, msiSha256) {
   const text = bytes.toString('utf8').replace(/\r\n/g, '\n');
   const lines = text.split('\n');
   const pass = lines.filter((line) =>
-    /^PRODUCT_MSI_STATIC_PASS msi_bytes=[1-9][0-9]{0,8} msi_sha256=[a-f0-9]{64} role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN$/.test(
+    /^PRODUCT_MSI_STATIC_PASS msi_bytes=[1-9][0-9]{0,8} msi_sha256=[a-f0-9]{64} role_count=6 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN$/.test(
       line,
     ),
   );
   if (pass.length !== 1) refuse('prototype log: expected exactly one PRODUCT_MSI_STATIC_PASS line');
-  const expected = `PRODUCT_MSI_STATIC_PASS msi_bytes=${msiBytes} msi_sha256=${msiSha256} role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`;
+  const expected = `PRODUCT_MSI_STATIC_PASS msi_bytes=${msiBytes} msi_sha256=${msiSha256} role_count=6 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`;
   if (pass[0] !== expected) refuse('prototype log: readback identity differs from the MSI');
   const bindings = lines.filter((line) =>
     /^Product role binding desktop_bytes=[1-9][0-9]{2,8} desktop_sha256=[a-f0-9]{64}$/.test(
@@ -187,6 +194,17 @@ function verifyPrototypeLog(bytes, msiBytes, msiSha256) {
     ),
   );
   if (cuaBindings.length !== 1) refuse('prototype log: expected exactly one cua_driver role binding line');
+  const expectedProvider = [
+    'Product provider binding file=tunnel-client.exe bytes=21031936 sha256=6649169733686805ca16cccd91774594d0c017fd729c37ad4ce1cd18323d9ae8',
+    'Product provider binding file=cloudflared.exe bytes=39072256 sha256=c8405b5b4b92d2529202aeca634a3aa6ecdaa231f42238293e4a8a755bd6c1ff',
+    'Product provider binding file=cloudflared-manifest.json bytes=1038 sha256=149c1b5c0095ffab41c3986d620ca18c35373e05c5b6ca0bea88ac19f6d4a7a5',
+    'Product provider binding file=openai-provider-notices.txt bytes=257318 sha256=8f98d21709c814d1ad8ef8dbd68dae9cc2927f5078bd12f80a957ec102d48854',
+  ];
+  const providerBindings = lines.filter(line => line.startsWith('Product provider binding '));
+  if (providerBindings.length !== expectedProvider.length ||
+      !expectedProvider.every(line => providerBindings.includes(line))) {
+    refuse('prototype log: pinned provider role bindings differ');
+  }
 }
 
 function renderBody(notesText, record) {
@@ -243,21 +261,21 @@ export function assembleBundle(options) {
   });
   verifyPrototypeLog(readRegular(windows, 'comgu5-msi-prototype.log', MAX_LOG), msi.length, msiSha256);
 
-  const deb = readRegular(linux, 'comgu5_5.0.2_amd64.deb', MAX_DEB);
+  const deb = readRegular(linux, 'comgu5_5.0.3_amd64.deb', MAX_DEB);
   const debSha256 = sha256(deb);
-  const debSum = readRegular(linux, 'comgu5_5.0.2_amd64.deb.sha256', MAX_TEXT).toString('utf8');
-  if (debSum !== `${debSha256}  comgu5_5.0.2_amd64.deb\n`) {
-    refuse('comgu5_5.0.2_amd64.deb.sha256 does not match the .deb');
+  const debSum = readRegular(linux, 'comgu5_5.0.3_amd64.deb.sha256', MAX_TEXT).toString('utf8');
+  if (debSum !== `${debSha256}  comgu5_5.0.3_amd64.deb\n`) {
+    refuse('comgu5_5.0.3_amd64.deb.sha256 does not match the .deb');
   }
   verifySums(
     linux,
     'SHA256SUMS.linux-x64',
-    ['comgu5_5.0.2_amd64.deb', 'ComGu-CLI-linux-x64.tar.gz', 'comgu5-linux-x64.cdx.json', 'comgu5_5.0.2_amd64.receipt.json'],
+    ['comgu5_5.0.3_amd64.deb', 'ComGu-CLI-linux-x64.tar.gz', 'comgu5-linux-x64.cdx.json', 'comgu5_5.0.3_amd64.receipt.json'],
     (name) => (name.endsWith('.deb') ? MAX_DEB : name.startsWith('ComGu-CLI-') ? MAX_MSI : MAX_TEXT),
   );
   let receipt;
   try {
-    receipt = JSON.parse(readRegular(linux, 'comgu5_5.0.2_amd64.receipt.json', MAX_TEXT).toString('utf8'));
+    receipt = JSON.parse(readRegular(linux, 'comgu5_5.0.3_amd64.receipt.json', MAX_TEXT).toString('utf8'));
   } catch (error) {
     if (error instanceof BundleError) throw error;
     refuse('deb receipt: invalid JSON');
@@ -265,7 +283,7 @@ export function assembleBundle(options) {
   if (
     receipt?.format !== 'comgu5-deb-build-receipt-v1' ||
     receipt?.package !== 'comgu5' ||
-    receipt?.version !== '5.0.2' ||
+    receipt?.version !== '5.0.3' ||
     receipt?.architecture !== 'amd64' ||
     receipt?.deb?.sha256 !== debSha256 ||
     receipt?.deb?.bytes !== deb.length
@@ -289,6 +307,7 @@ export function assembleBundle(options) {
   ) {
     refuse('deb receipt does not list the desktop and cua-driver roles');
   }
+  try {verifyProviderReceipt(sourceRoot,receipt);} catch { refuse('deb receipt: pinned provider files differ'); }
   const linuxCli = readRegular(linux, 'ComGu-CLI-linux-x64.tar.gz', MAX_MSI);
   verifySbom(readRegular(linux, 'comgu5-linux-x64.cdx.json', MAX_TEXT), 'linux SBOM', {
     'comgu:cli:sha256': sha256(linuxCli),
@@ -311,12 +330,12 @@ export function assembleBundle(options) {
 
   const sources = new Map([
     ['ComGu5.msi', path.join(windows, 'ComGu5.msi')],
-    ['comgu5_5.0.2_amd64.deb', path.join(linux, 'comgu5_5.0.2_amd64.deb')],
+    ['comgu5_5.0.3_amd64.deb', path.join(linux, 'comgu5_5.0.3_amd64.deb')],
     ['ComGu-CLI-windows-x64.zip', path.join(windows, 'ComGu-CLI-windows-x64.zip')],
     ['comgu5-windows-x64.cdx.json', path.join(windows, 'comgu5-windows-x64.cdx.json')],
     ['ComGu-CLI-linux-x64.tar.gz', path.join(linux, 'ComGu-CLI-linux-x64.tar.gz')],
     ['comgu5-linux-x64.cdx.json', path.join(linux, 'comgu5-linux-x64.cdx.json')],
-    ['comgu5_5.0.2_amd64.receipt.json', path.join(linux, 'comgu5_5.0.2_amd64.receipt.json')],
+    ['comgu5_5.0.3_amd64.receipt.json', path.join(linux, 'comgu5_5.0.3_amd64.receipt.json')],
   ]);
   const assets = [];
   for (const name of [...sources.keys()].sort()) {

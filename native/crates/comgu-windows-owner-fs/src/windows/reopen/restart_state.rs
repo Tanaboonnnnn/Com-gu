@@ -96,6 +96,12 @@ impl HeldExistingLocalDefaults {
         crate::windows::private_settings::zrok_record_store(&self._guard)
     }
 
+    pub fn hosted_tailscale_records(
+        &self,
+    ) -> Result<crate::windows::HeldTailscaleRecordStore, FirstRunRefusal> {
+        crate::windows::private_settings::tailscale_record_store(&self._guard)
+    }
+
     pub fn inspect_local_workspace(
         &self,
         permit: ApprovedWorkspaceInspection,

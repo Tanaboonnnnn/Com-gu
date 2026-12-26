@@ -560,6 +560,8 @@ pub fn encode_zrok_resume_active(record: &ZrokResumeRecord) -> Vec<u8> {
     struct Raw<'a> {
         schema: u8,
         active: bool,
+        #[serde(rename = "verifyOnStartup", skip_serializing_if = "Option::is_none")]
+        startup_proof: Option<bool>,
         issuer: &'a str,
         #[serde(rename = "selectedRoot")]
         selected_root: &'a str,
@@ -569,8 +571,9 @@ pub fn encode_zrok_resume_active(record: &ZrokResumeRecord) -> Vec<u8> {
         capabilities: u8,
     }
     serde_json::to_vec(&Raw {
-        schema: 1,
+        schema: if record.startup_proof() { 2 } else { 1 },
         active: true,
+        startup_proof: record.startup_proof().then_some(true),
         issuer: record.route().canonical_issuer(),
         selected_root: record.route().selected_root(),
         route_identity: crate::crypto::hex(record.route_identity()),
@@ -841,6 +844,19 @@ mod tests {
             3,
         )
         .unwrap();
+        let opted_in = record.clone().with_startup_proof(true);
+        let opt_in_bytes = encode_zrok_resume_active(&opted_in);
+        assert_eq!(
+            parse_zrok_resume(&opt_in_bytes),
+            Ok(ZrokResumeIntent::Active(opted_in))
+        );
+        let opt_in_json = String::from_utf8(opt_in_bytes).unwrap();
+        for wrong in [
+            opt_in_json.replace("\"schema\":2", "\"schema\":1"),
+            opt_in_json.replace("\"verifyOnStartup\":true", "\"verifyOnStartup\":false"),
+        ] {
+            assert!(parse_zrok_resume(wrong.as_bytes()).is_err());
+        }
         let active = encode_zrok_resume_active(&record);
         let parsed = parse_zrok_resume(&active).unwrap();
         match parsed {

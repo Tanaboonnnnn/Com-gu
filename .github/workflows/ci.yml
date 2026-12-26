@@ -167,7 +167,16 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
-      - name: Test native crates
+      - name: Install Secret Service test tools (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -y --no-install-recommends install libsecret-tools gnome-keyring dbus-daemon libglib2.0-bin
+      - name: Test native crates (Ubuntu, disposable Secret Service)
+        if: runner.os == 'Linux'
+        run: dbus-run-session -- bash scripts/rewrite/with-fixture-keyring.sh cargo +1.100.1 test --manifest-path native/Cargo.toml --workspace --locked --no-fail-fast
+      - name: Test native crates (Windows, current-user DPAPI)
+        if: runner.os == 'Windows'
         run: cargo +1.100.1 test --manifest-path native/Cargo.toml --workspace --locked --no-fail-fast
       - name: Check Windows Desktop
         if: ${{ !cancelled() && runner.os == 'Windows' }}
@@ -352,7 +361,9 @@ jobs:
         run: node --test apps/desktop-v5/tests/settings-accessibility.cjs
 
       - name: Verify native CLI archive format and readback (fixtures)
-        run: python -m unittest discover -s scripts/rewrite -p test_package_v5_cli.py
+        run: |
+          python -m unittest discover -s scripts/rewrite -p test_package_v5_cli.py
+          python -m unittest discover -s scripts/rewrite -p test_stage_openai_provider.py
 
 
   windows-gemini-probe:
@@ -456,7 +467,16 @@ jobs:
         run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
       - name: Check Rust formatting
         run: cargo +1.100.1 fmt --manifest-path native/Cargo.toml --all -- --check
-      - name: Run native workspace tests
+      - name: Install Secret Service test tools (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -y --no-install-recommends install libsecret-tools gnome-keyring dbus-daemon libglib2.0-bin
+      - name: Run native workspace tests (Ubuntu, disposable Secret Service)
+        if: runner.os == 'Linux'
+        run: dbus-run-session -- bash scripts/rewrite/with-fixture-keyring.sh cargo +1.100.1 test --manifest-path native/Cargo.toml --locked --workspace
+      - name: Run native workspace tests (Windows, current-user DPAPI)
+        if: runner.os == 'Windows'
         run: cargo +1.100.1 test --manifest-path native/Cargo.toml --locked --workspace
       - name: Test Linux owned local status fixture
         if: runner.os == 'Linux'
@@ -1903,34 +1923,34 @@ jobs:
           e61bd56ddb6301d54315579f6ac06b426ca28eabe33003dba97eff37873218b8  apps/desktop-linux-home/tests/test_sysroot_materialize.py
           fa5fcb8d7b8c29a2bd8c2865560b9f0b5b9e9a7051221583466ec8928790c648  scripts/rewrite/linux-roles/qualify.py
           d5d297bcf2d13ddf5cd9299a5076d250ed3deebef4780d92db15a43027e12be0  scripts/rewrite/linux-roles/test_qualify.py
-          d43374653e5273b62b85d445e93878a70144e745560316da25358d9abfd48a05  apps/desktop-linux-v5/Cargo.toml
-          73530790804b72ba37974e0c769e929db0f050ef1f75cd500025a157db8cbb34  apps/desktop-linux-v5/Cargo.lock
+          cab049681507347d9e764dc3551e991f3db581e801d3f8a8595269881355ffc8  apps/desktop-linux-v5/Cargo.toml
+          7c68d0bc6b84b05b2b5b712812a9dbbbd2e64bc3c3a79ea719ba0dec2cf64761  apps/desktop-linux-v5/Cargo.lock
           e693f1d7fbc0f538beb164dc9de6baa41914751a97ad68b34991bb8d1c5966b7  apps/desktop-linux-v5/build.rs
-          5fc7bb5d4e040605d067849ad8f7f2279601c99595d610aa2907a095f1b81dcb  apps/desktop-linux-v5/tauri.conf.json
-          e0da00d97a9283184985dbbd0aa607f15ba065af6eb8fc50905779e9e938631d  apps/desktop-linux-v5/src/main.rs
+          0c04dbfafeccf0ef483805ce232ad50fe2aaacdb0468d6c90feb3f32e691911b  apps/desktop-linux-v5/tauri.conf.json
+          06fabf1885244ec020d331e1ec34388f732922c0c735b012f3961f9e3c064860  apps/desktop-linux-v5/src/main.rs
           2eabeadcdd628efa95e65d0e36ac45b598c3ea2a822031c951a301eb3e924f7e  apps/desktop-linux-v5/src/status.rs
-          a5b97face69059b755528442bdce7038d854aa539ffc314cc4cb29637b7c7d7e  apps/desktop-linux-v5/src/activity.rs
-          9df670c4776ea66d23aa757e9302e93c194f8aa6a37e1594720dd2eaaa4ea381  apps/desktop-linux-v5/src/core_host.rs
+          1d9e05ca5ad1336d657445731051ec017fd71de7a8398ca702fa14319ae17085  apps/desktop-linux-v5/src/activity.rs
+          23cc0bad04ad47edb90fc92f00a0eb349dd43196db85a1ae5f61d3e5655c4a96  apps/desktop-linux-v5/src/core_host.rs
           b15f0bc3cf22049e2a3e81352c50379f1c5dd701ef26963150387dffa2fc1253  apps/desktop-linux-v5/src/updater.rs
-          a5eca7b7c3107e07b24f1413a65039c8af1867cb05b26082d31360a7b0ee85dc  apps/desktop-v5/lifecycle.rs
+          c805c28f5a0310582c267821b7c35244dee55c5030a8231c2d5e410676011ff0  apps/desktop-v5/lifecycle.rs
           79b1f10f8708c136b7240b1e3278b24e2767fce4af8a3427da5c36ceb604a327  apps/desktop-v5/desktop_os_preferences.rs
           baafe999482e1416c3cff51661fc034fc3a195a6891230718a0ca5c47a95d6f8  apps/desktop-v5/desktop_policy.rs
           a71735534a4ea112d2911a9fc14da8acf58522cdb19c00019169b94750878a98  apps/desktop-v5/desktop_session.rs
           d0621b1d9c2a679530ea7c2646c862f62c94239370a0a958b3eb9bf739c54056  apps/desktop-v5/native_clipboard.rs
           78e415bbc8761ebb33ea30a08985fee8370ca5564c46e037061736e85018ca23  apps/desktop-linux-v5/icons/icon.png
-          52810f06efaae51af5b7511ae0220076f8d4e513146e7a1547b14f442421679e  apps/desktop-v5/assets/index.html
-          cae9aacf68fd24dab32042dd53afabdf6da43bf742c7aebdc3c1189e71e4e14b  apps/desktop-v5/assets/activity.js
-          cbc59ad4bf7010b2274f65b14749727fa34b4a5cdfe059d2b913797547cb6630  apps/desktop-v5/assets/activity.css
-          eb9f82b3b6aee0c5ab5a4262dd9985f26be207ea03a0f8b5428409d6d07cb165  apps/desktop-linux-v5/tests/test_source.py
+          cbd7148612da5c289a352f865435f17dfe6e28971a07e70b26b66795765cf2bc  apps/desktop-v5/assets/index.html
+          bbbc0dd6a61270fb921b6462181c7f995b5d26529025221c54d5b21a431df89e  apps/desktop-v5/assets/activity.js
+          edc1e43f1b2299a95bd46c2768e8cc8d4b66cb490822f8264aff80ae14234b15  apps/desktop-v5/assets/activity.css
+          b976e83daa404054ca37a0611d3990939a54a4408fdc7fdba66a79207593dd69  apps/desktop-linux-v5/tests/test_source.py
           edb7a7810d6280f511934060c2c3950ba6bca2524e4b9778051835c99abc9971  native/crates/comgu-linux-location/Cargo.toml
           e409380f623c9f4ebb74459beceedde3987e7564c4c3f32a7c4f115ee21b817d  native/crates/comgu-linux-location/src/lib.rs
           ca631dcec7c743e14b69ec03fad02fefcf362dbf91693e792a64bdb95579ebc1  native/crates/comgu-updater/Cargo.toml
-          764842908fcafd2ed5ce2bd0d6b987986a89c6379c6476cdc5d4aaa0ddadd4e5  native/crates/comgu-updater/src/lib.rs
+          3aa8da1a3e86cdac488426eb3fefad88abe227d6622e2769a002de71612154bc  native/crates/comgu-updater/src/lib.rs
           da013e6c5564fde00dea3d329908b8caca8ebebe709dac723fb4ed99c9e03e6b  native/Cargo.toml
-          ffa5bd2528d6aebfc809b885dd8eef8d0b5078ca6337a050e2e97cd8bc1c4e9d  native/Cargo.lock
+          abfc6c5798e22bcf6b619e6857a7a5baaa10e4888135ec669f628fe179898802  native/Cargo.lock
           4bf44ba1975aa4c06b969889e547bdadff75cd0810b0608c4cfbf2032fb44971  apps/desktop-linux-home/src/origin.rs
           0f9b383eeb440bd9532d4370eb09d3d7434e204485428b3326721531f40aa1e6  native/crates/comgu-local-control/src/status_client/reply.rs
-          baab24b6e4c100e25ddd12a4654dbebf477cf53f1c46a51ad2a75107845c1ca8  native/crates/comgu-local-control/src/activity.rs
+          06ff8fc7c996877e8f1b85ee01b06f6c16c50aa21340ce0726dbd3fe79bde85a  native/crates/comgu-local-control/src/activity.rs
           4dd2a35912b03e4f0e08613008910989a28b632d02fb523ab5699671f6532c4d  apps/desktop-windows-home/assets/styles.css
           f740010871186c47a43c8fa47ffec2044ed393851921c7eb5f6ad9ab6c6a5ec5  artwork/comgu-logo.jpg
           ROLE_REVIEWED_SOURCE
@@ -2579,7 +2599,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-core-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '8244c599c60eb2d2596c339f7f484e77f96e017eec32c4a506469d4d59e67fbe') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'b844dad8671a4d5407e3611269c0de42a00583803e15e5fd75f9dd02e6852d2c') {
             throw 'NOT_RUN: exact reviewed Core link helper is not present.'
           }
           & $path
@@ -2594,7 +2614,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-desktop-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '0be4947a3a22e777f35a617d056d00324de52c62f319fe11771f6dfc4ab2a033') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '099bf37963415cdda45abb10ffe7a74dfe5da8c192426902c0ab5135df1d74ad') {
             throw 'NOT_RUN: reviewed Product Desktop link helper bytes differ.'
           }
           & $path
@@ -2609,7 +2629,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '9af1c4987fa455ecf76cdc003aaef813fc06a01ac64778b1cfb2336af9290681') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'f4bfa2948e1a7432e54577769d5e6651f46a544da6c54c9c9f24b97657a6e9ca') {
             throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
           }
           & $path
@@ -2625,7 +2645,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-setup-proof.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '3268d6a9b57bc186ede59f544992e6dc359ad4513d73969581239cb5b67f1208') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '98b7d2a307a5ec89f6d51f76e12c56af41d7aa686c8cfeeb768635c7c3b7c2af') {
             throw 'NOT_RUN: exact reviewed product Setup proof helper is not present.'
           }
           & $path

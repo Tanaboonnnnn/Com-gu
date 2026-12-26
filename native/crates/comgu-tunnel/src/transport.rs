@@ -8,9 +8,8 @@
 //! Every TCP endpoint is restricted to loopback addresses and every HTTP base
 //! URL must be plain `http://127.0.0.1:<port>` or `http://[::1]:<port>`.
 //! There is no DNS resolution, redirect following or TLS in this module.
-//! The Unix LocalAPI socket is the production default on Unix; the Windows
-//! production LocalAPI named-pipe helper is not implemented by this crate, so
-//! Windows tests use an explicit loopback TCP endpoint instead.
+//! The stock LocalAPI Unix socket and Windows protected pipe use the same
+//! fixed read-only endpoints. Status requests exclude peer inventory.
 
 use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -180,6 +179,7 @@ pub struct LocalApiStatus {
     running: bool,
     dns_name: String,
     online: bool,
+    explicit_owner_online: bool,
     tailscale_ips: Vec<String>,
     magic_dns_suffix: String,
     cert_domains: Vec<String>,
@@ -206,10 +206,17 @@ impl LocalApiStatus {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
-        let online = self_object
+        let reported_online = self_object
             .and_then(|node| node.get("Online"))
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
+            .and_then(Value::as_bool);
+        // Older observer-only diagnostics tolerate an omitted Self.Online
+        // field. Never inherit that optimistic fallback for owner preflight.
+        let explicit_owner_online = reported_online == Some(true)
+            && backend_state == "Running"
+            && object
+                .get("Running")
+                .is_none_or(|v| v.as_bool() == Some(true));
+        let online = reported_online.unwrap_or(true);
         let mut tailscale_ips = string_array(object.get("TailscaleIPs"));
         if tailscale_ips.is_empty() {
             tailscale_ips = string_array(self_object.and_then(|node| node.get("TailscaleIPs")));
@@ -239,6 +246,7 @@ impl LocalApiStatus {
             running,
             dns_name,
             online,
+            explicit_owner_online,
             tailscale_ips,
             magic_dns_suffix,
             cert_domains,
@@ -296,6 +304,11 @@ impl LocalApiStatus {
     /// funnel-ports allowlist covering 443.
     #[must_use]
     pub fn shared_policy(&self) -> SharedPolicy {
+        self.funnel_policy(443)
+    }
+
+    #[must_use]
+    pub fn funnel_policy(&self, port: u16) -> SharedPolicy {
         let keys: Vec<&str> = if self.cap_map_keys.is_empty() {
             self.capabilities.iter().map(String::as_str).collect()
         } else {
@@ -307,11 +320,21 @@ impl LocalApiStatus {
         if !keys.contains(&"https") || !keys.contains(&"funnel") {
             return SharedPolicy::Disabled;
         }
-        if keys.iter().any(|key| funnel_ports_cover_443(key)) {
+        if keys.iter().any(|key| funnel_ports_cover(key, port)) {
             SharedPolicy::Allows443
         } else {
             SharedPolicy::Disabled
         }
+    }
+
+    /// Stricter source evidence for a conditional reservation proposal.
+    /// Observer compatibility is not a grant to publish a route.
+    #[must_use]
+    pub fn node_for_owner_preflight(&self) -> Node<'_> {
+        if !self.explicit_owner_online {
+            return Node::Unknown;
+        }
+        self.node()
     }
 
     #[must_use]
@@ -372,6 +395,66 @@ impl TailscalePrefs {
     pub fn logged_out(&self) -> bool {
         self.logged_out
     }
+}
+
+/// Exact bounded daemon read used to prepare owner-only compare-and-swap edits.
+/// It is not an authorization to open a route. Never serialize the full
+/// document or its opaque validator to a browser, an MCP caller or logs.
+pub struct StockServeSnapshot {
+    body: Vec<u8>,
+    etag: String,
+}
+impl StockServeSnapshot {
+    #[must_use]
+    pub fn body(&self) -> &[u8] {
+        &self.body
+    }
+
+    #[must_use]
+    pub fn etag(&self) -> &str {
+        &self.etag
+    }
+}
+
+fn conditional_snapshot(response: RawResponse) -> Result<StockServeSnapshot, LocalApiError> {
+    if response.status != 200 {
+        return Err(LocalApiError::HttpStatus(response.status));
+    }
+    let mut tags = response.headers.iter().filter(|(k, _)| k == "etag");
+    let (_, tag) = tags.next().ok_or(LocalApiError::Malformed)?;
+    let mut encodings = response
+        .headers
+        .iter()
+        .filter(|(k, _)| k == "content-encoding");
+    if tags.next().is_some()
+        || tag.len() != 64
+        || !tag
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || encodings.next().is_some_and(|(_, v)| v != "identity")
+        || encodings.next().is_some()
+    {
+        return Err(LocalApiError::Malformed);
+    }
+    Ok(StockServeSnapshot {
+        etag: tag.clone(),
+        body: response.body,
+    })
+}
+
+/// Production owner preflight only: unlike the read-only observer, callers
+/// cannot provide a test socket, TCP address, pipe, HTTP path or headers.
+/// The consumer MUST verify SHA-256 over these exact bytes before proposing
+/// a conditional edit. An absent ETag never falls back to an unconditional write.
+#[cfg(any(unix, windows))]
+pub fn read_stock_serve_for_owner() -> Result<StockServeSnapshot, LocalApiError> {
+    let response = localapi_get(
+        &LocalApiEndpoint::production_default(),
+        "/localapi/v0/serve-config",
+        MAX_SERVE_INPUT_BYTES,
+    )
+    .map_err(map_localapi)?;
+    conditional_snapshot(response)
 }
 
 /// Tailscale LocalAPI client over an explicit Unix socket or loopback TCP
@@ -1083,7 +1166,7 @@ fn string_array(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn funnel_ports_cover_443(key: &str) -> bool {
+fn funnel_ports_cover(key: &str, port: u16) -> bool {
     let Ok(url) = Url::parse(key) else {
         return false;
     };
@@ -1128,7 +1211,7 @@ fn funnel_ports_cover_443(key: &str) -> bool {
         let (Ok(first), Ok(last)) = (first.parse::<u32>(), last.parse::<u32>()) else {
             return false;
         };
-        first <= 443 && (443..=65535).contains(&last)
+        first <= u32::from(port) && (u32::from(port)..=65535).contains(&last)
     })
 }
 
@@ -1226,7 +1309,7 @@ fn localapi_get(
         #[cfg(unix)]
         LocalApiEndpoint::Unix(socket) => {
             let stream = connect_unix(socket)?;
-            let request = build_request("GET", path, "local-tailscaled.sock", &[], None)?;
+            let request = stock_tailscale_request(path)?;
             exchange(stream, &request, max_body)
         }
         #[cfg(windows)]
@@ -1246,7 +1329,7 @@ fn localapi_get(
         LocalApiEndpoint::LoopbackTcp(addr) => {
             let stream = connect_tcp(*addr)?;
             let host = format!("{}:{}", addr.ip(), addr.port());
-            let request = build_request("GET", path, &host, &[], None)?;
+            let request = build_request("GET", tailscale_observer_path(path)?, &host, &[], None)?;
             exchange(stream, &request, max_body)
         }
     }
@@ -1260,15 +1343,24 @@ fn localapi_get(
 const WINDOWS_TAILSCALE_PIPE: &str =
     r"\\.\pipe\ProtectedPrefix\Administrators\Tailscale\tailscaled";
 
-#[cfg(any(windows, test))]
 fn stock_tailscale_request(path: &str) -> Result<Vec<u8>, TransportError> {
-    let path = match path {
+    build_request(
+        "GET",
+        tailscale_observer_path(path)?,
+        "local-tailscaled.sock",
+        &[],
+        None,
+    )
+}
+
+// Identical allowlist for stock OS transports and the loopback test seam.
+fn tailscale_observer_path(path: &str) -> Result<&str, TransportError> {
+    match path {
         // Official LocalAPI status without peer data, like v4's fixed CLI.
-        "/localapi/v0/status" => "/localapi/v0/status?peers=false",
-        "/localapi/v0/serve-config" | "/localapi/v0/prefs" => path,
-        _ => return Err(TransportError::InvalidEndpoint),
-    };
-    build_request("GET", path, "local-tailscaled.sock", &[], None)
+        "/localapi/v0/status" => Ok("/localapi/v0/status?peers=false"),
+        "/localapi/v0/serve-config" | "/localapi/v0/prefs" => Ok(path),
+        _ => Err(TransportError::InvalidEndpoint),
+    }
 }
 
 #[cfg(windows)]
@@ -1676,7 +1768,56 @@ mod stock_tailscale_contract_tests {
     }
 
     #[test]
-    fn stock_windows_tailscale_requests_are_fixed_read_only_and_omit_peers() {
+    fn owner_preflight_does_not_inherit_observer_online_fallback() {
+        let missing = LocalApiStatus::parse(
+            br#"{"BackendState":"Running","Self":{"DNSName":"node.example.ts.net."}}"#,
+        )
+        .unwrap();
+        assert!(matches!(missing.node(), Node::Running { .. }));
+        assert!(matches!(missing.node_for_owner_preflight(), Node::Unknown));
+        let wrong = LocalApiStatus::parse(br#"{"BackendState":"Running","Running":"yes","Self":{"Online":true,"DNSName":"node.example.ts.net."}}"#).unwrap();
+        assert!(matches!(wrong.node_for_owner_preflight(), Node::Unknown));
+        let explicit = LocalApiStatus::parse(br#"{"BackendState":"Running","Self":{"Online":true,"DNSName":"node.example.ts.net."}}"#).unwrap();
+        assert!(matches!(
+            explicit.node_for_owner_preflight(),
+            Node::Running { .. }
+        ));
+    }
+
+    #[test]
+    fn owner_snapshot_rejects_unconditional_or_ambiguous_revisions() {
+        let rev = "0".repeat(64);
+        let get = |status, headers: &[(&str, &str)]| {
+            conditional_snapshot(RawResponse {
+                status,
+                headers: headers
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+                body: b"null".to_vec(),
+            })
+        };
+        assert!(get(200, &[("etag", &rev), ("content-encoding", "identity")]).is_ok());
+        assert!(get(200, &[]).is_err());
+        assert!(get(304, &[("etag", &rev)]).is_err());
+        assert!(get(200, &[("etag", &rev), ("etag", &rev)]).is_err());
+        assert!(get(200, &[("etag", "weak")]).is_err());
+        assert!(get(200, &[("etag", &rev), ("content-encoding", "gzip")]).is_err());
+        assert!(
+            get(
+                200,
+                &[
+                    ("etag", &rev),
+                    ("content-encoding", "identity"),
+                    ("content-encoding", "identity")
+                ]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn stock_tailscale_requests_are_fixed_read_only_and_omit_peers() {
         let request = stock_tailscale_request("/localapi/v0/status").unwrap();
         let text = String::from_utf8(request).unwrap();
         assert!(text.starts_with("GET /localapi/v0/status?peers=false HTTP/1.1\r\n"));

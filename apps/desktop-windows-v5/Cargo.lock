@@ -277,6 +277,7 @@ version = "0.1.0"
 dependencies = [
  "comgu-jobs",
  "comgu-local-control",
+ "serde_json",
 ]
 
 [[package]]
@@ -314,7 +315,7 @@ version = "0.1.0"
 
 [[package]]
 name = "comgu-core-runtime"
-version = "5.0.2"
+version = "5.0.3"
 dependencies = [
  "base64 0.23.1",
  "comgu-activity",
@@ -331,9 +332,12 @@ dependencies = [
  "comgu-profile",
  "comgu-tunnel",
  "getrandom 0.3.4",
+ "ring",
  "rustix",
  "serde_json",
+ "sha2",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -371,7 +375,7 @@ dependencies = [
 
 [[package]]
 name = "comgu-gemini-gateway"
-version = "5.0.2"
+version = "5.0.3"
 dependencies = [
  "comgu-tunnel",
  "getrandom 0.3.4",
@@ -423,7 +427,7 @@ dependencies = [
 
 [[package]]
 name = "comgu-mcp-server"
-version = "5.0.2"
+version = "5.0.3"
 dependencies = [
  "comgu-core-mcp-admission",
  "comgu-core-mcp-envelope",
@@ -485,7 +489,7 @@ dependencies = [
 
 [[package]]
 name = "comgu-v5-desktop"
-version = "5.0.2"
+version = "5.0.3"
 dependencies = [
  "base64 0.23.1",
  "comgu-core-runtime",

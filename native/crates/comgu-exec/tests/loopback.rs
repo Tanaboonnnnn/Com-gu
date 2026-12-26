@@ -866,7 +866,27 @@ fn exec_command_sessions_are_recorded_as_jobs_when_runtime_is_wired() {
     assert_eq!(job.outcome_code.as_deref(), Some("succeeded"));
     let detail = job.outcome_detail.as_deref().unwrap();
     assert!(detail.contains("exit code: 0"), "{detail}");
-    assert!(detail.contains("ARGS:jobtest"), "{detail}");
+    // Report only fixed control-class indicators from this synthetic fixture
+    // on failure. Do not print the raw terminal stream (including title data).
+    let direct = rpc["result"]["structuredContent"]["output"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        detail.contains("ARGS:jobtest"),
+        "missing persisted fixture marker; direct_marker={} DA={} focus={} cursor_report={} w32im={} visibility={} title={} other_osc={} nul={}",
+        direct.contains("ARGS:jobtest"),
+        direct.contains("\x1b[c"),
+        direct.contains("\x1b[?1004"),
+        direct.contains("\x1b[6n"),
+        direct.contains("\x1b[?9001"),
+        direct.contains("\x1b[1t") || direct.contains("\x1b[2t"),
+        direct.contains("\x1b]0;") || direct.contains("\x1b]2;"),
+        direct
+            .split("\x1b]")
+            .skip(1)
+            .any(|s| !s.starts_with("0;") && !s.starts_with("2;")),
+        direct.contains('\0'),
+    );
 
     let failed = server.call(
         json!(2),
@@ -1511,7 +1531,22 @@ fn scoped_native_command_has_durable_receipt_and_isolated_owned_terminal() {
         assert!(Instant::now() < until, "{:?}", receipt.response);
         std::thread::sleep(Duration::from_millis(20));
     }
+    // Echo may be polled by this exact live caller, but must not enter
+    // durable Activity or be visible to another scope.
+    let stored = jobs.get(&job_id).unwrap().unwrap();
+    let stored_detail = stored.outcome_detail.as_deref().unwrap();
+    assert!(stored_detail.contains("[redacted]"));
+    assert!(!stored_detail.contains("scoped-message"));
+    assert!(other.receipt(&job_id, Arc::clone(&auth)).is_err());
+    let denied: OwnerAuthority = Arc::new(|| false);
+    assert!(owner.receipt(&job_id, denied).is_err());
     owner.shutdown();
+    // A replacement manager may recover the durable receipt for this scope,
+    // but its empty session table cannot recover private echo from SQLite.
+    let reopened = make_owner(1);
+    let recovered = reopened.receipt(&job_id, Arc::clone(&auth)).unwrap();
+    assert_eq!(recovered.response.structured["detail"], stored_detail);
+    reopened.shutdown();
     other.shutdown();
     jobs.shutdown();
 }

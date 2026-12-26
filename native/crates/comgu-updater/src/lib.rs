@@ -772,6 +772,7 @@ mod tests {
         assert_eq!(Version::parse_tag("comgu5-5.0.1"), Version::parse("5.0.1"));
         assert!(Version::parse("5.0.1").unwrap() > Version::parse("5.0.0").unwrap());
         assert!(Version::parse("5.0.2").unwrap() > Version::parse("5.0.1").unwrap());
+        assert!(Version::parse("5.0.3").unwrap() > Version::parse("5.0.2").unwrap());
         assert!(Version::parse("5.10.0").unwrap() > Version::parse("5.9.9").unwrap());
         assert_eq!(Version::parse("5.0.1").unwrap().to_string(), "5.0.1");
     }

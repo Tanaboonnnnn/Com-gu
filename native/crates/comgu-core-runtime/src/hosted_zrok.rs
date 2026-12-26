@@ -13,6 +13,7 @@ pub enum HostedZrokOwnerError {
     ExistingRoute,
     UnsafeState,
     Listener,
+    StopBeforePolicyChange,
     Proof(HostedZrokProofError),
     Persistence,
     PairingUnavailable,
@@ -24,14 +25,19 @@ impl fmt::Display for HostedZrokOwnerError {
             Self::Unavailable => "Verified hosted zrok owner storage is unavailable.",
             Self::Busy => "Hosted zrok owner is busy.",
             Self::InvalidIssuerOrRoot => {
-                "Choose an exact reserved HTTPS issuer and the single approved Gemini folder."
+                "Choose an exact reserved HTTPS issuer and a Gemini-enabled primary folder."
             }
             Self::ScopeChanged => "Hosted zrok workspace or owner approval changed.",
             Self::ExistingRoute => {
                 "A different hosted zrok route is already retained; replacement is not supported."
             }
             Self::UnsafeState => "Hosted zrok private state could not be verified.",
-            Self::Listener => "Fixed hosted zrok listener could not start.",
+            Self::Listener => {
+                "Could not start the local zrok listener at 127.0.0.1:43829. Check whether another ComGu instance owns that port."
+            }
+            Self::StopBeforePolicyChange => {
+                "Stop this connection before changing its restart preference."
+            }
             Self::Proof(HostedZrokProofError::Interstitial) => {
                 "The zrok provider showed an interstitial; route remains closed."
             }
@@ -41,7 +47,18 @@ impl fmt::Display for HostedZrokOwnerError {
             Self::Proof(HostedZrokProofError::Tls) => {
                 "The zrok certificate or TLS handshake was refused."
             }
-            Self::Proof(_) => "The hosted zrok route could not be verified.",
+            Self::Proof(HostedZrokProofError::WrongTarget) => {
+                "The Reserved Name did not return this Core’s challenge. Check that your share forwards to http://127.0.0.1:43829."
+            }
+            Self::Proof(HostedZrokProofError::Unreachable) => {
+                "Could not reach the Reserved Name. Check network access and whether your zrok share is running."
+            }
+            Self::Proof(HostedZrokProofError::Invalid) => {
+                "The public proof target was refused. Check the HTTPS Reserved Name."
+            }
+            Self::Proof(HostedZrokProofError::Cancelled) => {
+                "Verification was cancelled or its approval changed; the route remains closed."
+            }
             Self::Persistence => {
                 "Hosted zrok intent persistence could not be confirmed; route remains closed."
             }
@@ -56,6 +73,10 @@ impl std::error::Error for HostedZrokOwnerError {}
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct HostedZrokStatus {
     pub available: bool,
+    /// Operation in progress; not evidence that a previously displayed route disconnected.
+    pub busy: bool,
+    /// Exact saved consent, preserved pairing, network temporarily unavailable.
+    pub retry_wait: bool,
     pub saved_ready: bool,
     pub proof_ready: bool,
     pub paired: bool,
@@ -165,6 +186,10 @@ mod platform {
                 && hex(intent.route_identity()) == route_identity(route_bytes)
                 && hex(intent.scope()) == scope_digest(scope)
                 && intent.capabilities() == caps
+        }
+        fn startup_approved(&self) -> bool {
+            matches!(self.intent.as_deref().map(parse_zrok_resume),
+                Some(Ok(ZrokResumeIntent::Active(record))) if record.startup_proof())
         }
         fn validate(&self) -> Result<(), Fault> {
             self.parsed_route()?;
@@ -588,22 +613,58 @@ mod platform {
         }
     }
 
+    // Only while transiently offline. Escalate to at most one attempt/hour
+    // for long outages; finite total delay, matching the OAuth refresh lifetime.
+    // No network polling at all after successful proof.
+    const RETRY_DELAYS_SECS: [u64; 6] = [2, 10, 30, 120, 600, 1800];
+    fn retry_startup(
+        mut attempt: impl FnMut() -> Result<(), Fault>,
+        mut wait: impl FnMut(std::time::Duration) -> bool,
+    ) -> Result<(), Fault> {
+        let budget = comgu_gemini_gateway::REFRESH_TTL_MS / 1000;
+        let mut remaining = budget;
+        let mut delays = RETRY_DELAYS_SECS.into_iter();
+        loop {
+            match attempt() {
+                Err(error @ Fault::Proof(HostedZrokProofError::Unreachable)) => {
+                    if remaining == 0 {
+                        return Err(error);
+                    }
+                    let seconds = delays.next().unwrap_or(3600).min(remaining);
+                    remaining -= seconds;
+                    if !wait(std::time::Duration::from_secs(seconds)) {
+                        return Err(Fault::Closed);
+                    }
+                }
+                result => return result,
+            }
+        }
+    }
+
     struct Session {
         gateway: RunningGateway,
         area: Arc<Area>,
         publish: Arc<AtomicBool>,
         observer: Option<StatusObserver>,
+        startup_proof: bool,
     }
     struct Inner {
         profile: PathBuf,
         lease: Weak<ProfileLease>,
         grant: PairingGrant,
-        root: String,
+        // Only explicitly Gemini-enabled aliases; local native disclosure, never MCP.
+        folders: Vec<(String, String, bool)>,
         caps: u8,
         target: LoopbackTarget,
         authenticated_desktop: Option<comgu_mcp_server::server::AuthenticatedGeminiDesktopHandle>,
         alive: Arc<AtomicBool>,
         slot: Mutex<Option<Session>>,
+        stop_epoch: Arc<std::sync::atomic::AtomicU64>,
+        #[cfg(all(test, target_os = "linux"))]
+        before_publish: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        // Disconnecting this channel interrupts even the longest retry wait.
+        restart_cancel: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        retry_wait: AtomicBool,
         states: Arc<Mutex<ConnectionsState>>,
         log: BoundedLog,
     }
@@ -629,10 +690,21 @@ mod platform {
             states: Arc<Mutex<ConnectionsState>>,
             log: BoundedLog,
         ) -> Option<Self> {
-            let mut enabled = settings.approved_roots.iter().filter(|r| r.gemini != "off");
-            let root = enabled.next()?;
-            if enabled.next().is_some() || !grant.is_current() || !lease.owns_zrok_profile(profile)
-            {
+            let commands = settings.gemini_command_roots(caps);
+            let mut folders = settings
+                .approved_roots
+                .iter()
+                .filter(|r| r.gemini != "off")
+                .map(|r| {
+                    (
+                        r.alias.clone(),
+                        r.gemini.clone(),
+                        commands.iter().any(|(alias, _)| alias == &r.alias),
+                    )
+                })
+                .collect::<Vec<_>>();
+            folders.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            if folders.is_empty() || !grant.is_current() || !lease.owns_zrok_profile(profile) {
                 return None;
             }
             // Every actual MCP root must be separate from the owner's profile;
@@ -662,12 +734,17 @@ mod platform {
                     profile: profile.to_owned(),
                     lease: Arc::downgrade(lease),
                     grant,
-                    root: root.alias.clone(),
+                    folders,
                     caps,
                     target,
                     authenticated_desktop,
                     alive: Arc::new(AtomicBool::new(true)),
                     slot: Mutex::new(None),
+                    stop_epoch: Arc::default(),
+                    restart_cancel: Mutex::new(None),
+                    retry_wait: AtomicBool::new(false),
+                    #[cfg(all(test, target_os = "linux"))]
+                    before_publish: Mutex::new(None),
                     states,
                     log,
                 }),
@@ -696,10 +773,28 @@ mod platform {
         fn requested(&self, issuer: &str, root: &str) -> Result<ZrokSavedRoute, Fault> {
             let requested =
                 ZrokSavedRoute::parse(issuer, root).map_err(|_| Fault::InvalidIssuerOrRoot)?;
-            if root != self.inner.root {
+            if !self.includes(root) {
                 return Err(Fault::InvalidIssuerOrRoot);
             }
             Ok(requested)
+        }
+        fn includes(&self, root: &str) -> bool {
+            self.inner.folders.iter().any(|(alias, _, _)| alias == root)
+        }
+        /// Trusted disclosure for the native owner, generated from the same
+        /// immutable grant used by Core and OAuth, not a renderer-provided list.
+        pub fn confirmation_scope(&self, issuer: &str, root: &str) -> Result<String, Fault> {
+            self.validate_request(issuer, root)?;
+            Ok(self
+                .inner
+                .folders
+                .iter()
+                .map(|(alias, mode, command)| {
+                    let command = if *command { " + scoped command" } else { "" };
+                    format!("/{alias} ({mode}{command})")
+                })
+                .collect::<Vec<_>>()
+                .join(", "))
         }
         pub fn validate_request(&self, issuer: &str, root: &str) -> Result<(), Fault> {
             let _slot = self.inner.slot.try_lock().map_err(|_| Fault::Busy)?;
@@ -724,8 +819,15 @@ mod platform {
         /// serves the last channel snapshot, not this detailed filesystem
         /// traversal; active observers update that snapshot independently.
         pub fn status(&self) -> HostedZrokStatus {
-            let Ok(slot) = self.inner.slot.try_lock() else {
-                return HostedZrokStatus::default();
+            let slot = match self.inner.slot.try_lock() {
+                Ok(slot) => slot,
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    return HostedZrokStatus {
+                        busy: true,
+                        ..HostedZrokStatus::default()
+                    };
+                }
+                Err(std::sync::TryLockError::Poisoned(_)) => return HostedZrokStatus::default(),
             };
             let Ok(lease) = self.lease() else {
                 return HostedZrokStatus::default();
@@ -741,13 +843,17 @@ mod platform {
                 && let Ok(snapshot) = area.snapshot()
                 && let Ok(Some(route)) = snapshot.parsed_route()
             {
-                status.saved_ready = snapshot.active_for(
-                    route.canonical_issuer(),
-                    &self.inner.root,
-                    &self.scope(),
-                    self.inner.caps,
-                );
+                status.saved_ready = self.includes(route.selected_root())
+                    && snapshot.active_for(
+                        route.canonical_issuer(),
+                        route.selected_root(),
+                        &self.scope(),
+                        self.inner.caps,
+                    );
             }
+            status.retry_wait = status.saved_ready
+                && slot.is_none()
+                && self.inner.retry_wait.load(Ordering::Acquire);
             if let Some(session) = slot.as_ref() {
                 status.proof_ready = session.gateway.zrok_ready();
                 if status.proof_ready {
@@ -776,21 +882,128 @@ mod platform {
             Self::details(slot.as_ref().ok_or(Fault::Unavailable)?)
         }
 
+        fn verify_public(
+            gateway: &RunningGateway,
+            current: Arc<dyn Fn() -> bool + Send + Sync>,
+        ) -> Result<(), Fault> {
+            gateway
+                .zrok_verify_hosted(move || current())
+                .map_err(|error| match error {
+                    HostedZrokVerificationError::Admission(_) => Fault::Listener,
+                    HostedZrokVerificationError::Proof(error) => Fault::Proof(error),
+                })
+        }
+
         pub fn connect(
             &self,
             issuer: &str,
             root: &str,
             still_current: impl Fn() -> bool + Send + Sync + 'static,
         ) -> Result<HostedZrokConnection, Fault> {
-            self.connect_with(issuer, root, still_current, |gateway, current| {
-                gateway
-                    .zrok_verify_hosted(move || current())
-                    .map_err(|error| match error {
-                        HostedZrokVerificationError::Admission(_) => Fault::Listener,
-                        HostedZrokVerificationError::Proof(error) => Fault::Proof(error),
-                    })
-            })
+            self.connect_with_startup_proof(issuer, root, false, still_current)
         }
+
+        pub fn connect_with_startup_proof(
+            &self,
+            issuer: &str,
+            root: &str,
+            startup_proof: bool,
+            still_current: impl Fn() -> bool + Send + Sync + 'static,
+        ) -> Result<HostedZrokConnection, Fault> {
+            self.connect_checked(
+                issuer,
+                root,
+                startup_proof,
+                None,
+                still_current,
+                Self::verify_public,
+            )
+        }
+
+        fn restart_candidate(&self) -> Result<Option<(ZrokSavedRoute, Snapshot)>, Fault> {
+            let lease = self.lease()?;
+            let Some(area) = Area::open(&self.inner.profile, &lease, false)? else {
+                return Ok(None);
+            };
+            let saved = area.snapshot()?;
+            let Some(route) = saved.parsed_route()? else {
+                return Ok(None);
+            };
+            Ok((self.includes(route.selected_root())
+                && saved.startup_approved()
+                && saved.active_for(
+                    route.canonical_issuer(),
+                    route.selected_root(),
+                    &self.scope(),
+                    self.inner.caps,
+                ))
+            .then_some((route, saved)))
+        }
+
+        /// No provider I/O for old active records, stopped routes or changed grants.
+        /// One worker per launch, finite backoff only for transient availability.
+        pub(crate) fn schedule_startup_proof(&self) {
+            let epoch = self.inner.stop_epoch.load(Ordering::Acquire);
+            let Ok(Some((route, snapshot))) = self.restart_candidate() else {
+                return;
+            };
+            let (cancel, wait) = std::sync::mpsc::channel();
+            let Ok(mut scheduled) = self.inner.restart_cancel.lock() else {
+                return;
+            };
+            if scheduled.is_some()
+                || !self.inner.alive.load(Ordering::Acquire)
+                || self.inner.stop_epoch.load(Ordering::Acquire) != epoch
+            {
+                return;
+            }
+            *scheduled = Some(cancel);
+            drop(scheduled);
+            let owner = self.clone();
+            if std::thread::Builder::new()
+                .name("comgu-zrok-startup-proof".into())
+                .spawn(move || {
+                    let result = retry_startup(
+                        || {
+                            let cancellation = owner.inner.stop_epoch.clone();
+                            owner
+                                .connect_checked(
+                                    route.canonical_issuer(),
+                                    route.selected_root(),
+                                    true,
+                                    Some(snapshot.clone()),
+                                    move || cancellation.load(Ordering::Acquire) == epoch,
+                                    Self::verify_public,
+                                )
+                                .map(|_| ())
+                        },
+                        |delay| {
+                            owner.inner.retry_wait.store(true, Ordering::Release);
+                            let elapsed = matches!(
+                                wait.recv_timeout(delay),
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                            );
+                            owner.inner.retry_wait.store(false, Ordering::Release);
+                            elapsed
+                        },
+                    );
+                    if let Err(error) = result {
+                        owner
+                            .inner
+                            .log
+                            .event("zrok_startup_proof_refused", &error.to_string());
+                    }
+                })
+                .is_err()
+            {
+                self.inner.log.event(
+                    "zrok_startup_proof_unavailable",
+                    "Use Verify to retry; no startup worker available.",
+                );
+            }
+        }
+
+        #[cfg(all(test, target_os = "linux"))]
         fn connect_with(
             &self,
             issuer: &str,
@@ -801,14 +1014,52 @@ mod platform {
                 Arc<dyn Fn() -> bool + Send + Sync>,
             ) -> Result<(), Fault>,
         ) -> Result<HostedZrokConnection, Fault> {
-            let mut slot = self.inner.slot.try_lock().map_err(|_| Fault::Busy)?;
+            self.connect_checked(issuer, root, false, None, still_current, verify)
+        }
+
+        fn connect_checked(
+            &self,
+            issuer: &str,
+            root: &str,
+            startup_proof: bool,
+            expected_restart: Option<Snapshot>,
+            still_current: impl Fn() -> bool + Send + Sync + 'static,
+            verify: impl FnOnce(
+                &RunningGateway,
+                Arc<dyn Fn() -> bool + Send + Sync>,
+            ) -> Result<(), Fault>,
+        ) -> Result<HostedZrokConnection, Fault> {
+            let restoring = expected_restart.is_some();
+            let stop_epoch = self.inner.stop_epoch.clone();
+            let epoch = stop_epoch.load(Ordering::Acquire);
+            let still_current =
+                move || stop_epoch.load(Ordering::Acquire) == epoch && still_current();
+            // An incidental SDK/UI status read must not consume a startup proof.
+            // Only the detached startup worker waits here. Stop changes its epoch
+            // before acquiring this lock, so a worker in this queue cannot reopen.
+            let mut slot = if restoring {
+                self.inner.slot.lock().map_err(|_| Fault::Busy)?
+            } else {
+                self.inner.slot.try_lock().map_err(|_| Fault::Busy)?
+            };
             let lease = self.lease()?;
             let request = self.requested(issuer, root)?;
             if !still_current() {
                 return Err(Fault::ScopeChanged);
             }
             if let Some(existing) = slot.as_ref() {
-                if existing.gateway.route().issuer() == issuer && existing.gateway.zrok_ready() {
+                if existing.gateway.route().issuer() == issuer
+                    && existing.gateway.zrok_ready()
+                    && existing.area.snapshot()?.active_for(
+                        issuer,
+                        root,
+                        &self.scope(),
+                        self.inner.caps,
+                    )
+                {
+                    if existing.startup_proof != startup_proof {
+                        return Err(Fault::StopBeforePolicyChange);
+                    }
                     return Self::details(existing);
                 }
                 return Err(Fault::ExistingRoute);
@@ -817,6 +1068,13 @@ mod platform {
             let before = area.snapshot()?;
             if before.parsed_route()?.is_some_and(|prior| prior != request) {
                 return Err(Fault::ExistingRoute);
+            }
+            if expected_restart.as_ref().is_some_and(|saved| {
+                *saved != before
+                    || !before.startup_approved()
+                    || !before.active_for(issuer, root, &self.scope(), self.inner.caps)
+            }) {
+                return Err(Fault::ScopeChanged);
             }
             let observed = Arc::new(Mutex::new(before));
             let publish = Arc::new(AtomicBool::new(false));
@@ -883,6 +1141,11 @@ mod platform {
             }
 
             let commit = (|| -> Result<(), Fault> {
+                // Restart reproof operates on prior owner consent. It is read-only:
+                // never rewrite retained records, even with identical bytes.
+                if restoring {
+                    return current().then_some(()).ok_or(Fault::ScopeChanged);
+                }
                 let _mutation = comgu_files::claim_mutation().ok_or(Fault::Busy)?;
                 if !current() {
                     return Err(Fault::ScopeChanged);
@@ -895,11 +1158,18 @@ mod platform {
                     return Err(Fault::ScopeChanged);
                 }
                 gateway
-                    .connect_zrok(root, &self.scope(), self.inner.caps)
+                    .connect_zrok_with_startup_proof(
+                        root,
+                        &self.scope(),
+                        self.inner.caps,
+                        startup_proof,
+                    )
                     .map_err(|_| Fault::Persistence)?;
                 area.sync()?;
                 let after = area.snapshot()?;
-                if !after.active_for(issuer, root, &self.scope(), self.inner.caps) {
+                if after.startup_approved() != startup_proof
+                    || !after.active_for(issuer, root, &self.scope(), self.inner.caps)
+                {
                     return Err(Fault::Persistence);
                 }
                 *snapshot = after;
@@ -913,8 +1183,13 @@ mod platform {
                 );
                 return Err(error);
             }
+            #[cfg(all(test, target_os = "linux"))]
+            if let Some(hook) = self.inner.before_publish.lock().unwrap().take() {
+                hook();
+            }
             if !current() {
-                let _ = area.stop_intent();
+                // A concurrent Quit is not Stop. Never clobber prior (or a
+                // newer) durable consent record when withdrawing publication.
                 gateway.stop();
                 return Err(Fault::ScopeChanged);
             }
@@ -924,6 +1199,7 @@ mod platform {
                 area,
                 publish,
                 observer: None,
+                startup_proof,
             };
             match Self::details(&session) {
                 Ok(details) => {
@@ -954,7 +1230,6 @@ mod platform {
                 }
                 Err(error) => {
                     session.publish.store(false, Ordering::Release);
-                    let _ = session.area.stop_intent();
                     session.gateway.stop();
                     Err(error)
                 }
@@ -986,7 +1261,15 @@ mod platform {
         }
 
         pub fn stop(&self) -> Result<(), Fault> {
-            let mut slot = self.inner.slot.try_lock().map_err(|_| Fault::Busy)?;
+            self.inner.stop_epoch.fetch_add(1, Ordering::AcqRel);
+            self.inner
+                .restart_cancel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            // An in-flight startup proof sees cancellation before publication.
+            // Wait for it to release its bounded challenge, then durably Stop.
+            let mut slot = self.inner.slot.lock().map_err(|_| Fault::Busy)?;
             if !self.inner.alive.load(Ordering::Acquire) {
                 return Err(Fault::Closed);
             }
@@ -1015,9 +1298,14 @@ mod platform {
 
         // Core shutdown revokes all stale handle clones before releasing the
         // profile lease. Unlike explicit Stop, Quit preserves the saved intent
-        // for a later owner-confirmed reproof (never automatically publishes).
+        // for a fresh reproof under the originally selected persistence policy.
         pub(crate) fn shutdown(&self) -> bool {
             self.inner.alive.store(false, Ordering::Release);
+            self.inner
+                .restart_cancel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
             let mut slot = self
                 .inner
                 .slot
@@ -1198,16 +1486,105 @@ mod platform {
             // Retained exact intent alone must not open any listener.
             let restarted = owner(&profile.0, &lease, &settings);
             assert!(restarted.status().saved_ready);
+            assert!(
+                restarted.restart_candidate().unwrap().is_none(),
+                "schema 1 never consents to a startup request"
+            );
             assert!(!restarted.status().proof_ready);
             assert!(restarted.connection_details().is_err());
             assert_eq!(
                 restarted.validate_request("https://different.shares.zrok.io", "docs"),
                 Err(Fault::ExistingRoute)
             );
+            // This explicit opt-in follows native disclosure, not migration
+            // of the prior one-shot record. No provider is contacted here.
             restarted
-                .connect_with(issuer, "docs", || true, prove)
+                .connect_checked(issuer, "docs", true, None, || true, prove)
                 .unwrap();
+            assert!(restarted.shutdown());
+            let restarted = owner(&profile.0, &lease, &settings);
+            let (route, snapshot) = restarted.restart_candidate().unwrap().unwrap();
+            let stale = snapshot.clone();
+            assert!(!restarted.status().proof_ready);
+
+            // Quit exactly between proof and publication must not consume or
+            // rewrite the persisted consent, even to identical record bytes.
+            use std::os::unix::fs::MetadataExt;
+            let intent_file = profile.0.join("gemini-zrok-native").join(INTENT);
+            let ino = std::fs::metadata(&intent_file).unwrap().ino();
+            let alive = restarted.inner.alive.clone();
+            *restarted.inner.before_publish.lock().unwrap() =
+                Some(Box::new(move || alive.store(false, Ordering::Release)));
+            assert_eq!(
+                restarted
+                    .connect_checked(issuer, "docs", true, Some(snapshot.clone()), || true, prove)
+                    .unwrap_err(),
+                Fault::ScopeChanged
+            );
+            assert_eq!(std::fs::metadata(&intent_file).unwrap().ino(), ino);
+            let restarted = owner(&profile.0, &lease, &settings);
+            assert!(restarted.restart_candidate().unwrap().is_some());
+            // A local status/observer holding the slot must not consume the
+            // worker's only startup opportunity; it queues, then makes its proof.
+            let held = restarted.inner.slot.lock().unwrap();
+            let worker = restarted.clone();
+            let (entered, queued) = std::sync::mpsc::sync_channel(0);
+            let join = std::thread::spawn(move || {
+                entered.send(()).unwrap();
+                worker.connect_checked(
+                    route.canonical_issuer(),
+                    route.selected_root(),
+                    true,
+                    Some(snapshot),
+                    || true,
+                    prove,
+                )
+            });
+            queued
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap();
+            drop(held);
+            join.join().unwrap().unwrap();
+            assert_eq!(std::fs::metadata(&intent_file).unwrap().ino(), ino);
+            assert!(restarted.status().proof_ready);
+            assert!(restarted.shutdown());
+            // A newer record at publication beats the stale worker. Preserve
+            // this exact record (including identity), not just its stopped bit.
+            let restarted = owner(&profile.0, &lease, &settings);
+            let newest = Area::open(&profile.0, &lease, false).unwrap().unwrap();
+            let (sent, received) = std::sync::mpsc::channel();
+            *restarted.inner.before_publish.lock().unwrap() = Some(Box::new(move || {
+                newest.stop_intent().unwrap();
+                sent.send(std::fs::metadata(newest.path().join(INTENT)).unwrap().ino())
+                    .unwrap();
+            }));
+            assert_eq!(
+                restarted
+                    .connect_checked(issuer, "docs", true, Some(stale.clone()), || true, prove)
+                    .unwrap_err(),
+                Fault::ScopeChanged
+            );
+            assert_eq!(
+                std::fs::metadata(&intent_file).unwrap().ino(),
+                received.try_recv().unwrap()
+            );
             restarted.stop().unwrap();
+            assert!(restarted.restart_candidate().unwrap().is_none());
+            // A queued worker must not reopen a previously opted-in route
+            // after a newer Stop, even if the same folder is still granted.
+            assert_eq!(
+                restarted
+                    .connect_checked(
+                        issuer,
+                        "docs",
+                        true,
+                        Some(stale),
+                        || true,
+                        |_, _| panic!("stopped route must not be contacted")
+                    )
+                    .unwrap_err(),
+                Fault::ScopeChanged
+            );
             assert!(!restarted.status().proof_ready && !restarted.status().saved_ready);
             assert!(!restarted.shutdown());
             let area = Area::open(&profile.0, &lease, false).unwrap().unwrap();
@@ -1219,6 +1596,306 @@ mod platform {
                     .map(parse_zrok_resume),
                 Some(Ok(ZrokResumeIntent::Stopped))
             ));
+        }
+
+        #[test]
+        fn v502_pairing_survives_opted_in_restart_outage_and_refresh_until_explicit_stop() {
+            use super::super::gateway_fixture as gw;
+            let _fixture = HOSTED_INGRESS_FIXTURE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let profile = Scratch::new();
+            let workspace = Scratch::new();
+            let settings = settings(&profile.0, &workspace.0);
+            let lease = Arc::new(ProfileLease::try_acquire(&profile.0).unwrap());
+            let old = owner(&profile.0, &lease, &settings);
+            let issuer = "https://owner.shares.zrok.io";
+            let headers = [("Host", "owner.shares.zrok.io")];
+            let origin = [("Origin", issuer)];
+            // Inject the same local challenge used by the real gateway.
+            // No external DNS, provider, account, tunnel or TLS is contacted.
+            let prove = |gateway: &RunningGateway, current: Arc<dyn Fn() -> bool + Send + Sync>| {
+                assert!(current());
+                let challenge = gateway.zrok_begin_proof().unwrap();
+                assert_eq!(
+                    local_get(gateway, &challenge.path)
+                        .split_once("\r\n\r\n")
+                        .unwrap()
+                        .1,
+                    challenge.response
+                );
+                gateway.zrok_complete_proof(true).unwrap();
+                assert!(!gateway.zrok_ready());
+                Ok(())
+            };
+            // This is the earlier v5.0.2 one-shot record format and OAuth flow
+            // exercised through the compatibility path, not another executable.
+            old.connect_with(issuer, "docs", || true, prove).unwrap();
+            let pairing = old.arm_pairing().unwrap();
+            let client = gw::TestClient::new(ZROK_LOOPBACK_PORT);
+            let tokens = gw::authorize_and_exchange(
+                &client,
+                issuer,
+                &pairing.client_id,
+                &pairing.client_secret,
+                &pairing.pin,
+                "client_secret_basic",
+                &headers,
+                &origin,
+            );
+            let state_path = profile.0.join("gemini-zrok-native").join("pairing.json");
+            let old_pairing = std::fs::read(&state_path).unwrap();
+            assert!(old.shutdown());
+            drop(old);
+            drop(lease);
+            let lease = Arc::new(ProfileLease::try_acquire(&profile.0).unwrap());
+            let upgrade = owner(&profile.0, &lease, &settings);
+            assert!(upgrade.restart_candidate().unwrap().is_none());
+            assert_eq!(std::fs::read(&state_path).unwrap(), old_pairing);
+
+            // A legacy one-shot approval cannot become a recurring one by
+            // merely upgrading. The explicit Stop then Verify opt-in retains
+            // the same OAuth record/verifier, without issuing a new PIN.
+            upgrade.stop().unwrap();
+            upgrade
+                .connect_checked(issuer, "docs", true, None, || true, prove)
+                .unwrap();
+            assert!(upgrade.status().resumable);
+            assert!(matches!(
+                upgrade.arm_pairing(),
+                Err(Fault::PairingUnavailable)
+            ));
+            assert_eq!(std::fs::read(&state_path).unwrap(), old_pairing);
+            assert!(upgrade.shutdown());
+
+            // Expire only the synthetic access token while preserving the
+            // original refresh verifier, client secret and refresh lifetime.
+            let mut expired: serde_json::Value = serde_json::from_slice(&old_pairing).unwrap();
+            expired["tokens"]["accessUntil"] = serde_json::json!(1);
+            let expired_bytes = serde_json::to_vec(&expired).unwrap();
+            let area = Area::open(&profile.0, &lease, false).unwrap().unwrap();
+            write_owner_zrok_state(&area.path().join("pairing.json"), &expired_bytes).unwrap();
+            drop(area);
+            drop(upgrade);
+            drop(lease);
+
+            let lease = Arc::new(ProfileLease::try_acquire(&profile.0).unwrap());
+            let restarted = owner(&profile.0, &lease, &settings);
+            let (route, snapshot) = restarted.restart_candidate().unwrap().unwrap();
+            let saved_intent =
+                std::fs::read(profile.0.join("gemini-zrok-native").join(INTENT)).unwrap();
+            let mut attempts = 0;
+            let mut waits = Vec::new();
+            retry_startup(
+                || {
+                    attempts += 1;
+                    let unavailable = attempts == 1;
+                    restarted
+                        .connect_checked(
+                            route.canonical_issuer(),
+                            route.selected_root(),
+                            true,
+                            Some(snapshot.clone()),
+                            || true,
+                            |gateway, current| {
+                                assert!(
+                                    local_get(gateway, "/.well-known/oauth-authorization-server")
+                                        .starts_with("HTTP/1.1 404")
+                                );
+                                if unavailable {
+                                    return Err(Fault::Proof(HostedZrokProofError::Unreachable));
+                                }
+                                prove(gateway, current)
+                            },
+                        )
+                        .map(|_| ())
+                },
+                |delay| {
+                    waits.push(delay.as_secs());
+                    assert!(!restarted.status().proof_ready);
+                    assert_eq!(std::fs::read(&state_path).unwrap(), expired_bytes);
+                    true // deterministic synthetic passage of the retry delay
+                },
+            )
+            .unwrap();
+            assert_eq!(attempts, 2);
+            assert_eq!(waits, vec![RETRY_DELAYS_SECS[0]]);
+            assert!(restarted.status().proof_ready && restarted.status().resumable);
+            assert_eq!(std::fs::read(&state_path).unwrap(), expired_bytes);
+            assert_eq!(
+                std::fs::read(profile.0.join("gemini-zrok-native").join(INTENT)).unwrap(),
+                saved_intent
+            );
+            assert!(matches!(
+                restarted.arm_pairing(),
+                Err(Fault::PairingUnavailable)
+            ));
+
+            // The old access token is now expired, but the original refresh
+            // client and token recover real OAuth through the re-proven route.
+            let client = gw::TestClient::new(ZROK_LOOPBACK_PORT);
+            assert_eq!(
+                client
+                    .mcp(Some(&tokens.access), &gw::list_body(), &headers)
+                    .status,
+                401
+            );
+            let refreshed = gw::refresh(
+                &client,
+                &pairing.client_id,
+                &pairing.client_secret,
+                &tokens.refresh,
+                "client_secret_basic",
+                Some(&format!("{issuer}/mcp")),
+                &headers,
+            );
+            assert_eq!(refreshed.status, 200);
+            let response = refreshed.json();
+            assert!(response["access_token"].as_str().is_some());
+            assert_ne!(response["refresh_token"].as_str().unwrap(), tokens.refresh);
+            assert!(restarted.status().resumable);
+            let rotated = std::fs::read(&state_path).unwrap();
+
+            // Explicit Stop, unlike Quit, suppresses the next startup and
+            // preserves the latest rotated pairing instead of deleting it.
+            restarted.stop().unwrap();
+            assert_eq!(std::fs::read(&state_path).unwrap(), rotated);
+            drop(restarted);
+            drop(lease);
+            let lease = Arc::new(ProfileLease::try_acquire(&profile.0).unwrap());
+            let stopped = owner(&profile.0, &lease, &settings);
+            assert!(stopped.restart_candidate().unwrap().is_none());
+            stopped.schedule_startup_proof();
+            assert!(stopped.inner.restart_cancel.lock().unwrap().is_none());
+            assert!(!stopped.status().proof_ready);
+            assert_eq!(std::fs::read(&state_path).unwrap(), rotated);
+        }
+
+        #[test]
+        fn primary_selection_discloses_all_enabled_roots_and_never_widens_existing_consent() {
+            let _guard = HOSTED_INGRESS_FIXTURE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let profile = Scratch::new();
+            let first = Scratch::new();
+            let second = Scratch::new();
+            let private = Scratch::new();
+            let settings_one = settings(&profile.0, &first.0);
+            let lease = Arc::new(ProfileLease::try_acquire(&profile.0).unwrap());
+            let before = owner(&profile.0, &lease, &settings_one);
+            let issuer = "https://owner.shares.zrok.io";
+            assert_eq!(
+                before.confirmation_scope(issuer, "docs").unwrap(),
+                "/docs (read)"
+            );
+            before
+                .connect_checked(
+                    issuer,
+                    "docs",
+                    true,
+                    None,
+                    || true,
+                    |gateway, _| {
+                        let challenge = gateway.zrok_begin_proof().unwrap();
+                        assert_eq!(
+                            local_get(gateway, &challenge.path)
+                                .split_once("\r\n\r\n")
+                                .unwrap()
+                                .1,
+                            challenge.response
+                        );
+                        gateway.zrok_complete_proof(true).unwrap();
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            let original = before.restart_candidate().unwrap().unwrap().1;
+            let prior_digest = before.scope();
+            assert!(before.shutdown());
+            let json = serde_json::json!({"version":1, "read_only":false,
+                "approved_roots":[
+                    {"alias":"docs","path":first.0,"chatgpt":false,"gemini":"read"},
+                    {"alias":"more","path":second.0,"chatgpt":false,"gemini":"read"},
+                    {"alias":"private","path":private.0,"chatgpt":true,"gemini":"off"}
+                ],"connections":{"gemini_gateway":false,"tailscale":false,"zrok2":false,"openai_tunnel":false}});
+            std::fs::write(
+                profile.0.join("settings.json"),
+                serde_json::to_vec(&json).unwrap(),
+            )
+            .unwrap();
+            let changed = owner(&profile.0, &lease, &Settings::load(&profile.0).unwrap());
+            assert_ne!(prior_digest, changed.scope());
+            assert!(!changed.status().saved_ready);
+            assert!(changed.restart_candidate().unwrap().is_none());
+            assert_eq!(
+                changed.confirmation_scope(issuer, "docs").unwrap(),
+                "/docs (read), /more (read)"
+            );
+            assert!(changed.requested(issuer, "more").is_ok());
+            assert!(matches!(
+                changed.requested(issuer, "private"),
+                Err(Fault::InvalidIssuerOrRoot)
+            ));
+            assert!(matches!(
+                changed.connect_checked(
+                    issuer,
+                    "docs",
+                    true,
+                    Some(original),
+                    || true,
+                    |_, _| panic!("no proof using old credentials for a broader scope")
+                ),
+                Err(Fault::ScopeChanged)
+            ));
+        }
+
+        #[test]
+        fn startup_backoff_has_a_finite_budget_and_never_retries_failed_authority() {
+            let transient = Fault::Proof(HostedZrokProofError::Unreachable);
+            let mut attempts = 0;
+            let mut delays = Vec::new();
+            assert_eq!(
+                retry_startup(
+                    || {
+                        attempts += 1;
+                        Err(transient)
+                    },
+                    |d| {
+                        delays.push(d.as_secs());
+                        true
+                    }
+                ),
+                Err(transient)
+            );
+            assert_eq!(&delays[..RETRY_DELAYS_SECS.len()], RETRY_DELAYS_SECS);
+            assert_eq!(
+                delays.iter().sum::<u64>(),
+                comgu_gemini_gateway::REFRESH_TTL_MS / 1000
+            );
+            assert!(
+                delays[RETRY_DELAYS_SECS.len()..delays.len() - 1]
+                    .iter()
+                    .all(|&d| d == 3600)
+            );
+            assert_eq!(attempts, delays.len() + 1);
+            assert_eq!(
+                retry_startup(|| Err(transient), |_| false),
+                Err(Fault::Closed)
+            );
+            let mut history = [Err(transient), Ok(())].into_iter();
+            assert_eq!(retry_startup(|| history.next().unwrap(), |_| true), Ok(()));
+            for permanent in [
+                Fault::UnsafeState,
+                Fault::ScopeChanged,
+                Fault::Proof(HostedZrokProofError::WrongTarget),
+                Fault::Proof(HostedZrokProofError::Cancelled),
+                Fault::Proof(HostedZrokProofError::Tls),
+            ] {
+                assert_eq!(
+                    retry_startup(|| Err(permanent), |_| panic!("must not wait")),
+                    Err(permanent)
+                );
+            }
         }
 
         #[test]
@@ -1585,6 +2262,18 @@ impl HostedZrokOwner {
     }
     pub fn status(&self) -> HostedZrokStatus {
         HostedZrokStatus::default()
+    }
+    pub fn confirmation_scope(&self, _: &str, _: &str) -> Result<String, HostedZrokOwnerError> {
+        Err(HostedZrokOwnerError::Unavailable)
+    }
+    pub fn connect_with_startup_proof(
+        &self,
+        _: &str,
+        _: &str,
+        _: bool,
+        _: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Result<HostedZrokConnection, HostedZrokOwnerError> {
+        Err(HostedZrokOwnerError::Unavailable)
     }
     pub fn validate_request(&self, _: &str, _: &str) -> Result<(), HostedZrokOwnerError> {
         Err(HostedZrokOwnerError::Unavailable)

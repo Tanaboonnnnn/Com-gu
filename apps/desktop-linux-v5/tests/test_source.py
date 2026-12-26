@@ -48,6 +48,7 @@ class ActivityPage(HTMLParser):
             "section": {"class", "data-panel", "aria-label", "id"},
             "nav": set(), "em": {"id"},
             "details": {"class"}, "summary": {"class"},
+            "dialog": {"class", "id", "aria-labelledby"},
         }
         if tag not in allowed or any(name not in allowed[tag] for name, _ in attrs):
             raise ValueError("unexpected element or attribute")
@@ -304,7 +305,7 @@ class SourceChecks(unittest.TestCase):
         self.assertIn('var_os("TAURI_CONFIG").is_none()', build)
         self.assertIn('"x86_64-unknown-linux-gnu"', build)
 
-    def test_packaged_page_has_four_tabs_landing_on_connections_with_local_assets(self):
+    def test_packaged_page_lands_on_home_with_three_tabs_and_header_diagnostics(self):
         html = (APP / "../desktop-v5/assets/index.html").read_text(encoding="utf-8")
         page = ActivityPage()
         page.feed(html)
@@ -313,10 +314,10 @@ class SourceChecks(unittest.TestCase):
         )
         self.assertEqual(page.scripts, ["./activity.js"])
         self.assertEqual(page.inline_script_text, "")
-        self.assertEqual(page.pages, ["home", "connections", "activity", "status"])
+        self.assertEqual(page.pages, ["status", "home", "connections", "activity"])
         self.assertEqual(page.panels, ["home", "connections", "activity", "status"])
-        self.assertEqual(page.active_panels, ["connections"])
-        self.assertEqual(page.current_pages, ["connections"])
+        self.assertEqual(page.active_panels, ["home"])
+        self.assertEqual(page.current_pages, ["home"])
         self.assertEqual(page.filters, ["all", "problems"])
         self.assertEqual(page.surfaces, ["core", "desktop", "gemini"])
         for key in ("nav.home", "nav.connections", "nav.activity", "nav.status",

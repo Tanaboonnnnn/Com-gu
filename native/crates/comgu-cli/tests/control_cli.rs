@@ -122,6 +122,8 @@ mod state_fixtures {
 
     pub fn activity_detail() -> ActivityJobDetail {
         ActivityJobDetail {
+            capture_withheld_reason: None,
+            execution: None,
             id: "job-1".to_owned(),
             kind: "exec".to_owned(),
             state: "succeeded".to_owned(),

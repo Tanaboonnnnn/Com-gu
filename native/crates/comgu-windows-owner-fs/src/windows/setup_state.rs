@@ -154,6 +154,12 @@ impl CommittedFreshLocalDefaults {
         super::private_settings::zrok_record_store(&self._fresh._guard)
     }
 
+    pub fn hosted_tailscale_records(
+        &self,
+    ) -> Result<super::HeldTailscaleRecordStore, FirstRunRefusal> {
+        super::private_settings::tailscale_record_store(&self._fresh._guard)
+    }
+
     pub fn inspect_local_workspace(
         &self,
         permit: crate::ApprovedWorkspaceInspection,

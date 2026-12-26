@@ -6,7 +6,7 @@ set -euo pipefail
 
 usage() {
   cat <<'USAGE'
-Usage: build-deb.sh --desktop ELF --cua-driver ELF --sysroot DIR --admindir DIR \
+Usage: build-deb.sh --desktop ELF --cua-driver ELF --provider-dir DIR --sysroot DIR --admindir DIR \
                     --out FILE --maintainer "Name <email>" \
                     [--copyright FILE] [--scratch DIR] [--receipt FILE] [--sbom FILE]
 
@@ -54,6 +54,7 @@ python_bin=/usr/bin/python3.12
 
 desktop=
 cua_driver=
+provider_dir=
 sysroot=
 admindir=
 out=
@@ -66,6 +67,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --desktop) [[ $# -ge 2 ]] || die ARGS; desktop=$2; shift 2 ;;
     --cua-driver) [[ $# -ge 2 ]] || die ARGS; cua_driver=$2; shift 2 ;;
+    --provider-dir) [[ $# -ge 2 ]] || die ARGS; provider_dir=$2; shift 2 ;;
     --sysroot) [[ $# -ge 2 ]] || die ARGS; sysroot=$2; shift 2 ;;
     --admindir) [[ $# -ge 2 ]] || die ARGS; admindir=$2; shift 2 ;;
     --out) [[ $# -ge 2 ]] || die ARGS; out=$2; shift 2 ;;
@@ -79,7 +81,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ -n "$desktop" && -n "$cua_driver" && -n "$sysroot" && -n "$admindir" && -n "$out" && -n "$maintainer" ]] || die ARGS
+[[ -n "$desktop" && -n "$cua_driver" && -n "$provider_dir" && -n "$sysroot" && -n "$admindir" && -n "$out" && -n "$maintainer" ]] || die ARGS
 [[ ! -e "$out" && ! -L "$out" ]] || die OUTPUT_EXISTS
 [[ -d "$(dirname -- "$out")" ]] || die OUTPUT_PARENT
 
@@ -103,6 +105,7 @@ receipt_path="${receipt:-$scratch/receipt.json}"
 args=(
   --desktop "$desktop"
   --cua-driver "$cua_driver"
+  --provider-dir "$provider_dir"
   --sysroot "$sysroot"
   --admindir "$admindir"
   --out "$out"

@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { providerComponents } from './generate-sbom.mjs';
 import { BundleError, assembleBundle } from './v5-release-bundle.mjs';
 
 const scriptPath = fileURLToPath(new URL('./v5-release-bundle.mjs', import.meta.url));
@@ -12,6 +13,13 @@ const tempBase = process.env.TMP || process.env.TEMP || os.tmpdir();
 const roots = [];
 const passed = [];
 
+
+function providerFixture() {
+  const payloads=JSON.parse(readFileSync(new URL('./openai-provider-v0012.json',import.meta.url),'utf8')).targets['linux-amd64'].payloads;
+  const names={'tunnel-client':'openai-client','cloudflared':'openai-cloudflared','cloudflared-manifest.json':'openai-cloudflared-manifest','openai-provider-notices.txt':'openai-provider-notices'};
+  return { roles: Object.fromEntries(Object.entries(names).map(([n,r])=>[r,{...payloads[n],component:'openai/tunnel-client',version:'v0.0.12'}])),
+    files:Object.keys(names).map(n=>({...payloads[n],path:'/usr/lib/comgu5/provider/'+n,mode:['tunnel-client','cloudflared'].includes(n)?'0755':'0644'}))};
+}
 function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
@@ -37,7 +45,9 @@ function fixture(label) {
   const debSha = sha256(deb);
   const windows = path.join(downloaded, 'comgu5-windows-x64-msi');
   const linux = path.join(downloaded, 'comgu5-linux-x64-deb');
+  const repoRoot=path.resolve(path.dirname(scriptPath),'../..');
   const windowsSbom = {
+    components:providerComponents(repoRoot,'windows-amd64'),
     bomFormat: 'CycloneDX',
     specVersion: '1.5',
     version: 1,
@@ -53,6 +63,7 @@ function fixture(label) {
     },
   };
   const linuxSbom = {
+    components:providerComponents(repoRoot,'linux-amd64'),
     bomFormat: 'CycloneDX',
     specVersion: '1.5',
     version: 1,
@@ -70,13 +81,15 @@ function fixture(label) {
   const receipt = {
     format: 'comgu5-deb-build-receipt-v1',
     package: 'comgu5',
-    version: '5.0.2',
+    version: '5.0.3',
     architecture: 'amd64',
     roles: {
+      ...providerFixture().roles,
       desktop: { bytes: 111, sha256: '1'.repeat(64) },
       'cua-driver': { bytes: 222, sha256: '2'.repeat(64) },
     },
     files: [
+      ...providerFixture().files,
       { path: '/usr/bin/comgu5-desktop' },
       { path: '/usr/bin/comgu-cua-driver' },
       { path: '/usr/share/applications/com.comgu.v5.desktop' },
@@ -98,7 +111,11 @@ function fixture(label) {
   const log = [
     `Product role binding desktop_bytes=5678 desktop_sha256=${'b'.repeat(64)}`,
     `Product role binding cua_driver_bytes=9012 cua_driver_sha256=${'c'.repeat(64)}`,
-    `PRODUCT_MSI_STATIC_PASS msi_bytes=${msi.length} msi_sha256=${msiSha} role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`,
+    'Product provider binding file=tunnel-client.exe bytes=21031936 sha256=6649169733686805ca16cccd91774594d0c017fd729c37ad4ce1cd18323d9ae8',
+    'Product provider binding file=cloudflared.exe bytes=39072256 sha256=c8405b5b4b92d2529202aeca634a3aa6ecdaa231f42238293e4a8a755bd6c1ff',
+    'Product provider binding file=cloudflared-manifest.json bytes=1038 sha256=149c1b5c0095ffab41c3986d620ca18c35373e05c5b6ca0bea88ac19f6d4a7a5',
+    'Product provider binding file=openai-provider-notices.txt bytes=257318 sha256=8f98d21709c814d1ad8ef8dbd68dae9cc2927f5078bd12f80a957ec102d48854',
+    `PRODUCT_MSI_STATIC_PASS msi_bytes=${msi.length} msi_sha256=${msiSha} role_count=6 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`,
     '',
   ].join('\r\n');
   write(windows, 'ComGu5.msi', msi);
@@ -106,17 +123,17 @@ function fixture(label) {
   write(windows, 'comgu5-windows-x64.cdx.json', windowsSbomBytes);
   write(windows, 'SHA256SUMS.windows-x64', `${msiSha}  ComGu5.msi\n${sha256(windowsSbomBytes)}  comgu5-windows-x64.cdx.json\n${sha256(Buffer.from('cli'))}  ComGu-CLI-windows-x64.zip\n`);
   write(windows, 'comgu5-msi-prototype.log', log);
-  write(linux, 'comgu5_5.0.2_amd64.deb', deb);
-  write(linux, 'comgu5_5.0.2_amd64.deb.sha256', `${debSha}  comgu5_5.0.2_amd64.deb\n`);
+  write(linux, 'comgu5_5.0.3_amd64.deb', deb);
+  write(linux, 'comgu5_5.0.3_amd64.deb.sha256', `${debSha}  comgu5_5.0.3_amd64.deb\n`);
   write(linux, 'comgu5-linux-x64.cdx.json', linuxSbomBytes);
-  write(linux, 'comgu5_5.0.2_amd64.receipt.json', receiptBytes);
+  write(linux, 'comgu5_5.0.3_amd64.receipt.json', receiptBytes);
   write(
     linux,
     'SHA256SUMS.linux-x64',
-    `${debSha}  comgu5_5.0.2_amd64.deb\n${sha256(linuxSbomBytes)}  comgu5-linux-x64.cdx.json\n${sha256(Buffer.from('cli'))}  ComGu-CLI-linux-x64.tar.gz\n${sha256(receiptBytes)}  comgu5_5.0.2_amd64.receipt.json\n`,
+    `${debSha}  comgu5_5.0.3_amd64.deb\n${sha256(linuxSbomBytes)}  comgu5-linux-x64.cdx.json\n${sha256(Buffer.from('cli'))}  ComGu-CLI-linux-x64.tar.gz\n${sha256(receiptBytes)}  comgu5_5.0.3_amd64.receipt.json\n`,
   );
   const notes = path.join(root, 'RELEASE_NOTES_V5.md');
-  write(root, 'RELEASE_NOTES_V5.md', '# ComGu 5.0.2 draft\n\nDraft notes.\n');
+  write(root, 'RELEASE_NOTES_V5.md', '# ComGu 5.0.3 draft\n\nDraft notes.\n');
   return {
     root,
     downloaded,
@@ -125,7 +142,7 @@ function fixture(label) {
     options: {
       downloaded,
       notes,
-      tag: 'comgu5-5.0.2-draft',
+      tag: 'comgu5-5.0.3-draft',
       sha: 'c'.repeat(40),
       runId: '123456',
       runUrl: 'https://github.com/Tanaboonnnnn/Com-gu/actions/runs/123456',
@@ -169,7 +186,7 @@ function expectSuccess(name, mutate = () => {}) {
   }
   const body = readFileSync(path.join(f.outDir, 'release-body.md'), 'utf8');
   if (
-    !body.includes('# ComGu 5.0.2 draft') ||
+    !body.includes('# ComGu 5.0.3 draft') ||
     !body.includes('## Build record (generated by v5-release.yml)') ||
     !body.includes(
       `- Release tag: \`${f.options.tag}\` (created as a draft by this workflow; publishing is a manual owner step)`,
@@ -196,7 +213,7 @@ try {
   passed.push('deterministic output');
 
   expectRefusal('tag starting with v refused', (f) => {
-    f.options.tag = 'v5.0.2-draft';
+    f.options.tag = 'v5.0.3-draft';
   }, /must not start with v/);
   expectRefusal('malformed tag refused', (f) => {
     f.options.tag = 'Bad Tag';
@@ -206,7 +223,7 @@ try {
   }, /does not match the MSI/);
   expectRefusal('deb receipt mismatch refused', (f) => {
     const dir = path.join(f.downloaded, 'comgu5-linux-x64-deb');
-    const receiptPath = path.join(dir, 'comgu5_5.0.2_amd64.receipt.json');
+    const receiptPath = path.join(dir, 'comgu5_5.0.3_amd64.receipt.json');
     const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
     receipt.deb.sha256 = 'd'.repeat(64);
     const receiptBytes = Buffer.from(`${JSON.stringify(receipt, null, 2)}\n`);
@@ -214,7 +231,7 @@ try {
     const sbomBytes = readFileSync(path.join(dir, 'comgu5-linux-x64.cdx.json'));
     writeFileSync(
       path.join(dir, 'SHA256SUMS.linux-x64'),
-      `${f.debSha}  comgu5_5.0.2_amd64.deb\n${sha256(sbomBytes)}  comgu5-linux-x64.cdx.json\n${sha256(Buffer.from('cli'))}  ComGu-CLI-linux-x64.tar.gz\n${sha256(receiptBytes)}  comgu5_5.0.2_amd64.receipt.json\n`,
+      `${f.debSha}  comgu5_5.0.3_amd64.deb\n${sha256(sbomBytes)}  comgu5-linux-x64.cdx.json\n${sha256(Buffer.from('cli'))}  ComGu-CLI-linux-x64.tar.gz\n${sha256(receiptBytes)}  comgu5_5.0.3_amd64.receipt.json\n`,
     );
   }, /does not match the \.deb/);
   expectRefusal('sbom property mismatch refused', (f) => {
@@ -233,7 +250,7 @@ try {
   }, /property comgu:windows:msi:sha256/);
   expectRefusal('prototype log mismatch refused', (f) => {
     const logPath = path.join(f.downloaded, 'comgu5-windows-x64-msi', 'comgu5-msi-prototype.log');
-    writeFileSync(logPath, 'PRODUCT_MSI_STATIC_PASS msi_bytes=1 msi_sha256=' + 'e'.repeat(64) + ' role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\n');
+    writeFileSync(logPath, 'PRODUCT_MSI_STATIC_PASS msi_bytes=1 msi_sha256=' + 'e'.repeat(64) + ' role_count=6 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\n');
   }, /prototype log/);
   expectRefusal('three-role prototype log refused', (f) => {
     const logPath = path.join(f.downloaded, 'comgu5-windows-x64-msi', 'comgu5-msi-prototype.log');
@@ -242,6 +259,10 @@ try {
       [
         `Product role binding desktop_bytes=5678 desktop_sha256=${'b'.repeat(64)}`,
         `Product role binding cua_driver_bytes=9012 cua_driver_sha256=${'c'.repeat(64)}`,
+        'Product provider binding file=tunnel-client.exe bytes=21031936 sha256=6649169733686805ca16cccd91774594d0c017fd729c37ad4ce1cd18323d9ae8',
+        'Product provider binding file=cloudflared.exe bytes=39072256 sha256=c8405b5b4b92d2529202aeca634a3aa6ecdaa231f42238293e4a8a755bd6c1ff',
+        'Product provider binding file=cloudflared-manifest.json bytes=1038 sha256=149c1b5c0095ffab41c3986d620ca18c35373e05c5b6ca0bea88ac19f6d4a7a5',
+        'Product provider binding file=openai-provider-notices.txt bytes=257318 sha256=8f98d21709c814d1ad8ef8dbd68dae9cc2927f5078bd12f80a957ec102d48854',
         `PRODUCT_MSI_STATIC_PASS msi_bytes=${f.msi.length} msi_sha256=${f.msiSha} role_count=3 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`,
         '',
       ].join('\n'),
@@ -251,7 +272,7 @@ try {
     const logPath = path.join(f.downloaded, 'comgu5-windows-x64-msi', 'comgu5-msi-prototype.log');
     writeFileSync(
       logPath,
-      `PRODUCT_MSI_STATIC_PASS msi_bytes=${f.msi.length} msi_sha256=${f.msiSha} role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\n`,
+      `PRODUCT_MSI_STATIC_PASS msi_bytes=${f.msi.length} msi_sha256=${f.msiSha} role_count=6 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN\n`,
     );
   }, /role binding/);
   expectRefusal('prototype log missing cua_driver binding refused', (f) => {
@@ -260,14 +281,18 @@ try {
       logPath,
       [
         `Product role binding desktop_bytes=5678 desktop_sha256=${'b'.repeat(64)}`,
-        `PRODUCT_MSI_STATIC_PASS msi_bytes=${f.msi.length} msi_sha256=${f.msiSha} role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`,
+        `PRODUCT_MSI_STATIC_PASS msi_bytes=${f.msi.length} msi_sha256=${f.msiSha} role_count=6 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`,
         '',
       ].join('\n'),
     );
   }, /cua_driver role binding/);
+  expectRefusal('prototype log missing provider binding refused', (f) => {
+    const logPath = path.join(f.downloaded, 'comgu5-windows-x64-msi', 'comgu5-msi-prototype.log');
+    writeFileSync(logPath, readFileSync(logPath, 'utf8').replace(/^Product provider binding file=cloudflared\.exe[^\r\n]*\r?\n/m, ''));
+  }, /provider role bindings/);
   expectRefusal('deb receipt missing cua-driver role refused', (f) => {
     const dir = path.join(f.downloaded, 'comgu5-linux-x64-deb');
-    const receiptPath = path.join(dir, 'comgu5_5.0.2_amd64.receipt.json');
+    const receiptPath = path.join(dir, 'comgu5_5.0.3_amd64.receipt.json');
     const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
     delete receipt.roles['cua-driver'];
     const receiptBytes = Buffer.from(`${JSON.stringify(receipt, null, 2)}\n`);
@@ -275,7 +300,7 @@ try {
     const sbomBytes = readFileSync(path.join(dir, 'comgu5-linux-x64.cdx.json'));
     writeFileSync(
       path.join(dir, 'SHA256SUMS.linux-x64'),
-      `${f.debSha}  comgu5_5.0.2_amd64.deb\n${sha256(sbomBytes)}  comgu5-linux-x64.cdx.json\n${sha256(Buffer.from('cli'))}  ComGu-CLI-linux-x64.tar.gz\n${sha256(receiptBytes)}  comgu5_5.0.2_amd64.receipt.json\n`,
+      `${f.debSha}  comgu5_5.0.3_amd64.deb\n${sha256(sbomBytes)}  comgu5-linux-x64.cdx.json\n${sha256(Buffer.from('cli'))}  ComGu-CLI-linux-x64.tar.gz\n${sha256(receiptBytes)}  comgu5_5.0.3_amd64.receipt.json\n`,
     );
   }, /desktop and cua-driver roles/);
   expectRefusal('missing Windows CLI refused', (f) => {
@@ -293,7 +318,7 @@ try {
     mkdirSync(target);
   }, /not a regular file/);
   expectRefusal('crlf notes refused', (f) => {
-    writeFileSync(f.notes, '# ComGu 5.0.2 draft\r\n\r\nDraft notes.\r\n');
+    writeFileSync(f.notes, '# ComGu 5.0.3 draft\r\n\r\nDraft notes.\r\n');
   }, /LF-only/);
   expectRefusal('non-empty out dir refused', (f) => {
     mkdirSync(f.outDir, { recursive: true });
@@ -325,7 +350,7 @@ try {
       scriptPath,
       '--downloaded', cli.downloaded,
       '--notes', cli.notes,
-      '--tag', 'v5.0.2',
+      '--tag', 'v5.0.3',
       '--sha', cli.options.sha,
       '--run-id', cli.options.runId,
       '--run-url', cli.options.runUrl,

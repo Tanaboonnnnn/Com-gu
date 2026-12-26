@@ -1,6 +1,6 @@
 # ComGu CLI runtime
 
-## Native v5.0.2 candidate: use the separate CLI archive
+## Native v5.0.3 candidate: use the separate CLI archive
 
 For v5, use the CLI archive from the **same release** as the Desktop package,
 not the v4 npm bootstrapper or one-line install scripts below. Confirm the
@@ -14,7 +14,7 @@ extracting. The candidate's expected filenames are:
 
 Extract into an empty folder that you own. From that folder run
 `.\comgu.exe version` (PowerShell) or `./comgu version` (Ubuntu);
-the 5.0.2 binary prints `5.0.2`. The native CLI does not require Node.js or
+the 5.0.3 binary prints `5.0.3`. The native CLI does not require Node.js or
 an elevated install. The presence of these files in a candidate workflow is
 not proof that a release has been published: use the [Releases page](https://github.com/Tanaboonnnnn/Com-gu/releases).
 

@@ -1,13 +1,22 @@
-# ComGu 5.0.2 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb
+# ComGu 5.0.3 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb
 
-ComGu 5.0.2 is the native rewrite of ComGu: a Rust/Tokio Core, a native
+ComGu 5.0.3 is the native rewrite of ComGu: a Rust/Tokio Core, a native
 ComGu-CLI and a thin Tauri 2 desktop app using the system WebView. Neither
 Electron nor a bundled Node.js runtime is part of the production Core. This
 release ships the Windows x64 per-user MSI and the Ubuntu 24.04 amd64 `.deb`;
 macOS is Core-only in V1 and has no installer in this release. The native CLI
 is built from the native workspace and is not included in these installers.
 
-## What's new in 5.0.2
+## What's new in 5.0.3
+
+- Expand a real job in Activity to see the command and bounded available output. Live PTY output is combined; older jobs may contain only a retained summary or no output. The owner can copy the actual command or settled output without replaying it. See [Activity evidence and limits](ACTIVITY_503.md).
+- Provider credentials are protected with Windows current-user DPAPI or Linux desktop Secret Service. The program refuses a plaintext fallback when the store is unavailable.
+- Native packages include pinned, platform-matched OpenAI tunnel-client distribution files. Actual account connectivity and desktop usability are not asserted by an installer checksum.
+
+- Select an already-approved primary Gemini folder for the existing hosted zrok reserved name; the native dialog lists the complete authorized folder set. An unchanged previously proved route can be reproved on restart without creating a new PIN just because the access token expired. See [hosted zrok](ZROK_HOSTED_OWNER.md).
+- The owner can confirm a managed Tailscale Funnel or cancel without overwriting an existing shared port configuration. Changing rights on the same approved route requires a second explicit confirmation, fresh proof and fresh pairing. See [Tailscale limitations](TAILSCALE_OWNER_RECOVERY.md).
+
+## Existing behavior since 5.0.2
 
 - **Refined desktop UI**: Home holds canonical tool permissions and compact
   workspace selection; Connections, Activity and Status retain their distinct
@@ -56,13 +65,7 @@ is built from the native workspace and is not included in these installers.
   `observe` and `computer` are live when the sibling `comgu-cua-driver[.exe]`
   sidecar is present and return `TOOL_UNAVAILABLE` when it is absent
   (fail-closed). Read-only mode keeps screen observation and `clipboard_read`.
-- **Channel configuration in `settings.json`**: `openai_tunnel`, `tailscale`
-  and `zrok2` entries can carry their channel fields (tunnel ID, API key,
-  binary path, zrok account token/proof values, Tailscale issuer/root/port,
-  endpoints). Stored secrets are redacted from Debug output and never written
-  to `core.log` or `settings.summary`; on Unix a settings file that stores
-  channel configuration must be owner-only. Enabled channels with incomplete
-  or invalid configuration report `refused` with fixed reasons.
+- **Channel configuration**: owner-only settings hold the channel choices and protected credentials. Enter provider credentials in Connections; a locked or unavailable secure store is not permission to write a plaintext replacement. Gemini OAuth stores verifiers and expiry separately from provider configuration. See [credential storage](PROVIDER_CREDENTIAL_STORAGE.md).
 - **v5→v5 auto-update**: the app checks GitHub Releases for `comgu5-x.y.z`
   tags only, downloads the platform installer over HTTPS, verifies its SHA-256
   against `SHA256SUMS.txt`, and installs only when the user chooses Install
@@ -77,12 +80,12 @@ is built from the native workspace and is not included in these installers.
 
 | Asset | Platform | What it is |
 | --- | --- | --- |
-| `ComGu5.msi` | Windows x64 | Per-user MSI (`InstallScope="perUser"`, `InstallPrivileges="limited"`, `Platform="x64"`) that installs `ComGu5Desktop.exe` (the single app, which hosts Core in-process) and `comgu-cua-driver.exe` (the CUA desktop driver sidecar) into `%LOCALAPPDATA%\ComGu5NativeProgram`. `<MajorUpgrade>` replaces older ComGu 5 MSIs that share the fixed UpgradeCode and refuses downgrades. Includes a Start Menu shortcut and branded ARP icon; no custom actions, services, elevation or automatic launch. Unsigned. |
-| `comgu5_5.0.2_amd64.deb` | Ubuntu 24.04 amd64 | Provisional package with `/usr/bin/comgu5-desktop` (the single app, which hosts Core in-process), `/usr/bin/comgu-cua-driver` (the CUA driver sidecar), `/usr/share/applications/com.comgu.v5.desktop` and `/usr/share/doc/comgu5/copyright`. Runtime `Depends` are derived from the qualified desktop and cua-driver role ELFs against the verified Noble sysroot. Unsigned. |
+| `ComGu5.msi` | Windows x64 | Per-user MSI (`InstallScope="perUser"`, `InstallPrivileges="limited"`, `Platform="x64"`) that installs `ComGu5Desktop.exe` (the single app, which hosts Core in-process) and `comgu-cua-driver.exe` (the CUA desktop driver sidecar) into `%LOCALAPPDATA%\ComGu5NativeProgram`, alongside the four pinned provider files in its `provider/` subdirectory. `<MajorUpgrade>` replaces older ComGu 5 MSIs that share the fixed UpgradeCode and refuses downgrades. Includes a Start Menu shortcut and branded ARP icon; no custom actions, services, elevation or automatic launch. Unsigned. |
+| `comgu5_5.0.3_amd64.deb` | Ubuntu 24.04 amd64 | Provisional package with `/usr/bin/comgu5-desktop` (the single app, which hosts Core in-process), `/usr/bin/comgu-cua-driver` (the CUA driver sidecar), four provider files under `/usr/lib/comgu5/provider/`, `/usr/share/applications/com.comgu.v5.desktop` and `/usr/share/doc/comgu5/copyright`. Runtime `Depends` include the verified dynamic application dependencies and `libsecret-tools`. Unsigned. |
 | `SHA256SUMS.txt` | all | SHA-256 checksums for every attached asset. Verify before running anything. |
 | `comgu5-windows-x64.cdx.json` | Windows x64 | CycloneDX-style SBOM (deterministic, no timestamp) with the MSI identity (`comgu:windows:msi:sha256` / `:bytes`) and MSI authoring source hashes. |
 | `comgu5-linux-x64.cdx.json` | Ubuntu 24.04 amd64 | CycloneDX-style SBOM with the `.deb` identity (`comgu:linux:deb:sha256` / `:bytes`) and packaging metadata. |
-| `comgu5_5.0.2_amd64.receipt.json` | Ubuntu 24.04 amd64 | `.deb` build/readback receipt (control fields, derived `Depends`, role ELF hashes, archive members, `.deb` hash). |
+| `comgu5_5.0.3_amd64.receipt.json` | Ubuntu 24.04 amd64 | `.deb` build/readback receipt (control fields, derived `Depends`, role ELF hashes, archive members, `.deb` hash). |
 | `ComGu-CLI-windows-x64.zip` | Windows x64 | Separate native CLI archive. |
 | `ComGu-CLI-linux-x64.tar.gz` | Ubuntu 24.04 amd64 | Separate native CLI archive. |
 
@@ -91,10 +94,10 @@ is built from the native workspace and is not included in these installers.
 - **Windows x64** (`windows-2025`, MSVC, Rust 1.100.1): the reviewed same-job
   product MSI prototype builds `comgu-v5-desktop.exe` (`apps/desktop-windows-v5`,
   Tauri 2, release) and `comgu-cua-driver.exe` (`comgu-cua-driver`, release),
-  stages the two payloads, compiles `native/packaging/windows-v5/ComGu5.wxs`
+  stages these two payloads and the four pinned OpenAI provider distribution files, compiles `native/packaging/windows-v5/ComGu5.wxs`
   with WiX 3.14.1 `candle.exe`, binds with `light.exe -sval`, reads the MSI
-  tables and both embedded cabinets back through `msi.dll`, and prints
-  `PRODUCT_MSI_STATIC_PASS msi_bytes=<n> msi_sha256=<hex> role_count=2 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`.
+  tables and all six embedded cabinets back through `msi.dll`, and prints
+  `PRODUCT_MSI_STATIC_PASS msi_bytes=<n> msi_sha256=<hex> role_count=6 ICE=NOT_RUN install=NOT_RUN app_pair=NOT_RUN`.
   The workflow re-hashes the MSI on disk against that readback, writes
   `ComGu5.msi.sha256`, and generates and re-checks the SBOM with
   `--msi-sha256`/`--msi-bytes`.
@@ -116,13 +119,17 @@ is built from the native workspace and is not included in these installers.
 - **Release creation**: the workflow creates or updates an unpublished GitHub
   release and re-checks that it is still unpublished; it has no publish step,
   no tag push and no `--latest`. Publishing the release and tag is a manual
-  owner step. The tag `comgu5-5.0.2` does not start with `v`, so it does not
+  owner step. The tag `comgu5-5.0.3` does not start with `v`, so it does not
   trigger the v4 `publish.yml` `v*` tag workflow.
 
 The exact run id, source commit, run URL and per-asset hashes for the build are
 recorded in the generated build record section of the release body.
 
 ## Known limits
+
+- [Managed Tailscale](TAILSCALE_OWNER_RECOVERY.md) requires explicit owner confirmation; ComGu refuses conflicting shared HTTPS listeners rather than changing other mappings. The legacy observer may need to be disabled first. Reopen the owner flow after restarting Core. The prior zrok owner flow remains distinct.
+- [Packaged helper footprint](OPENAI_BUNDLED_PROVIDER.md): pinned distribution files add 60,362,548 bytes on Windows x64, 59,716,500 bytes on Ubuntu amd64 before compression. These are **not** total installed or installer sizes. Real-account interoperability is NOT_RUN.
+
 
 - **Unsigned artifacts**: there is no code signing, notarization or publisher
   identity. Windows SmartScreen and Linux package tools may warn. Verify
@@ -146,9 +153,7 @@ recorded in the generated build record section of the release body.
   network denial is not enforced; on Linux, device `ioctl` is not restricted;
   on platforms without a supported mechanism, the default mode refuses
   execution rather than falling back to an unconfined child.
-- **Settings secrets**: `settings.json` may store channel credentials; on
-  Unix a file that stores channel configuration must be owner-only
-  (`mode & 0o077 == 0`) and is refused otherwise.
+- **Settings secrets**: the owner-scoped secure store is required for reusable provider credentials. A pre-existing unsealed credential cannot be sent by its affected provider if migration fails. Unlock the same account's store and restart; ComGu does not remove backups made elsewhere.
 - **macOS is Core-only in V1**: no macOS packaging exists and no macOS
   installer or artifact is attached; macOS runtime is NOT_RUN.
 - **Linux**: the Ubuntu 24.04 amd64 `.deb` is the only Linux package; Linux
@@ -180,10 +185,10 @@ recorded in the generated build record section of the release body.
 ## Install and verify
 
 1. Download the assets for your platform from the release page (tag
-   `comgu5-5.0.2`): `ComGu5.msi` for Windows x64,
-   `comgu5_5.0.2_amd64.deb` for Ubuntu 24.04 amd64, and `SHA256SUMS.txt`. The
+   `comgu5-5.0.3`): `ComGu5.msi` for Windows x64,
+   `comgu5_5.0.3_amd64.deb` for Ubuntu 24.04 amd64, and `SHA256SUMS.txt`. The
    SBOMs (`comgu5-windows-x64.cdx.json`, `comgu5-linux-x64.cdx.json`), the
-   `.deb` receipt (`comgu5_5.0.2_amd64.receipt.json`) and separate Windows/Linux CLI archives are attached to the same release.
+   `.deb` receipt (`comgu5_5.0.3_amd64.receipt.json`) and separate Windows/Linux CLI archives are attached to the same release.
    macOS packaging is NOT_RUN.
 2. Verify the checksums first: download the assets you need plus
    `SHA256SUMS.txt` into one directory and run
@@ -196,7 +201,7 @@ recorded in the generated build record section of the release body.
    Core in-process on the installed profile, shows only the Tauri window (the
    native Core window appears only for first-run Setup consent) and opens on
    Connections. The artifacts are unsigned.
-4. **Ubuntu 24.04 amd64**: `sudo apt install ./comgu5_5.0.2_amd64.deb` (or
+4. **Ubuntu 24.04 amd64**: `sudo apt install ./comgu5_5.0.3_amd64.deb` (or
    `sudo dpkg -i` followed by `sudo apt-get -f install`). When
    `COMGU_V5_DATA_HOME` is set it must be an explicit absolute, owned,
    non-symlink, mode-0700 directory with a literal `comgu5` component; when it

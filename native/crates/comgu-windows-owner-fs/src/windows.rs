@@ -3,11 +3,14 @@
 mod foreground_evidence;
 mod fresh_setup;
 mod private_settings;
+mod provider_secret;
+pub use provider_secret::{open_provider_secret, seal_provider_secret};
 mod reopen;
 mod setup_state;
 pub use private_settings::{
-    HeldZrokRecordStore, HostedZrokRecord, private_settings_profile_is_installed,
-    private_settings_setup_available, read_private_settings, write_private_settings,
+    HeldTailscaleRecordStore, HeldZrokRecordStore, HostedTailscaleRecord, HostedZrokRecord,
+    private_settings_profile_is_installed, private_settings_setup_available, read_private_settings,
+    write_private_settings,
 };
 mod workspace_preview;
 // Host-only held editor; exporting the primitive does not expose an MCP tool.
@@ -191,6 +194,7 @@ struct HeldProductProfile {
 
 struct PhysicalProfileLease {
     zrok_records: std::sync::Mutex<()>,
+    tailscale_records: std::sync::Mutex<()>,
     active: Arc<AtomicBool>,
     lock: Option<File>,
     directory: File,
@@ -203,6 +207,7 @@ impl HeldProductProfile {
             core_mcp_activation: None,
             physical: Arc::new(PhysicalProfileLease {
                 zrok_records: std::sync::Mutex::new(()),
+                tailscale_records: std::sync::Mutex::new(()),
                 active: Arc::new(AtomicBool::new(true)),
                 lock: Some(lock),
                 directory,

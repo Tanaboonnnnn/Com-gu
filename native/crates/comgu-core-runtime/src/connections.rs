@@ -487,11 +487,21 @@ pub struct ConnectionConfig {
     pub openai_desktop: Option<OpenAiConfig>,
     pub gateway: Option<GeminiGatewayConfig>,
     retained_gateway: bool,
+    retained_openai: [Option<Arc<OpenAiTunnelSettings>>; 2],
     pub enablement: ConnectionEnablement,
     refusals: ConnectionRefusals,
 }
 
 impl ConnectionConfig {
+    pub(crate) fn refuse_unmigrated(&mut self, openai: bool, zrok: bool) {
+        const WHY: &str = "secure credential migration unavailable; original settings retained";
+        if openai {
+            self.refusals.openai_tunnel = Some(WHY);
+        }
+        if zrok {
+            self.refusals.zrok2 = Some(WHY);
+        }
+    }
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -511,6 +521,7 @@ impl ConnectionConfig {
 
     #[must_use]
     pub fn with_openai(mut self, config: OpenAiConfig) -> Self {
+        self.retained_openai[0] = None;
         self.openai = Some(config);
         self
     }
@@ -519,6 +530,7 @@ impl ConnectionConfig {
     /// The saved settings/UI integration must supply its own admitted ID.
     #[must_use]
     pub fn with_openai_desktop(mut self, config: OpenAiConfig) -> Self {
+        self.retained_openai[1] = None;
         self.openai_desktop = Some(config);
         self
     }
@@ -574,7 +586,11 @@ impl ConnectionConfig {
                 .desktop_tunnel_id
                 .as_deref()
                 .filter(|id| !id.is_empty());
-            match openai_from_settings(&stored.openai_tunnel) {
+            let admitted = openai_from_settings(&stored.openai_tunnel).and_then(|config| {
+                crate::provider_bundle::validate_scope(settings, Path::new(config.binary.path()))?;
+                Ok(config)
+            });
+            match admitted {
                 Ok(openai) => {
                     if let Some(id) = desktop_id {
                         match openai.for_desktop_tunnel_id(id) {
@@ -583,6 +599,11 @@ impl ConnectionConfig {
                         }
                     }
                     config = config.with_openai(openai);
+                    let retained = Arc::new(stored.openai_tunnel.clone());
+                    if config.openai_desktop.is_some() {
+                        config.retained_openai[1] = Some(Arc::clone(&retained));
+                    }
+                    config.retained_openai[0] = Some(retained);
                 }
                 Err(reason) => {
                     config.refusals.openai_tunnel = Some(reason);
@@ -619,6 +640,18 @@ impl ConnectionConfig {
             fallback.retained_gateway
         };
         Self {
+            retained_openai: [
+                if self.openai.is_some() {
+                    self.retained_openai[0].clone()
+                } else {
+                    fallback.retained_openai[0].clone()
+                },
+                if self.openai_desktop.is_some() {
+                    self.retained_openai[1].clone()
+                } else {
+                    fallback.retained_openai[1].clone()
+                },
+            ],
             tailscale: self.tailscale.or(fallback.tailscale),
             zrok: self.zrok.or(fallback.zrok),
             openai: self.openai.or(fallback.openai),
@@ -659,11 +692,20 @@ pub(crate) fn saved_provider_ready(
     name: &str,
 ) -> bool {
     match name {
-        "openai_tunnel" => openai_from_settings(&stored.openai_tunnel)
-            .is_ok_and(|config| config.surface == McpSurface::Core),
+        "openai_tunnel" => {
+            openai_key_present(&stored.openai_tunnel)
+                && openai_endpoint(&stored.openai_tunnel)
+                    .is_ok_and(|(_, _, surface)| surface == McpSurface::Core)
+        }
         "tailscale" => tailscale_from_settings(&stored.tailscale).is_ok(),
         "zrok2" => {
-            zrok_from_settings(&stored.zrok2).is_ok_and(|config| config.surface == McpSurface::Core)
+            zrok_endpoint(&stored.zrok2).is_ok_and(|endpoint| {
+                endpoint.surface == McpSurface::Core
+                    && (stored.zrok2.protected_account_token.is_some()
+                        || stored.zrok2.account_token.as_deref().is_some_and(|key| {
+                            ZrokApiClient::new(endpoint.api_base_url, key).is_ok()
+                        }))
+            })
         }
         _ => false,
     }
@@ -681,7 +723,11 @@ pub(crate) fn saved_openai_desktop_ready(stored: &OpenAiTunnelSettings) -> bool 
     else {
         return false;
     };
-    openai_from_settings(stored).is_ok_and(|core| core.for_desktop_tunnel_id(id).is_ok())
+    openai_key_present(stored)
+        && openai_endpoint(stored).is_ok_and(|(_, core, surface)| {
+            surface == McpSurface::Core
+                && crate::settings::checked_openai_desktop_id(&core, id).is_ok()
+        })
 }
 
 fn channel_surface(
@@ -775,7 +821,15 @@ fn default_tailscale_endpoint() -> Result<LocalApiEndpoint, &'static str> {
     Err("tailscale localapi endpoint is not configured")
 }
 
-fn zrok_from_settings(stored: &ZrokSettings) -> Result<ZrokConfig, &'static str> {
+struct ZrokEndpoint<'a> {
+    api_base_url: &'a str,
+    reserved_name: &'a str,
+    surface: McpSurface,
+    proof_base_url: &'a str,
+    proof_path: &'a str,
+    proof_response: &'a str,
+}
+fn zrok_endpoint(stored: &ZrokSettings) -> Result<ZrokEndpoint<'_>, &'static str> {
     if stored.is_empty() {
         return Err("zrok credentials are not configured");
     }
@@ -783,10 +837,6 @@ fn zrok_from_settings(stored: &ZrokSettings) -> Result<ZrokConfig, &'static str>
         .api_base_url
         .as_deref()
         .ok_or("zrok api endpoint is not configured")?;
-    let account_token = stored
-        .account_token
-        .as_deref()
-        .ok_or("zrok account token is not configured")?;
     let reserved_name = stored
         .reserved_name
         .as_deref()
@@ -804,11 +854,6 @@ fn zrok_from_settings(stored: &ZrokSettings) -> Result<ZrokConfig, &'static str>
         .as_deref()
         .ok_or("zrok proof is not configured")?;
     let surface = channel_surface(stored.surface.as_deref(), "zrok surface is invalid")?;
-    ZrokApiClient::new(api_base_url, account_token).map_err(|error| match error {
-        ZrokApiError::InvalidEndpoint => "zrok api endpoint refused",
-        ZrokApiError::InvalidToken => "zrok account token refused",
-        _ => "zrok api configuration refused",
-    })?;
     let issuer = format!("https://{reserved_name}.shares.zrok.io");
     if !matches!(
         classify_issuer(&issuer),
@@ -818,6 +863,39 @@ fn zrok_from_settings(stored: &ZrokSettings) -> Result<ZrokConfig, &'static str>
     }
     ZrokProof::new(&issuer, proof_path, proof_response).map_err(|_| "zrok proof refused")?;
     LoopbackHttpBase::parse(proof_base_url).map_err(|_| "zrok proof invalid")?;
+    LoopbackHttpBase::parse(api_base_url).map_err(|_| "zrok api endpoint refused")?;
+    Ok(ZrokEndpoint {
+        api_base_url,
+        reserved_name,
+        surface,
+        proof_base_url,
+        proof_path,
+        proof_response,
+    })
+}
+fn zrok_from_settings(stored: &ZrokSettings) -> Result<ZrokConfig, &'static str> {
+    let ZrokEndpoint {
+        api_base_url,
+        reserved_name,
+        surface,
+        proof_base_url,
+        proof_path,
+        proof_response,
+    } = zrok_endpoint(stored)?;
+    let unlocked = stored
+        .protected_account_token
+        .as_ref()
+        .map(|record| record.open())
+        .transpose()?;
+    let account_token = unlocked
+        .as_deref()
+        .or(stored.account_token.as_deref())
+        .ok_or("zrok account token is not configured")?;
+    ZrokApiClient::new(api_base_url, account_token).map_err(|error| match error {
+        ZrokApiError::InvalidEndpoint => "zrok api endpoint refused",
+        ZrokApiError::InvalidToken => "zrok account token refused",
+        _ => "zrok api configuration refused",
+    })?;
     Ok(
         ZrokConfig::new(api_base_url, account_token, reserved_name, surface).with_proof(
             proof_base_url,
@@ -827,7 +905,40 @@ fn zrok_from_settings(stored: &ZrokSettings) -> Result<ZrokConfig, &'static str>
     )
 }
 
+fn openai_key_present(stored: &OpenAiTunnelSettings) -> bool {
+    stored.protected_api_key.is_some()
+        || stored
+            .api_key
+            .as_ref()
+            .is_some_and(|k| !k.is_empty() && !k.bytes().any(|b| b.is_ascii_control()))
+}
 fn openai_from_settings(stored: &OpenAiTunnelSettings) -> Result<OpenAiConfig, &'static str> {
+    // An absent credential is actionable before probing the helper path. The
+    // endpoint still validates first when configured credentials must unlock.
+    // Keep the wholly empty configuration and missing tunnel-ID diagnoses.
+    if stored.tunnel_id.is_some() && stored.api_key.is_none() && stored.protected_api_key.is_none()
+    {
+        return Err("openai api key is not configured");
+    }
+    let (binary, tunnel_id, surface) = openai_endpoint(stored)?;
+    let unlocked = stored
+        .protected_api_key
+        .as_ref()
+        .map(|record| record.open())
+        .transpose()?;
+    let value = unlocked
+        .as_deref()
+        .or(stored.api_key.as_deref())
+        .ok_or("openai api key is not configured")?;
+    if value.bytes().any(|b| b.is_ascii_control()) {
+        return Err("openai api key invalid");
+    }
+    let api_key = OpenAiApiKey::new(value).ok_or("openai api key missing")?;
+    Ok(OpenAiConfig::new(binary, tunnel_id, api_key, surface))
+}
+fn openai_endpoint(
+    stored: &OpenAiTunnelSettings,
+) -> Result<(LocatedBinary, TunnelId, McpSurface), &'static str> {
     if stored.is_empty() {
         return Err("openai tunnel credentials are not configured");
     }
@@ -835,10 +946,6 @@ fn openai_from_settings(stored: &OpenAiTunnelSettings) -> Result<OpenAiConfig, &
         .tunnel_id
         .as_deref()
         .ok_or("openai tunnel id is not configured")?;
-    let api_key = stored
-        .api_key
-        .as_deref()
-        .ok_or("openai api key is not configured")?;
     let binary_path = stored
         .binary_path
         .as_deref()
@@ -848,10 +955,6 @@ fn openai_from_settings(stored: &OpenAiTunnelSettings) -> Result<OpenAiConfig, &
         "openai tunnel surface is invalid",
     )?;
     let tunnel_id = TunnelId::parse(tunnel_id).map_err(|_| "openai tunnel id invalid")?;
-    if api_key.bytes().any(|b| b.is_ascii_control()) {
-        return Err("openai api key invalid");
-    }
-    let api_key = OpenAiApiKey::new(api_key).ok_or("openai api key missing")?;
     if binary_path.bytes().any(|b| b.is_ascii_control())
         || binary_path.starts_with(r"\\")
         || binary_path.starts_with("//")
@@ -867,7 +970,10 @@ fn openai_from_settings(stored: &OpenAiTunnelSettings) -> Result<OpenAiConfig, &
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if metadata.uid() != rustix::process::geteuid().as_raw() {
+        if metadata.uid() != rustix::process::geteuid().as_raw()
+            && !(metadata.uid() == 0
+                && crate::provider_bundle::is_packaged_path(Path::new(binary_path)))
+        {
             return Err("openai tunnel client binary owner refused");
         }
         // Ownership was just established: group/other execute bits do not
@@ -878,7 +984,7 @@ fn openai_from_settings(stored: &OpenAiTunnelSettings) -> Result<OpenAiConfig, &
     }
     let binary =
         LocatedBinary::new(binary_path).ok_or("openai tunnel client binary is not configured")?;
-    Ok(OpenAiConfig::new(binary, tunnel_id, api_key, surface))
+    Ok((binary, tunnel_id, surface))
 }
 
 /// Owns the started connection components for one Core runtime.
@@ -896,6 +1002,8 @@ pub struct ConnectionManager {
     openai_desktop: Option<OpenAiProvider>,
     gateway: Option<GatewayProvider>,
     hosted_zrok: Option<crate::HostedZrokOwner>,
+    #[cfg(any(target_os = "linux", windows))]
+    hosted_tailscale: Option<crate::HostedTailscaleOwner>,
     log: BoundedLog,
 }
 
@@ -941,6 +1049,12 @@ impl ConnectionManager {
     ) -> Self {
         let state = Arc::new(Mutex::new(ConnectionsState::all_not_configured()));
         let enablement = config.enablement;
+        let [core_snapshot, desktop_snapshot] = config.retained_openai;
+        let additional: Vec<_> = owner
+            .into_iter()
+            .flat_map(|(_, roots)| roots.iter().map(|(_, path)| path.clone()))
+            .collect();
+        let workspace_inputs = Arc::new(additional);
         let refusals = config.refusals;
         // An observed loss of a retained Tailscale route retires this
         // lifetime, even if the daemon recovers before the next MCP call.
@@ -1041,9 +1155,19 @@ impl ConnectionManager {
             }
         });
         let openai = match config.openai {
-            Some(config) => {
-                OpenAiProvider::start(OpenAiLane::Core, config, profile, server, &state, log)
-            }
+            Some(config) => OpenAiProvider::start(
+                OpenAiLane::Core,
+                config,
+                profile,
+                server,
+                &state,
+                log,
+                crate::provider_bundle::LaunchScope::new(
+                    profile,
+                    Arc::clone(&workspace_inputs),
+                    core_snapshot,
+                ),
+            ),
             None => {
                 if enablement.openai_tunnel {
                     let status = ConnectionStatus::refused(
@@ -1078,9 +1202,19 @@ impl ConnectionManager {
                 }
                 None
             }
-            (Some(config), None) => {
-                OpenAiProvider::start(OpenAiLane::Desktop, config, profile, server, &state, log)
-            }
+            (Some(config), None) => OpenAiProvider::start(
+                OpenAiLane::Desktop,
+                config,
+                profile,
+                server,
+                &state,
+                log,
+                crate::provider_bundle::LaunchScope::new(
+                    profile,
+                    workspace_inputs,
+                    desktop_snapshot,
+                ),
+            ),
             (None, _) => None,
         };
         let zrok_startup_cleanup_unconfirmed = zrok.is_none()
@@ -1099,6 +1233,8 @@ impl ConnectionManager {
             openai_desktop,
             gateway,
             hosted_zrok: None,
+            #[cfg(any(target_os = "linux", windows))]
+            hosted_tailscale: None,
             log: log.clone(),
         }
     }
@@ -1151,7 +1287,42 @@ impl ConnectionManager {
                 Arc::clone(&self.state),
                 self.log.clone(),
             );
+            if let Some(owner) = self.hosted_zrok.as_ref() {
+                owner.schedule_startup_proof();
+            }
         }
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn install_hosted_tailscale(
+        &mut self,
+        profile: &Path,
+        lease: &Arc<comgu_profile::ProfileLease>,
+        grant: comgu_gemini_gateway::PairingGrant,
+        settings: &crate::Settings,
+        roots: &[(String, std::path::PathBuf)],
+        caps: crate::EffectiveCapabilities,
+        target: comgu_tunnel::LoopbackTarget,
+        authenticated_desktop: Option<comgu_mcp_server::server::AuthenticatedGeminiDesktopHandle>,
+    ) {
+        if self.gateway.is_none() && self.zrok.is_none() && self.tailscale.is_none() {
+            self.hosted_tailscale = crate::HostedTailscaleOwner::new(
+                profile,
+                lease,
+                grant,
+                settings,
+                roots,
+                caps,
+                target,
+                authenticated_desktop,
+            );
+        }
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn hosted_tailscale_owner(&self) -> Option<crate::HostedTailscaleOwner> {
+        self.hosted_tailscale.clone()
     }
 
     pub(crate) fn hosted_zrok_owner(&self) -> Option<crate::HostedZrokOwner> {
@@ -1182,6 +1353,10 @@ impl ConnectionManager {
         if let Some(tailscale) = self.tailscale.take() {
             tailscale.stop(&self.state, &self.log);
             steps.push(ShutdownStep::TailscaleStopped);
+        }
+        #[cfg(any(target_os = "linux", windows))]
+        if let Some(owner) = self.hosted_tailscale.take() {
+            owner.shutdown();
         }
         if let Some(owner) = self.hosted_zrok.take()
             && owner.shutdown()

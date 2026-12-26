@@ -1,5 +1,13 @@
 # Rewrite task state
 
+## 5.0.3 recovery integration (2026-12-26, source checkpoint)
+
+**RUNNING**: based on the released 5.0.2 tree `4613d6cd0d416c8e005baef2646ceef3b89897eb`. The six recovery workstreams are integrated locally at code checkpoint `49ef462e21900cfcbf0b9e40deb0a9ac8442e659` before final source formatting and package-pin regeneration. This is not a release, CI result or claim of full v4 parity.
+
+- Integrated: earlier navigation patterns and expandable real [Activity receipts](ACTIVITY_503.md); [secure provider storage](PROVIDER_CREDENTIAL_STORAGE.md); [hosted zrok proof/restart](ZROK_HOSTED_OWNER.md); [managed Tailscale](TAILSCALE_OWNER_RECOVERY.md); platform-matched [OpenAI provider package](OPENAI_BUNDLED_PROVIDER.md); [fixed Gemini task scope](GEMINI_FIXED_TASK_COMPATIBILITY.md). The last source remains deliberately unavailable on unsupported paths rather than broadening command authority. Old profiles are not deleted, and separate workspace/CUA grants remain in force.
+- Next: final independent review on the exact combined commit, then existing GitHub-hosted CI and Windows/Ubuntu fresh/upgrade probes when authorized. Include evidence for the exact reviewed SHA and report actual package sizes/hashes, installed footprints and failing/skipped cases separately. No new release gate, stable publication or change to main.
+- Tests at this checkpoint: **NOT_RUN** for the integrated tree. No local product builds/tests, live Google/Tailscale/zrok/OpenAI accounts or personal-PC test. Synthetic and installed CI results must not be re-described as live coverage. Historical records below do not supersede this entry.
+
 ## PR #31 round-three review checkpoint (2026-12-25)
 
 **IN_PROGRESS — exact round-two head already green; round-three review.**

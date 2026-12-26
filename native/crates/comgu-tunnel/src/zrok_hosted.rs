@@ -214,7 +214,7 @@ impl Resolver for PinnedResolver {
 }
 
 #[allow(deprecated)] // Same pinned ring TLS provider as the native updater.
-fn proof_config(time_left: Duration) -> Config {
+pub(crate) fn proof_config(time_left: Duration) -> Config {
     // No environment proxy, cookies, auth credentials, decompression, redirects
     // or global TLS override. Use the pinned Rustls provider and WebPKI roots
     // already present in the workspace updater. The URI retains its DNS host
@@ -245,6 +245,9 @@ fn proof_config(time_left: Duration) -> Config {
 fn proof_status(status: u16) -> Result<(), HostedZrokProofError> {
     match status {
         200 => Ok(()),
+        // An offline upstream is not proof of the wrong target. The owner
+        // may retry only with a new exact challenge, never accept this reply.
+        408 | 500 | 502 | 503 | 504 => Err(HostedZrokProofError::Unreachable),
         401 | 403 | 407 | 300..=399 => Err(HostedZrokProofError::Access),
         _ => Err(HostedZrokProofError::WrongTarget),
     }
@@ -307,7 +310,7 @@ fn proof_headers(headers: &HeaderMap) -> bool {
     mime.eq_ignore_ascii_case("text/plain")
 }
 
-fn read_proof(
+pub(crate) fn read_proof(
     status: u16,
     headers: &HeaderMap,
     mut reader: impl Read,
@@ -656,6 +659,12 @@ mod tests {
         };
         let valid = headers("text/plain; charset=us-ascii");
         assert_eq!(check(200, &valid, expected.as_bytes()), Ok(()));
+        for code in [408, 500, 502, 503, 504] {
+            assert_eq!(
+                check(code, &valid, expected.as_bytes()),
+                Err(HostedZrokProofError::Unreachable)
+            );
+        }
         for code in [301, 302, 307, 308, 401, 403, 407] {
             assert_eq!(
                 check(code, &valid, expected.as_bytes()),

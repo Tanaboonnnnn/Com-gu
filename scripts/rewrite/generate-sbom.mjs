@@ -418,6 +418,59 @@ export function parseWxs(text) {
   return { productName: name[1], upgradeCode: upgrade[1], payloads };
 }
 
+const PROVIDER_VERSION = 'v0.0.12';
+const PROVIDER_PINS = 'scripts/rewrite/openai-provider-v0012.json';
+const PROVIDER_ROLES = {
+  'tunnel-client': 'openai-client', cloudflared: 'openai-cloudflared',
+  'cloudflared-manifest.json': 'openai-cloudflared-manifest', 'openai-provider-notices.txt': 'openai-provider-notices',
+};
+const cmp = (left, right) => left < right ? -1 : left > right ? 1 : 0;
+const linuxProviderPaths = Object.fromEntries(Object.entries(PROVIDER_ROLES)
+  .map(([name, role]) => [role, '/usr/lib/comgu5/provider/' + name]));
+
+// These are files from the pinned tunnel-client distribution, not four
+// independent products with the same version or license. The shipped
+// notices include the per-platform LICENSE, NOTICE, license list and SPDX.
+export function providerComponents(root, platform) {
+  if (!['windows-amd64','linux-amd64'].includes(platform)) refuse('provider platform');
+  const manifest = JSON.parse(readText(root, PROVIDER_PINS));
+  if (manifest.version !== PROVIDER_VERSION || manifest.schema !== 1) refuse('provider provenance');
+  const payloads = manifest.targets?.[platform]?.payloads;
+  if (!payloads || Object.keys(payloads).length !== 4) refuse('provider payload count');
+  return Object.entries(PROVIDER_ROLES).map(([base,role]) => {
+    const name = platform === 'windows-amd64' && ['tunnel-client','cloudflared'].includes(base) ? base+'.exe' : base;
+    const data = payloads[name];
+    if (!Number.isSafeInteger(data?.bytes) || data.bytes <= 0 || !SHA256.test(data.sha256)) refuse('provider pin');
+    const ref = 'pkg:generic/comgu-openai-provider/'+name+'@0.0.12?platform='+platform;
+    return {type:'file', 'bom-ref':ref, name, version:PROVIDER_VERSION, purl:ref,
+      hashes:[{alg:'SHA-256',content:data.sha256}],
+      properties:[
+        {name:'comgu:bytes',value:String(data.bytes)},
+        {name:'comgu:distribution',value:'openai/tunnel-client@'+PROVIDER_VERSION},
+        {name:'comgu:license-notices',value:'provider/openai-provider-notices.txt'},
+        {name:'comgu:platform',value:platform},
+        {name:'comgu:role',value:role},
+      ]};
+  });
+}
+
+export function verifyProviderReceipt(root, receipt) {
+  const expected=providerComponents(root,'linux-amd64');
+  const roleNames = Object.keys(receipt?.roles || {}).sort();
+  if (roleNames.join(',') !== ['desktop','cua-driver',...Object.values(PROVIDER_ROLES)].sort().join(',')) refuse('provider receipt roles');
+  const pf=(receipt.files || []).filter(f => typeof f?.path==='string' && f.path.startsWith('/usr/lib/comgu5/provider/'));
+  if (pf.length !== 4) refuse('provider receipt files');
+  for(const c of expected){
+    const role=c.properties.find(p=>p.name==='comgu:role').value;
+    const bytes=Number(c.properties.find(p=>p.name==='comgu:bytes').value);
+    const digest=c.hashes[0].content, r=receipt.roles[role];
+    const file=pf.find(f=>f.path===linuxProviderPaths[role]);
+    const mode=['openai-client','openai-cloudflared'].includes(role)?'0755':'0644';
+    if(r?.component!=='openai/tunnel-client'||r.version!==PROVIDER_VERSION||r.sha256!==digest||r.bytes!==bytes ||
+      file?.bytes!==bytes || file.sha256!==digest || file.mode!==mode) refuse('provider receipt identity '+role);
+  }
+}
+
 export function parseRoleContract(contract) {
   if (contract?.format !== 'comgu-provisional-deb-role-metadata-v1') refuse('role contract format');
   const packageName = contract.package?.provisionalName;
@@ -428,10 +481,11 @@ export function parseRoleContract(contract) {
   const files = contract.archive?.files;
   if (!Array.isArray(files)) refuse('role contract files');
   const roles = files
-    .filter((entry) => entry.role === 'desktop' || entry.role === 'cua-driver' || entry.role === 'core')
+    .filter((entry) => ['desktop','cua-driver','core'].includes(entry.role) || entry.role?.startsWith('openai-'))
     .map((entry) => entry.role)
     .sort();
-  if (roles.length !== 2 || roles[0] !== 'cua-driver' || roles[1] !== 'desktop') {
+  const expected=['desktop','cua-driver',...Object.values(PROVIDER_ROLES)].sort();
+  if (roles.join(',') !== expected.join(',') || Object.entries(linuxProviderPaths).some(([role,p])=>!files.some(f=>f.role===role && f.path===p))) {
     refuse('role contract roles');
   }
   const desktop = files.find((entry) => entry.role === 'desktop-entry');
@@ -472,6 +526,7 @@ export function buildPackagingMetadata(root, options = {}) {
     if (receipt?.format !== 'comgu5-deb-build-receipt-v1' || receipt.package !== 'comgu5') {
       refuse('deb receipt format');
     }
+    verifyProviderReceipt(root, receipt);
     if (typeof receipt.depends !== 'string' || receipt.depends.length === 0) refuse('deb receipt depends');
     if (!SHA256.test(receipt.deb?.sha256 ?? '') || !Number.isSafeInteger(receipt.deb?.bytes) || receipt.deb.bytes <= 0) {
       refuse('deb receipt deb identity');
@@ -508,6 +563,15 @@ export function buildSbom(options = {}) {
   const version = productVersion(root);
   const { components, dependencies } = collectComponents(root, options.lockfiles ?? LOCKFILES);
   const properties = buildPackagingMetadata(root, options);
+  // Source-only inventory covers both targets. Published SBOMs only claim
+  // provider files for the installer whose identity was supplied.
+  const platforms = options.debReceipt && options.msiSha256 ? ['linux-amd64','windows-amd64']
+    : options.debReceipt ? ['linux-amd64'] : options.msiSha256 ? ['windows-amd64'] : ['linux-amd64','windows-amd64'];
+  const rootEdge=dependencies.find(edge=>edge.ref==='comgu5');
+  for(const platform of platforms) for(const file of providerComponents(root,platform)){
+    components.push(file);dependencies.push({ref:file.purl,dependsOn:[]});rootEdge.dependsOn.push(file.purl);
+  }
+  components.sort((a,b)=>cmp(a.purl,b.purl));dependencies.sort((a,b)=>cmp(a.ref,b.ref));rootEdge.dependsOn.sort();
   if (options.debReceipt !== undefined && options.debReceipt.version !== version) {
     refuse('deb receipt version mismatch');
   }
@@ -577,7 +641,7 @@ export function validateSbom(bom) {
   let previous = '';
   for (const entry of bom.components) {
     if (!entry || typeof entry['bom-ref'] !== 'string' || typeof entry.name !== 'string'
-      || typeof entry.version !== 'string' || typeof entry.purl !== 'string' || entry.type !== 'library') {
+      || typeof entry.version !== 'string' || typeof entry.purl !== 'string' || !(entry.type === 'library' || (entry.type==='file' && entry.purl.startsWith('pkg:generic/comgu-openai-provider/') && entry.hashes?.length===1))) {
       refuse('SBOM component shape');
     }
     if (entry['bom-ref'] <= previous) refuse('SBOM component order');

@@ -259,6 +259,32 @@ impl JobStore {
         }
     }
 
+    /// Read-only compatibility check for an exact pre-redaction submission.
+    /// It cannot insert a job, register a launch, or change an existing state.
+    pub(crate) fn existing_receipt(
+        &self,
+        request: &SubmitRequest,
+    ) -> Result<Option<JobRecord>, JobError> {
+        self.ensure_available()?;
+        request.validate().map_err(JobError::InvalidRequest)?;
+        let found = self
+            .connection
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM main.jobs WHERE idempotency_key = ?1"),
+                [&request.idempotency_key],
+                decode_job,
+            )
+            .optional()
+            .map_err(|_| JobError::WrongFormat)?;
+        Ok(found.filter(|j| {
+            j.kind == request.kind
+                && j.payload == request.payload
+                && j.effect == request.effect
+                && j.timeout_ms == request.timeout_ms
+                && j.max_attempts == request.max_attempts
+        }))
+    }
+
     pub fn get(&self, id: &str) -> Result<Option<JobRecord>, JobError> {
         self.ensure_available()?;
         if !valid_id(id) {

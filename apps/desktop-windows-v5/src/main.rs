@@ -78,6 +78,7 @@ fn main() -> std::process::ExitCode {
         .invoke_handler(tauri::generate_handler![
             activity::activity_list,
             activity::activity_detail,
+            lifecycle::activity_copy,
             activity::core_status,
             activity::core_start,
             activity::core_restart,
@@ -101,6 +102,10 @@ fn main() -> std::process::ExitCode {
             lifecycle::configure_openai_core,
             lifecycle::configure_tailscale_observer,
             lifecycle::connect_hosted_zrok,
+            lifecycle::connect_hosted_tailscale,
+            lifecycle::stop_hosted_tailscale,
+            lifecycle::show_hosted_tailscale_url,
+            lifecycle::arm_hosted_tailscale_pairing,
             lifecycle::stop_hosted_zrok,
             lifecycle::show_hosted_zrok_url,
             lifecycle::arm_hosted_zrok_pairing,

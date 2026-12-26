@@ -193,15 +193,17 @@ try {
     [void](Hold-Read $pwsh 32MB $heldInputs)
 
     $pin = [ordered]@{
-        'scripts/rewrite/windows-product-desktop-link-only.ps1' = '0be4947a3a22e777f35a617d056d00324de52c62f319fe11771f6dfc4ab2a033'
-        'native/packaging/windows-v5/stage_product_payloads.psm1' = '5b318c943ac53061e93fb93e9c318022b652c5ccf553839706dce121f2436991'
-        'native/packaging/windows-v5/ProductCabinetMember.cs' = 'cec494045e781e8a492222b45384d3d0ad1ac437a7ef5cef1bcb622611c1502a'
-        'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = '07b65da8981b98bde2680e635dd8c0ddfaf35527f893905037bd6d3c7d19172c'
-        'native/packaging/windows-v5/verify_product_msi_readback.mjs' = '02a09345ea1edd0d9f681099c6633a1623b062c463fd2b1e7ec13d0c15c7a815'
-        'native/packaging/windows-v5/ProductMsiPrototypeTools.cs' = 'a455685b1ead0ee81048419d36b28cbbc6938c301a10b312228458c51fd1557e'
+        'scripts/rewrite/windows-product-desktop-link-only.ps1' = '099bf37963415cdda45abb10ffe7a74dfe5da8c192426902c0ab5135df1d74ad'
+        'scripts/rewrite/stage-openai-provider.py' = 'afce5b8463e95f393d6063292f0cbb9462299822075585a49b86cf7721a4916a'
+        'scripts/rewrite/openai-provider-v0012.json' = 'd9799be565c0117aa21cfa41ff427b14b37ed40fefb9d8e48fef8635a0b0dce5'
+        'native/packaging/windows-v5/stage_product_payloads.psm1' = '90377675294b27a4370a0cd39f8f5357aceaf873701c11c7a4aa0b977c8c99cb'
+        'native/packaging/windows-v5/ProductCabinetMember.cs' = '6cc4b1ca13f5547cbfb217dbee2effc0438891cd3ec8c5878945ec214e2e5349'
+        'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = 'f5997348e37e462598b9498dcdb6817b0a034d99856ba49f3c5f4d1edf05cc48'
+        'native/packaging/windows-v5/verify_product_msi_readback.mjs' = 'eae9955172b245aa7604801ff7006086d1b7b51057c486aa32c411245730949a'
+        'native/packaging/windows-v5/ProductMsiPrototypeTools.cs' = '11e3f5b1818856fcd96590d2270ab4e33fd4d66415a604e9748925adc0349ea9'
         'apps/desktop-windows-v5/icons/icon.ico' = '7f9365a5f2fd8b4e1e198b32b40c84f0767d71a6d832b96a95b5e83bbbf7b20a'
-        'native/packaging/windows-v5/ComGu5.wxs' = 'b8587e4b11fb0e598ea6b31f65b75b256b114b356bff9f672e8dfb850eadc7e5'
-        'native/packaging/windows-v5/verify_static_evidence.mjs' = '734b48dc8cb4cb365e136caa8b729e7e547e3c25f5ffd178f64fd62e9ab8fb89'
+        'native/packaging/windows-v5/ComGu5.wxs' = '24f95e066e25ea0f50e12cc5838f487aa45543788ed6db92f63f13e6e3dcf47f'
+        'native/packaging/windows-v5/verify_static_evidence.mjs' = 'ff0a420ac7f775d3f1ce565c2d63822d5c58127e5b010e2b139dccb4f23792f3'
     }
     $source = @{}
     foreach ($entry in $pin.GetEnumerator()) {
@@ -227,9 +229,22 @@ try {
     $desktop = Read-Role 'desktop' 'desktop' $owned.FullName $lines[0] $heldInputs 'comgu-v5-desktop.exe' 'PRODUCT_DESKTOP_ROLE'
     $cuaDriver = Read-Role 'desktop' 'cua-driver' $owned.FullName $lines[1] $heldInputs 'comgu-cua-driver.exe' 'PRODUCT_CUA_DRIVER_ROLE'
 
+    $phase = 'pinned_provider_archive'
+    # Use the existing GitHub hosted x64 Python, never a project- or provider-supplied executable.
+    $pythonCommand = Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    $python = Inspect-Plain $pythonCommand.Source $false
+    if ($python.FullName -notmatch '\A[A-Za-z]:\\hostedtoolcache\\windows\\Python\\[^\\]+\\x64\\python\.exe\z') {
+        throw 'The stock x64 Python path did not qualify.'
+    }
+    [void](Hold-Read $python 32MB $heldInputs)
+    [ComGuProductMsiPrototypeTools]::StageProvider($python.FullName, $owned.FullName,
+        $source['scripts/rewrite/stage-openai-provider.py'].Name)
+    $providerManifest = Get-Content -LiteralPath $source['scripts/rewrite/openai-provider-v0012.json'].Name -Raw | ConvertFrom-Json -AsHashtable
+    $providerPins = $providerManifest.targets['windows-amd64'].payloads
+
     $phase = 'held_payload_stage'
     Import-Module -Name ($source['native/packaging/windows-v5/stage_product_payloads.psm1'].Name)
-    $stageArgs = @{ ScratchNonce = $nonce; ReviewedSha = $env:GITHUB_SHA; DesktopLink = $desktop; CuaDriverLink = $cuaDriver }
+    $stageArgs = @{ ScratchNonce = $nonce; ReviewedSha = $env:GITHUB_SHA; DesktopLink = $desktop; CuaDriverLink = $cuaDriver; ProviderPins = $providerPins }
     $stage = New-ComGu5ProductPayloadStage @stageArgs
     $heldPayloads = $stage.Holds
 
@@ -249,7 +264,7 @@ try {
     }
     Require-Hash (Hold-Read (Inspect-Plain $wxsOut $false) 1MB $heldInputs) ($pin['native/packaging/windows-v5/ComGu5.wxs'])
 
-    # The ARP icon is MSI metadata, never a third installed executable or CAB payload.
+    # The ARP icon is MSI metadata, never an installed file or CAB payload.
     $icon = $source['apps/desktop-windows-v5/icons/icon.ico']
     $iconOut = Join-Path $work.FullName 'ComGu5App.ico'
     $destination = [IO.FileStream]::new($iconOut, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
@@ -274,7 +289,7 @@ try {
     $phase = 'held_msi_open'
     $msi = Hold-Read (Inspect-Plain (Join-Path $work.FullName 'ComGu5.msi') $false) 65MB $heldInputs
     $phase = 'typed_msi_cab_readback'
-    $model = [ComGuProductMsiReadback]::Collect($msi, $stage.Holds, $stage.Payloads, $productCode, '5.0.2')
+    $model = [ComGuProductMsiReadback]::Collect($msi, $stage.Holds, $stage.Payloads, $productCode, '5.0.3')
 
     $phase = 'fixed_projection_serialization'
     $wire = ConvertTo-Json -InputObject $model -Depth 12 -Compress
@@ -283,6 +298,11 @@ try {
         $source['native/packaging/windows-v5/verify_product_msi_readback.mjs'].Name, $wire)
     Write-Output "Product role binding desktop_bytes=$($desktop.bytes) desktop_sha256=$($desktop.sha256)"
     Write-Output "Product role binding cua_driver_bytes=$($cuaDriver.bytes) cua_driver_sha256=$($cuaDriver.sha256)"
+    foreach ($i in 2..5) {
+        $record = $stage.Payloads[$i]
+        $role = $record[0].Substring('provider/'.Length)
+        Write-Output "Product provider binding file=$role bytes=$($record[1]) sha256=$($record[2])"
+    }
     Write-Output $result
 } catch {
     if ($phase -ceq 'qualification') {
@@ -298,7 +318,7 @@ try {
             for ($depth = 0; $depth -lt 4 -and $null -ne $failure; $depth++) {
                 if ($failure -is [ComGuProductMsiReadback+ReadbackRefusal]) {
                     $boundary = $failure.Boundary.ToString()
-                    if ($failure.VerifiedCabinetRoles -in @(0, 1, 2)) {
+                    if ($failure.VerifiedCabinetRoles -in @(0, 1, 2, 3, 4, 5, 6)) {
                         $cabinetRoles = $failure.VerifiedCabinetRoles
                     }
                     $summaryMetadata = if ($failure.SawSummaryStreamMetadata) { 'seen' } else { 'unseen' }

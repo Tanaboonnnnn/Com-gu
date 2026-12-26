@@ -48,6 +48,7 @@
       'route.localCopyCore': 'Copy local Core URL…',
       'route.localCopyDesktop': 'Copy local Desktop URL…',
       'up.open': 'Open Updates',
+      'up.close': 'Close',
       'cn.observation': 'observation',
       'prefs.title': 'Desktop preferences',
       'prefs.autostart': 'Start ComGu on login',
@@ -73,7 +74,7 @@
       'edit.note': 'Changes restart Core and interrupt active sessions.',
       'edit.readonly': 'Read only',
       'nav.home': 'Home',
-      'nav.connections': 'Connections',
+      'nav.connections': 'Setup',
       'nav.activity': 'Activity',
       'nav.tools': 'Tools',
       'nav.status': 'Status',
@@ -200,9 +201,9 @@
       'route.desktopSaved': 'A separate Desktop tunnel ID is saved. It uses its own status when the master OpenAI provider is enabled.',
       'route.desktopDistinct': 'Use a different tunnel ID for Desktop or leave it blank.',
       'route.setupKey': 'API key (write only)',
-      'route.setupSave': 'Save disabled and choose executable…',
-      'route.setupNote': 'The key will be stored in the private local settings file (not encrypted by this version). Choose the trusted OpenAI tunnel-client executable outside shared workspaces. This does not start or contact OpenAI.',
-      'route.setupConfirm': 'Save this key in the private local settings file without encryption, and select the trusted executable? The provider stays disabled until you explicitly enable it.',
+      'route.setupSave': 'Save configuration (keep off)',
+      'route.setupNote': 'ComGu saves this key with protection from your Windows account or Linux desktop keyring. If protection is unavailable, saving is refused. A normal install uses the verified bundled helper. Only non-packaged setups or a retained custom helper may need a file selection. This does not start or contact OpenAI.',
+      'route.setupConfirm': 'Protect this key and use the verified helper? The provider stays disabled until you explicitly enable it.',
       'route.setupSaved': 'Saved configuration. OpenAI remains disabled.',
       'route.setupFailed': 'Could not save the private provider configuration. Check the ID, key, executable and owner status, then enter them again.',
       'route.setupUnavailable': 'New credential entry is unavailable because private settings-file storage has not been verified for this platform.',
@@ -232,6 +233,30 @@
       'route.enableConfirm': 'Enable this saved provider? This restarts Core and may publish the authorized MCP route. Current jobs will stop.',
       'route.disableConfirm': 'Disable the saved start preference? This restarts local Core and may interrupt active jobs. It does not independently verify remote route revocation.',
       'route.noSaved': 'Saved provider configuration is missing or invalid. New credentials cannot be entered here.',
+      'route.tsManaged': 'Connect Gemini with Tailscale',
+      'route.tsManagedNote': 'Use the matching local Tailscale node and a free public HTTPS Funnel route: the node hostname with /comgu, port 8443, or port 10000. ComGu chooses its own private listener. Native confirmation is required before public verification; another owner’s routes are not replaced. Reconfirm after Core restart.',
+      'route.tsManagedVerify': 'Verify and connect',
+      'route.tsManagedIssuer': 'Public HTTPS issuer',
+      'route.tsManagedBusy': 'Verifying or stopping the Tailscale session.',
+      'route.tsManagedReady': 'ComGu’s current Tailscale public proof succeeded.',
+      'route.tsManagedLost': 'The retained session no longer has current route proof. Stop before verifying another route.',
+      'route.tsManagedStop': 'Stop managed Tailscale…',
+      'route.tsManagedFailed': 'Tailscale connection was not verified. Check that its local node is online, public Funnel is allowed, the exact hostname matches, and the proposed route is free.',
+      'route.tsRepair': 'The earlier OAuth pairing cannot resume. Create a new pairing only after you confirm it.',
+      'route.tsInvalid': 'Choose a canonical Tailscale Funnel URL and a shared Gemini folder.',
+      'route.tsPolicy': 'HTTPS/Funnel is not enabled for this exact port on your Tailscale node.',
+      'route.tsConflict': 'This Tailscale port or route is already in use. ComGu will not replace it.',
+      'route.tsRevoked': 'The local approval changed. Authorize this route again if you want to continue.',
+      'route.tsDaemon': 'The Tailscale service or its foreground session is unavailable.',
+      'route.tsAmbiguous': 'Tailscale did not confirm the exact mapping. The session was closed without retrying; check the local service before trying again.',
+      'route.tsPermission': 'Tailscale denied permission to manage this node. ComGu did not enable operator privileges. Use your approved local Tailscale configuration.',
+      'route.tsCleanupHold': 'Tailscale has not confirmed the update or removal. ComGu is holding the local port with publication blocked. Recheck setup or inspect Tailscale before restarting ComGu.',
+      'route.tsCleanup': 'The local listener is closed, but removal of the Tailscale mapping could not be confirmed. Check Tailscale before reconnecting.',
+      'route.tsRecords': 'The saved private route does not match this issuer and current folder grants. ComGu will not overwrite it.',
+      'route.tsListener': 'ComGu could not open its private loopback gateway.',
+      'route.tsProof': 'The one-time TLS proof did not reach this exact Core listener.',
+      'route.tsPairing': 'The current gateway cannot start a new OAuth pairing. Existing live or pending pairing may still be valid.',
+      'route.tsManagedStopped': 'ComGu stopped its managed Tailscale session.',
       'route.tsObserveOnly': 'Tailscale controls local observation only. This does not edit Serve or Funnel.',
       'route.tsSetup': 'Set up local Tailscale observation',
       'route.tsIssuer': 'Existing HTTPS /comgu route (not a new URL)',
@@ -249,10 +274,10 @@
       'route.zrokHostedTitle': 'Hosted zrok2 · Gemini',
       'route.zrokHostedUnavailable': 'Owner-controlled hosted setup is unavailable for this Core, platform, or current grant.',
       'route.zrokHostedSeparate': 'Hosted Reserved Name setup is separate from the legacy loopback adapter. ComGu does not manage a zrok account or create, change or release hosted shares.',
-      'route.zrokHostedRoot': 'Approved Gemini workspace',
+      'route.zrokHostedRoot': 'Primary Gemini workspace',
       'route.zrokHostedIssuer': 'Your existing HTTPS Reserved Name issuer',
-      'route.zrokHostedRootNeeded': 'Exactly one currently approved Gemini workspace is required. Change folder permissions deliberately before setting up this route.',
-      'route.zrokHostedNote': 'Prepare your existing reserved .shares.zrok.io HTTPS share to forward to loopback HTTP address 127.0.0.1, port 43829, using your own zrok setup. Native confirmation permits only an anonymous proof of this exact route. No provider credential is required.',
+      'route.zrokHostedRootNeeded': 'Share at least one folder with Gemini on Home before verifying this connection.',
+      'route.zrokHostedNote': 'Prepare your existing reserved .shares.zrok.io HTTPS share to forward to loopback HTTP address 127.0.0.1, port 43829, using your own zrok setup. Confirm once in ComGu to verify this exact address; choose whether to reconnect it on startup. Stop withdraws consent. No zrok password is required.',
       'route.zrokHostedVerify': 'Verify existing Reserved Name…',
       'route.zrokHostedUnverified': 'The hosted route is not currently proven. Verification is required before OAuth.',
       'route.zrokHostedProven': 'The current public route proof succeeded. Gemini OAuth and actual client access are separate.',
@@ -268,7 +293,7 @@
       'route.zrokErrorAccess': 'The provider denied or redirected the proof. The route remains closed.',
       'route.zrokErrorTls': 'The reserved route TLS certificate or handshake was refused.',
       'route.zrokErrorExisting': 'A different hosted route is already retained. Replacement is not supported; do not overwrite its private files.',
-      'route.zrokErrorRoot': 'Use the exact reserved HTTPS issuer and the single approved Gemini folder.',
+      'route.zrokErrorRoot': 'Use the exact reserved HTTPS issuer and select a shared Gemini folder.',
       'route.zrokErrorScope': 'Workspace or owner approval changed. Verify again only after reviewing the grant.',
       'route.zrokErrorPairing': 'A new OAuth pairing window is unavailable. Check whether an existing pairing is still current.',
       'route.zrokErrorState': 'Private route state or persistence could not be confirmed. Check local Core status.',
@@ -322,9 +347,29 @@
       'act.finished': 'Finished',
       'act.duration': 'Duration',
       'act.output': 'Output',
+      'route.zrokRetryWait': 'The reserved address is temporarily unreachable. ComGu will verify it again automatically. You can also verify now or stop.',
+      'route.vaultFailed': 'Your secure credential store is unavailable. Unlock the Ubuntu desktop keyring (Secret Service and libsecret-tools), or sign in as the original Windows user. No key was saved as plain text.',
+      'route.zrokBusy': 'A connection operation is in progress. No new proof has been confirmed.',
+      'route.zrokResume': 'Automatically verify this connection when ComGu restarts',
       'act.commandTruncated': 'Command truncated for display.',
+      'act.command': "Command",
+      'act.cwd': "Working directory",
+      'act.exit': "Exit code",
+      'act.captureLive': "Combined terminal output",
+      'act.credentialUnavailable': "Command and output are hidden because ComGu could not check this profile’s saved credentials. Unlock the system credential store and restart ComGu to resume capture. Text that was never recorded cannot be recovered.",
+      'act.captureRecorded': "Recorded terminal summary",
+      'act.outputTruncated': "Only part of the output was retained.",
+      'act.noDetail': "No displayable command or output was recorded for this job.",
+      'act.copyCommand': "Copy command",
+      'act.copyOutput': "Copy output",
+      'route.zrokChallenge': "The Reserved Name did not return this Core’s challenge. Check that your share forwards to 127.0.0.1:43829.",
+      'route.zrokReach': "Could not reach the Reserved Name. Check network access and whether your zrok share is running.",
+      'route.zrokPort': "Could not start the local zrok listener at 127.0.0.1:43829. Check whether another ComGu instance owns that port.",
+      'route.zrokTarget': "The public proof target was refused. Check the HTTPS Reserved Name.",
+      'route.zrokChanged': "Verification was cancelled or its approval changed; the route remains closed.",
+      'route.zrokRestart': "Stop this connection before changing its restart preference.",
       'act.noOutput': '(no output recorded)',
-      'act.noCommand': '(no command)',
+      'act.noCommand': '(command not recorded)',
       'act.queued': 'queued',
       'act.filter': 'Filter',
       'tl.title': 'Tools',
@@ -460,6 +505,7 @@
       'route.localCopyCore': 'คัดลอก Core URL ในเครื่อง…',
       'route.localCopyDesktop': 'คัดลอก Desktop URL ในเครื่อง…',
       'up.open': 'เปิดหน้าอัปเดต',
+      'up.close': 'ปิด',
       'cn.observation': 'สังเกตสถานะ',
       'prefs.title': 'การทำงานของ Desktop',
       'prefs.autostart': 'เปิด ComGu เมื่อลงชื่อเข้าเครื่อง',
@@ -485,7 +531,7 @@
       'edit.note': 'เมื่อบันทึก Core จะเริ่มใหม่และหยุดเซสชันที่กำลังทำงาน',
       'edit.readonly': 'อ่านอย่างเดียว',
       'nav.home': 'หน้าแรก',
-      'nav.connections': 'การเชื่อมต่อ',
+      'nav.connections': 'ตั้งค่า',
       'nav.activity': 'กิจกรรม',
       'nav.tools': 'เครื่องมือ',
       'nav.status': 'สถานะ',
@@ -612,9 +658,9 @@
       'route.desktopInvalid': 'ID แยกสำหรับ Desktop ที่บันทึกไว้ไม่ถูกต้อง ให้แก้การตั้งค่าหลังปิดผู้ให้บริการ โดยยังใช้ Core tunnel ที่ถูกต้องได้',
       'route.desktopSaved': 'มี ID แยกสำหรับ Desktop ที่บันทึกไว้ โดยจะแสดงสถานะแยกเมื่อเปิดผู้ให้บริการ OpenAI',
       'route.desktopDistinct': 'ใช้ Tunnel ID ของ Desktop ที่ต่างจาก Core หรือเว้นว่างไว้',
-      'route.setupSave': 'บันทึกแบบปิดใช้และเลือกไฟล์โปรแกรม…',
-      'route.setupNote': 'คีย์จะถูกเก็บในไฟล์ตั้งค่าส่วนตัวในเครื่อง (รุ่นนี้ยังไม่ได้เข้ารหัส) ให้เลือก tunnel-client ของ OpenAI ที่เชื่อถือได้และอยู่นอกโฟลเดอร์ที่แชร์ ขั้นตอนนี้ไม่เริ่มหรือเชื่อมต่อ OpenAI',
-      'route.setupConfirm': 'บันทึกคีย์ลงไฟล์ตั้งค่าส่วนตัวในเครื่องโดยไม่เข้ารหัสและเลือกโปรแกรมที่เชื่อถือได้หรือไม่? ผู้ให้บริการจะยังปิดอยู่จนกว่าคุณจะเปิดใช้เอง',
+      'route.setupSave': 'บันทึกการตั้งค่า (ยังไม่เปิดใช้)',
+      'route.setupNote': 'ComGu ปกป้องคีย์ด้วยบัญชี Windows หรือคลังคีย์ของเดสก์ท็อป Linux หากปกป้องคีย์ไม่ได้ จะไม่บันทึก รุ่นติดตั้งปกติใช้ตัวช่วยที่ตรวจสอบแล้วในชุดติดตั้ง ต้องเลือกไฟล์เองเฉพาะเมื่อไม่ได้ติดตั้งจากแพ็กเกจหรือมีการตั้งค่าตัวช่วยเองไว้ ขั้นตอนนี้ไม่เริ่มหรือเชื่อมต่อ OpenAI',
+      'route.setupConfirm': 'เก็บคีย์อย่างปลอดภัยและใช้ตัวช่วยที่ตรวจสอบแล้วหรือไม่? ผู้ให้บริการจะยังปิดอยู่จนกว่าคุณจะเปิดใช้เอง',
       'route.setupSaved': 'บันทึกการตั้งค่าแล้ว OpenAI ยังปิดอยู่',
       'route.setupFailed': 'บันทึกการตั้งค่าส่วนตัวไม่สำเร็จ ตรวจสอบ ID คีย์ ไฟล์โปรแกรม และสิทธิ์เจ้าของ จากนั้นกรอกใหม่',
       'route.setupUnavailable': 'ยังไม่สามารถกรอกคีย์ใหม่ได้ เพราะยังไม่ได้ตรวจยืนยันการปกป้องไฟล์ตั้งค่าบนระบบนี้',
@@ -644,6 +690,30 @@
       'route.enableConfirm': 'เปิดใช้ผู้ให้บริการที่บันทึกไว้นี้หรือไม่? Core จะเริ่มใหม่และอาจเผยแพร่เส้นทาง MCP ที่ได้รับอนุญาต งานที่กำลังทำจะหยุด',
       'route.disableConfirm': 'ปิดการเริ่มผู้ให้บริการที่บันทึกไว้หรือไม่? Core ในเครื่องจะเริ่มใหม่และอาจทำให้งานหยุดลง การทำเช่นนี้ไม่ได้ยืนยันแยกต่างหากว่าเส้นทางภายนอกถูกยกเลิกแล้ว',
       'route.noSaved': 'ไม่พบการตั้งค่าที่บันทึกไว้หรือการตั้งค่าไม่ถูกต้อง ยังป้อนข้อมูลเชื่อมต่อใหม่ในหน้านี้ไม่ได้',
+      'route.tsManaged': 'เชื่อม Gemini ด้วย Tailscale',
+      'route.tsManagedNote': 'ใช้โหนด Tailscale ในเครื่องและเส้นทาง HTTPS Funnel ที่ว่าง: ชื่อโฮสต์พร้อม /comgu หรือพอร์ต 8443 หรือ 10000 ComGu เลือกพอร์ตภายในเอง ต้องยืนยันด้วยหน้าต่างระบบก่อนเปิดเส้นทาง ไม่แทนที่เส้นทางอื่น และต้องยืนยันใหม่หลังเริ่ม Core ใหม่',
+      'route.tsManagedVerify': 'ตรวจสอบและเชื่อมต่อ',
+      'route.tsManagedIssuer': 'ที่อยู่ HTTPS สาธารณะ',
+      'route.tsManagedBusy': 'กำลังตรวจสอบหรือหยุดการเชื่อมต่อ Tailscale',
+      'route.tsManagedReady': 'ตรวจสอบเส้นทาง Tailscale สาธารณะของ ComGu ผ่านแล้ว',
+      'route.tsManagedLost': 'ยังไม่มีผลตรวจเส้นทางปัจจุบันของเซสชันเดิม กรุณาหยุดก่อนตรวจใหม่',
+      'route.tsManagedStop': 'หยุด Tailscale ที่ ComGu จัดการ…',
+      'route.tsManagedFailed': 'ยังตรวจสอบการเชื่อมต่อ Tailscale ไม่ผ่าน ตรวจว่าโหนดในเครื่องออนไลน์ เปิดใช้ Funnel ได้ ชื่อโฮสต์ตรงกัน และเส้นทางที่จะใช้ว่างอยู่',
+      'route.tsRepair': 'ใช้การจับคู่ OAuth เดิมต่อไม่ได้ ให้สร้างการจับคู่ใหม่เมื่อคุณยืนยันเท่านั้น',
+      'route.tsInvalid': 'เลือก URL Tailscale Funnel ที่ถูกต้องและโฟลเดอร์ที่แชร์ให้ Gemini',
+      'route.tsPolicy': 'โหนด Tailscale นี้ยังไม่ได้เปิด HTTPS/Funnel สำหรับพอร์ตที่เลือก',
+      'route.tsConflict': 'พอร์ตหรือเส้นทาง Tailscale นี้ถูกใช้งานอยู่ ComGu จะไม่แทนที่',
+      'route.tsRevoked': 'สิทธิ์อนุมัติในเครื่องเปลี่ยนไป ยืนยันใหม่หากต้องการใช้เส้นทางนี้',
+      'route.tsDaemon': 'บริการ Tailscale หรือเซสชัน foreground ยังใช้งานไม่ได้',
+      'route.tsAmbiguous': 'Tailscale ยังไม่ยืนยันการผูกเส้นทางที่ตรงกัน เซสชันถูกปิดโดยไม่ลองซ้ำ ตรวจบริการในเครื่องก่อนลองใหม่',
+      'route.tsPermission': 'Tailscale ปฏิเสธสิทธิ์จัดการโหนดนี้ ComGu ไม่ได้เปิดสิทธิ์ operator ให้เอง ใช้การตั้งค่า Tailscale ที่คุณอนุมัติไว้',
+      'route.tsCleanupHold': 'Tailscale ยังไม่ยืนยันการเปลี่ยนแปลงหรือถอนเส้นทาง ComGu ยึดพอร์ตในเครื่องและปิดการเผยแพร่ไว้ ตรวจการตั้งค่าใหม่หรือตรวจ Tailscale ก่อนเริ่ม ComGu ใหม่',
+      'route.tsCleanup': 'ปิดตัวรับการเชื่อมต่อในเครื่องแล้ว แต่ยังยืนยันการถอนเส้นทาง Tailscale ไม่ได้ ตรวจสอบ Tailscale ก่อนเชื่อมต่อใหม่',
+      'route.tsRecords': 'ข้อมูลเส้นทางส่วนตัวเดิมไม่ตรงกับที่อยู่หรือสิทธิ์โฟลเดอร์ปัจจุบัน ComGu จะไม่เขียนทับ',
+      'route.tsListener': 'ComGu เปิด gateway แบบ loopback ส่วนตัวไม่ได้',
+      'route.tsProof': 'การตรวจ TLS ครั้งเดียวไม่ได้กลับมาที่ตัวรับการเชื่อมต่อของ Core นี้',
+      'route.tsPairing': 'Gateway ปัจจุบันยังสร้างการจับคู่ OAuth ใหม่ไม่ได้ การจับคู่เดิมที่ยังใช้งานหรือรอยืนยันอาจยังไม่หมดอายุ',
+      'route.tsManagedStopped': 'ComGu หยุดเซสชัน Tailscale ที่จัดการแล้ว',
       'route.tsObserveOnly': 'Tailscale ควบคุมเฉพาะการตรวจสอบจากเครื่องนี้ ไม่แก้ไข Serve หรือ Funnel',
       'route.tsSetup': 'ตั้งค่าการตรวจ Tailscale จากเครื่องนี้',
       'route.tsIssuer': 'เส้นทาง HTTPS /comgu ที่มีอยู่แล้ว (ไม่ใช่ URL ใหม่)',
@@ -661,10 +731,10 @@
       'route.zrokHostedTitle': 'Hosted zrok2 · Gemini',
       'route.zrokHostedUnavailable': 'Core นี้ ระบบปฏิบัติการนี้ หรือสิทธิ์ปัจจุบันยังไม่พร้อมสำหรับการตั้งค่า hosted โดยเจ้าของเครื่อง',
       'route.zrokHostedSeparate': 'การตั้งค่า Hosted Reserved Name แยกจากอะแดปเตอร์ loopback เดิม ComGu ไม่จัดการบัญชี zrok ไม่สร้าง ไม่เปลี่ยน และไม่ยกเลิก share ภายนอก',
-      'route.zrokHostedRoot': 'โฟลเดอร์ Gemini ที่อนุมัติแล้ว',
+      'route.zrokHostedRoot': 'โฟลเดอร์หลักของ Gemini',
       'route.zrokHostedIssuer': 'HTTPS Reserved Name ของคุณที่มีอยู่แล้ว',
-      'route.zrokHostedRootNeeded': 'ต้องมีโฟลเดอร์ Gemini ที่อนุมัติอยู่หนึ่งรายการพอดี หากต้องเปลี่ยนสิทธิ์ให้ทำก่อนตั้งค่าเส้นทางนี้',
-      'route.zrokHostedNote': 'ตั้งค่า share HTTPS .shares.zrok.io เดิมของคุณให้ส่งต่อผ่าน HTTP ไปยัง 127.0.0.1 พอร์ต 43829 ในเครื่อง ผ่าน zrok ที่คุณจัดการเอง การยืนยันในหน้าต่างระบบอนุญาตเฉพาะการตรวจเส้นทางนี้แบบไม่ระบุตัวตน ไม่ต้องใช้ข้อมูลเข้าสู่ระบบผู้ให้บริการ',
+      'route.zrokHostedRootNeeded': 'เลือกแชร์อย่างน้อยหนึ่งโฟลเดอร์กับ Gemini ที่หน้าแรกก่อนยืนยันการเชื่อมต่อ',
+      'route.zrokHostedNote': 'ตั้งค่า share HTTPS .shares.zrok.io เดิมของคุณให้ส่งต่อผ่าน HTTP ไปยัง 127.0.0.1 พอร์ต 43829 ในเครื่อง ผ่าน zrok ที่คุณจัดการเอง ยืนยันที่หน้าต่างของ ComGu เพื่อตรวจที่อยู่นี้และเลือกว่าจะให้เชื่อมต่ออีกครั้งเมื่อเริ่มระบบหรือไม่ กดหยุดเพื่อถอนการอนุญาต ไม่ต้องใช้รหัสผ่าน zrok',
       'route.zrokHostedVerify': 'ตรวจ Reserved Name ที่มีอยู่แล้ว…',
       'route.zrokHostedUnverified': 'เส้นทาง hosted ยังไม่ได้รับการยืนยันในขณะนี้ ต้องตรวจก่อนเริ่ม OAuth',
       'route.zrokHostedProven': 'ตรวจเส้นทางสาธารณะปัจจุบันสำเร็จแล้ว การจับคู่ OAuth และการใช้ Gemini จริงเป็นคนละขั้นตอน',
@@ -680,7 +750,7 @@
       'route.zrokErrorAccess': 'ผู้ให้บริการปฏิเสธหรือเปลี่ยนเส้นทางการตรวจ เส้นทางยังปิดอยู่',
       'route.zrokErrorTls': 'ใบรับรอง TLS หรือการเชื่อมต่อ TLS ของเส้นทางถูกปฏิเสธ',
       'route.zrokErrorExisting': 'มีข้อมูลเส้นทาง hosted อื่นอยู่แล้ว ยังไม่รองรับการแทนที่ อย่าเขียนทับไฟล์ส่วนตัว',
-      'route.zrokErrorRoot': 'ใช้ HTTPS Reserved Name ที่ถูกต้องและโฟลเดอร์ Gemini ที่อนุมัติหนึ่งรายการ',
+      'route.zrokErrorRoot': 'ใช้ HTTPS Reserved Name ให้ตรงและเลือกโฟลเดอร์ที่แชร์กับ Gemini แล้ว',
       'route.zrokErrorScope': 'สิทธิ์โฟลเดอร์หรือการอนุมัติของเจ้าของเปลี่ยน ตรวจสอบสิทธิ์ก่อนสั่งตรวจอีกครั้ง',
       'route.zrokErrorPairing': 'ยังสร้างช่วงจับคู่ OAuth ใหม่ไม่ได้ ตรวจสอบว่าการจับคู่เดิมยังใช้ได้หรือไม่',
       'route.zrokErrorState': 'ยังยืนยันการรักษาสถานะเส้นทางส่วนตัวหรือการบันทึกไม่ได้ ตรวจสอบสถานะ Core ในเครื่อง',
@@ -734,9 +804,29 @@
       'act.finished': 'เสร็จ',
       'act.duration': 'ระยะเวลา',
       'act.output': 'ผลลัพธ์',
+      'route.zrokRetryWait': 'ยังเข้าถึงที่อยู่ที่จองไว้ไม่ได้ชั่วคราว ComGu จะตรวจให้อัตโนมัติ หรือจะตรวจตอนนี้หรือกดหยุดก็ได้',
+      'route.vaultFailed': 'ยังเปิดที่เก็บรหัสของระบบไม่ได้ ปลดล็อกคีย์ริงบน Ubuntu (Secret Service และ libsecret-tools) หรือเข้า Windows ด้วยผู้ใช้เดิม ไม่ได้บันทึกคีย์เป็นข้อความธรรมดา',
+      'route.zrokBusy': 'กำลังดำเนินการกับการเชื่อมต่อ ยังไม่ยืนยันผลการตรวจเส้นทางรอบนี้',
+      'route.zrokResume': 'ยืนยันการเชื่อมต่อนี้อีกครั้งโดยอัตโนมัติเมื่อเริ่ม ComGu ใหม่',
       'act.commandTruncated': 'คำสั่งถูกตัดเพื่อแสดงผล',
+      'act.command': "คำสั่ง",
+      'act.cwd': "โฟลเดอร์ทำงาน",
+      'act.exit': "รหัสจบการทำงาน",
+      'act.captureLive': "ผลลัพธ์เทอร์มินัลรวม",
+      'act.credentialUnavailable': "ซ่อนคำสั่งและผลลัพธ์เพราะ ComGu ตรวจสอบข้อมูลลับที่เก็บไว้ในโปรไฟล์นี้ไม่ได้ ให้ปลดล็อกคลังข้อมูลลับของระบบแล้วเปิด ComGu ใหม่เพื่อบันทึกงานถัดไป ข้อความที่ไม่ได้บันทึกไว้จะเรียกคืนไม่ได้",
+      'act.captureRecorded': "สรุปผลลัพธ์ที่บันทึกไว้",
+      'act.outputTruncated': "แสดงเฉพาะส่วนที่บันทึกไว้",
+      'act.noDetail': "งานนี้ไม่ได้บันทึกคำสั่งหรือผลลัพธ์สำหรับแสดง",
+      'act.copyCommand': "คัดลอกคำสั่ง",
+      'act.copyOutput': "คัดลอกผลลัพธ์",
+      'route.zrokChallenge': "ชื่อที่จองไม่ได้ส่งคำยืนยันกลับมา ตรวจว่า share ชี้ไปยัง 127.0.0.1:43829",
+      'route.zrokReach': "ติดต่อชื่อที่จองไม่ได้ ตรวจเครือข่ายและตรวจว่า zrok share ยังทำงานอยู่",
+      'route.zrokPort': "เปิดพอร์ต 43829 ในเครื่องไม่ได้ ตรวจว่ามี ComGu อื่นใช้พอร์ตอยู่หรือไม่",
+      'route.zrokTarget': "ไม่อนุญาตให้ตรวจปลายทางนี้ ตรวจชื่อ HTTPS ที่จองไว้",
+      'route.zrokChanged': "การยืนยันถูกยกเลิกหรือสิทธิ์เปลี่ยน เส้นทางนี้ยังปิดอยู่",
+      'route.zrokRestart': "หยุดการเชื่อมต่อนี้ก่อนเปลี่ยนการยืนยันอัตโนมัติหลังเปิดโปรแกรม",
       'act.noOutput': '(ไม่มีการบันทึกผลลัพธ์)',
-      'act.noCommand': '(ไม่มีคำสั่ง)',
+      'act.noCommand': '(ไม่ได้บันทึกคำสั่ง)',
       'act.queued': 'ในคิว',
       'act.filter': 'ตัวกรอง',
       'tl.title': 'เครื่องมือ',
@@ -973,7 +1063,7 @@
   };
 
   const state = {
-    page: 'connections',
+    page: 'home',
     core: null,
     coreError: null,
     coreFresh: false,
@@ -1909,18 +1999,11 @@
     if (fieldKey) input.dataset.fieldKey = fieldKey;
     input.setAttribute('aria-label', label);
     input.title = input.value;
-    const select = document.createElement('button');
-    select.type = 'button';
-    select.className = 'btn btn-solid';
-    select.textContent = t('ui.select');
-    select.setAttribute('aria-label', t('ui.select') + ' · ' + label);
-    select.disabled = !value;
-    select.addEventListener('click', () => {
-      input.focus();
-      input.select();
-      toast(t('ui.selected'));
-    });
-    row.append(input, copyField ? nativeCopyButton(t('ui.copy'), copyField, !!value) : select);
+    row.append(input);
+    // Known connector fields can be copied by the owner-bound native bridge.
+    // For diagnostic IDs and raw server names, leave ordinary text selection
+    // alone instead of presenting a misleading Select button as a Copy action.
+    if (copyField) row.append(nativeCopyButton(t('ui.copy'), copyField, !!value));
     field.append(title, row);
     return field;
   }
@@ -2032,9 +2115,10 @@
       try {
         const saved = await invoke('configure_openai_core', { tunnelId, desktopTunnelId, apiKey });
         if (saved === true) toast(t('route.setupSaved'));
-      } catch (_) {
-        // Never echo a lower-layer error that could contain secret input.
-        toast(t('route.setupFailed'));
+      } catch (error) {
+        // Only recognize this exact native public reason; never reflect input.
+        const vault = error === 'secure OS credential storage is unavailable; unlock the desktop keyring (Ubuntu: libsecret-tools and a Secret Service) or sign in as the original Windows owner; no plaintext fallback';
+        toast(t(vault ? 'route.vaultFailed' : 'route.setupFailed'));
       } finally {
         if (await reconcileOwnerAction()) {
           await refreshSettings();
@@ -2146,7 +2230,14 @@
 
   function hostedGeminiRoots() {
     return Array.isArray(state.editor?.roots)
-      ? state.editor.roots.filter(root => ['read','edit','full'].includes(root.gemini)) : [];
+      ? state.editor.roots.filter(root => ['read','edit','full'].includes(root.gemini))
+        .sort((a,b) => a.alias < b.alias ? -1 : a.alias > b.alias ? 1 : 0) : [];
+  }
+
+  // Compare the entire native owner snapshot, not just the primary alias.
+  // Never send roots, grants or paths to this command; native code obtains them independently.
+  function hostedRootSnapshot(roots) {
+    return JSON.stringify(roots.map(root => [root.alias, root.path, root.gemini]));
   }
 
   async function hostedZrokAction(command, args, successKey) {
@@ -2163,17 +2254,26 @@
       // Only the known fixed redacted Rust diagnostics may be mapped into
       // user-visible explanations; never echo arbitrary IPC error content.
       const diagnostics = {
+        "Could not reach the Reserved Name. Check network access and whether your zrok share is running.":'route.zrokReach',
+        "Could not start the local zrok listener at 127.0.0.1:43829. Check whether another ComGu instance owns that port.":'route.zrokPort',
+        "The public proof target was refused. Check the HTTPS Reserved Name.":'route.zrokTarget',
+        "Verification was cancelled or its approval changed; the route remains closed.":'route.zrokChanged',
+        "Stop this connection before changing its restart preference.":'route.zrokRestart',
         'The zrok provider showed an interstitial; route remains closed.':'route.zrokErrorInterstitial',
         'The zrok proof was refused or redirected; route remains closed.':'route.zrokErrorAccess',
         'The zrok certificate or TLS handshake was refused.':'route.zrokErrorTls',
         'A different hosted zrok route is already retained; replacement is not supported.':'route.zrokErrorExisting',
         'Choose an exact reserved HTTPS issuer and the single approved Gemini folder.':'route.zrokErrorRoot',
+        'Choose an exact reserved HTTPS issuer and a Gemini-enabled primary folder.':'route.zrokErrorRoot',
         'Hosted zrok workspace or owner approval changed.':'route.zrokErrorScope',
         'A new local OAuth pairing window is unavailable.':'route.zrokErrorPairing',
         'Hosted zrok private state could not be verified.':'route.zrokErrorState',
         'Hosted zrok intent persistence could not be confirmed; route remains closed.':'route.zrokErrorState',
       };
-      toast(t(typeof error === 'string' && Object.hasOwn(diagnostics,error)
+      // This one native message includes a transport address suffix. Match the
+      // fixed public reason prefix only; never reflect any part of that suffix.
+      const challenge = typeof error === 'string' && error.startsWith('The Reserved Name did not return this Core’s challenge.');
+      toast(t(challenge ? 'route.zrokChallenge' : typeof error === 'string' && Object.hasOwn(diagnostics,error)
         ? diagnostics[error] : 'route.zrokHostedFailed'));
     } finally {
       if (await reconcileOwnerAction()) {
@@ -2185,15 +2285,16 @@
 
   function hostedZrokSetup(preserved, status, roots) {
     if (!status.available) return hint(t('route.zrokHostedUnavailable'));
-    if (roots.length !== 1) return hint(t('route.zrokHostedRootNeeded'));
+    if (!roots.length) return hint(t('route.zrokHostedRootNeeded'));
     if (preserved) return preserved;
     const details = document.createElement('details');
     details.dataset.zrokHostedSetup = '1';
     details.dataset.profile = state.settings?.profile || '';
     details.dataset.locale = lang;
-    details.dataset.rootAlias = roots[0].alias;
-    details.dataset.rootPath = roots[0].path;
-    details.dataset.rootGrant = roots[0].gemini;
+    const approvedSnapshot = hostedRootSnapshot(roots);
+    // This key is a local draft reconciliation hint only (never authorization).
+    details.dataset.roots = approvedSnapshot;
+    details.dataset.saved = String(status.saved_ready);
     const summary = document.createElement('summary');
     summary.textContent = t('route.zrokHostedVerify');
     const form = document.createElement('form');
@@ -2214,28 +2315,47 @@
     // Backend revalidates exact canonical grammar and root identity before
     // native confirmation and again before any outbound hosted proof.
     label.append(caption, issuer);
-    const root = document.createElement('p');
-    root.className = 'hint';
-    root.textContent = t('route.zrokHostedRoot') + ': /' + roots[0].alias;
+    const root = document.createElement('label');
+    root.className = 'field';
+    root.append(t('route.zrokHostedRoot') + ': ');
+    const primary = document.createElement('select');
+    primary.name = 'primary';
+    for (const entry of roots) {
+      const option = document.createElement('option');
+      option.value = entry.alias;
+      option.textContent = '/' + entry.alias;
+      primary.append(option);
+    }
+    if (roots.length === 1) root.append('/' + roots[0].alias);
+    else root.append(primary);
     const verify = document.createElement('button');
     verify.type = 'submit';
     verify.className = 'btn btn-solid';
     verify.textContent = t('route.zrokHostedVerify');
     verify.disabled = !canEdit();
-    form.append(root, label, hint(t('route.zrokHostedNote')), verify);
+    const resume = document.createElement('input');
+    resume.type = 'checkbox'; resume.name = 'resumeOnStartup';
+    // New setup: show persistence prominently and let the owner opt out. The
+    // native confirmation is still required. Never turn an old manual route
+    // into a persistent route just by rendering/reopening this form.
+    resume.defaultChecked = !status.saved_ready;
+    resume.checked = resume.defaultChecked;
+    const resumeLabel = document.createElement('label');
+    resumeLabel.append(resume, ' ', t('route.zrokResume'));
+    form.append(root, label, hint(t('route.zrokHostedNote')), resumeLabel, verify);
     details.append(summary, form);
     details.addEventListener('toggle', () => { if (!details.open) form.reset(); });
     form.addEventListener('submit', event => {
       event.preventDefault();
       const live = hostedZrokStatus();
       const currentRoots = hostedGeminiRoots();
-      if (!canEdit() || !live?.available || live.proof_ready
-          || state.settings?.profile !== details.dataset.profile
-          || currentRoots.length !== 1 || currentRoots[0].alias !== details.dataset.rootAlias
-          || currentRoots[0].path !== details.dataset.rootPath
-          || currentRoots[0].gemini !== details.dataset.rootGrant
-          || !form.reportValidity()) return;
-      const args = {issuer:issuer.value, selectedRoot:currentRoots[0].alias};
+      const alias = primary.value;
+      if (!canEdit() || !form.isConnected || !live?.available || live.busy || live.proof_ready
+          || state.settings?.profile !== details.dataset.profile || String(live.saved_ready) !== details.dataset.saved
+          || hostedRootSnapshot(currentRoots) !== approvedSnapshot
+          || !currentRoots.some(root => root.alias === alias) || !form.reportValidity()) return;
+      const args = {issuer:issuer.value, selectedRoot:alias};
+      if (resume.checked) args.resumeOnStartup = true;
       form.reset();
       // The native command prompts for this exact issuer/root before any
       // outbound proof. No renderer confirmation can substitute for it.
@@ -2255,7 +2375,7 @@
     if (!status) {
       const box = document.createElement('div');
       box.append(hint(t('route.zrokLimit')));
-      if (state.editor && hostedGeminiRoots().length !== 1) box.append(hint(t('route.zrokHostedRootNeeded')));
+      if (state.editor && !hostedGeminiRoots().length) box.append(hint(t('route.zrokHostedRootNeeded')));
       return box;
     }
     const box = document.createElement('div');
@@ -2263,8 +2383,9 @@
     const title = document.createElement('b');
     title.textContent = t('route.zrokHostedTitle');
     box.append(title, hint(t('route.zrokHostedSeparate')));
-    box.append(hint(ownerRouteText(status.proof_ready ? 'route.zrokHostedProven' : 'route.zrokHostedUnverified')));
-    if (status.proof_ready) {
+    box.append(hint(status.busy === true ? t('route.zrokBusy')
+      : status.retry_wait === true ? ownerRouteText('route.zrokRetryWait') : ownerRouteText(status.proof_ready ? 'route.zrokHostedProven' : 'route.zrokHostedUnverified')));
+    if (!status.busy && status.proof_ready) {
       const url = editButton(t('route.zrokHostedShowUrl'), () => {
         if (hostedZrokStatus()?.proof_ready) return hostedZrokAction('show_hosted_zrok_url');
       });
@@ -2280,7 +2401,7 @@
         pair.dataset.focus = 'hosted-zrok-pair';
         box.append(pair);
       }
-    } else {
+    } else if (!status.busy) {
       box.append(hostedZrokSetup(preserved, status, hostedGeminiRoots()));
     }
     // A retained in-process owner can explicitly Stop even if status
@@ -2378,7 +2499,125 @@
     return row;
   }
 
-  function routeRow(id, channel, preservedDraft) {
+  function hostedTailscaleStatus() {
+    const status = state.editor?.hosted_tailscale;
+    return status && ['available','busy','retained','proof_ready','paired','resumable']
+      .every(key => typeof status[key] === 'boolean') ? status : null;
+  }
+
+  async function managedTailscaleAction(command, args, successKey) {
+    if (!canEdit()) return;
+    state.stopping = true;
+    invalidateOwnerReads(false);
+    render();
+    try {
+      if (await invoke(command,args) === true && successKey) toast(t(successKey));
+    } catch (error) {
+      // Closed native ManagedError messages; never echo provider stderr,
+      // credentials, or other arbitrary error content.
+      const reasons = {
+        'Choose a canonical Tailscale Funnel URL and approved folder.':'route.tsInvalid',
+        'This node has not enabled HTTPS/Funnel for that exact port.':'route.tsPolicy',
+        'Tailscale denied permission to manage this node. ComGu did not enable operator rights.':'route.tsPermission',
+        'The Tailscale port is in use or its configuration changed. No existing site is replaced and no alternate URL is selected.':'route.tsConflict',
+        'Tailscale has not confirmed this update or its removal. ComGu is holding the local port and blocking new publication. Retry setup to recheck; inspect Tailscale before restarting ComGu.':'route.tsCleanupHold',
+        'The Tailscale port or route is already in use; nothing will be overwritten.':'route.tsConflict',
+        'The local owner approval is no longer current.':'route.tsRevoked',
+        'The stock Tailscale service or foreground protocol is unavailable.':'route.tsDaemon',
+        'Tailscale did not confirm the exact mapping; the session was closed without retrying.':'route.tsAmbiguous',
+        'The local listener is closed, but Tailscale removal could not be confirmed.':'route.tsCleanup',
+        'The private saved route could not be verified for this issuer, scope and root.':'route.tsRecords',
+        'The private loopback gateway could not open.':'route.tsListener',
+        'The one-time TLS route proof did not match the held listener.':'route.tsProof',
+        'The gateway is not ready for a new local pairing.':'route.tsPairing',
+      };
+      toast(t(typeof error === 'string' && Object.hasOwn(reasons,error) ? reasons[error] : 'route.tsManagedFailed'));
+    } finally {
+      if (await reconcileOwnerAction()) {
+        await Promise.all([refreshSettings(),refreshConnections()]);
+        render();
+      }
+    }
+  }
+
+  function hostedTailscaleControls(preserved) {
+    const status = hostedTailscaleStatus();
+    if (!status) return null;
+    const box = document.createElement('div');
+    box.className = 'route-setup';
+    const title = document.createElement('b');
+    title.textContent = t('route.tsManaged');
+    box.append(title);
+    const roots = hostedGeminiRoots();
+    if (status.busy) box.append(hint(t('route.tsManagedBusy')));
+    else if (status.proof_ready) {
+      box.append(hint(ownerRouteText('route.tsManagedReady')));
+      const url = editButton(t('route.zrokHostedShowUrl'), () => {
+        if (hostedTailscaleStatus()?.proof_ready) return managedTailscaleAction('show_hosted_tailscale_url');
+      });
+      url.dataset.focus='hosted-tailscale-url';
+      box.append(url);
+      if (status.resumable) box.append(hint(ownerRouteText('route.zrokHostedResumable')));
+      else {
+        if (status.paired) box.append(hint(ownerRouteText('route.tsRepair')));
+        const pair=editButton(t('route.zrokHostedArm'),()=>{
+          const current=hostedTailscaleStatus();
+          if (current?.proof_ready && !current.resumable) return managedTailscaleAction('arm_hosted_tailscale_pairing');
+        });
+        pair.dataset.focus='hosted-tailscale-pair';
+        box.append(pair);
+      }
+    } else if (status.retained) box.append(hint(ownerRouteText('route.tsManagedLost')));
+    else if (status.available && roots.length) {
+      if (preserved) box.append(preserved);
+      else {
+        const details=document.createElement('details');
+        details.dataset.managedTailscale='1';
+        details.dataset.profile=state.settings?.profile||'';
+        details.dataset.locale=lang;
+        details.dataset.roots=hostedRootSnapshot(roots);
+        const summary=document.createElement('summary');
+        summary.textContent=t('route.tsManagedVerify');
+        const form=document.createElement('form');
+        form.className='route-setup';form.autocomplete='off';
+        const label=document.createElement('label'); label.className='field';
+        const issuer=document.createElement('input');
+        issuer.type='text';issuer.name='issuer';issuer.required=true;
+        issuer.maxLength=200;issuer.autocomplete='off';issuer.spellcheck=false;
+        label.append(t('route.tsManagedIssuer'),issuer);
+        const primaryLabel=document.createElement('label');primaryLabel.className='field';
+        primaryLabel.append(t('route.zrokHostedRoot'));
+        const primary=document.createElement('select');primary.name='primary';
+        for(const root of roots){
+          const option=document.createElement('option');option.value=root.alias;option.textContent='/'+root.alias;primary.append(option);
+        }
+        primaryLabel.append(primary);
+        const verify=document.createElement('button');
+        verify.type='submit';verify.className='btn btn-solid';verify.textContent=t('route.tsManagedVerify');verify.disabled=!canEdit();
+        form.append(primaryLabel,label,hint(t('route.tsManagedNote')),verify);
+        details.append(summary,form);box.append(details);
+        details.addEventListener('toggle',()=>{if(!details.open)form.reset();});
+        form.addEventListener('submit',event=>{
+          event.preventDefault();
+          const current=hostedTailscaleStatus();
+          if (!canEdit() || !form.isConnected || !current?.available || current.busy || current.retained || current.proof_ready
+              || details.dataset.profile !== state.settings?.profile || details.dataset.roots !== hostedRootSnapshot(hostedGeminiRoots())
+              || !roots.some(root=>root.alias===primary.value) || !form.reportValidity()) return;
+          const args={issuer:issuer.value,selectedRoot:primary.value};
+          form.reset();
+          void managedTailscaleAction('connect_hosted_tailscale',args);
+        });
+      }
+    } else box.append(hint(t('route.tsUnavailable')));
+    if(status.busy || status.retained || status.proof_ready){
+      const stop=editButton(t('route.tsManagedStop'),()=>managedTailscaleAction('stop_hosted_tailscale',undefined,'route.tsManagedStopped'));
+      stop.dataset.focus='hosted-tailscale-stop';
+      box.append(stop);
+    }
+    return box;
+  }
+
+  function routeRow(id, channel, preservedDraft, preservedManaged) {
     const row = document.createElement('div');
     row.className = 'route-row';
     const head = document.createElement('div');
@@ -2424,6 +2663,10 @@
       if (id === 'tailscale') row.append(hint(t('route.tsObserveOnly')));
     }
     if (id === 'zrok2') row.append(hostedZrokControls(preservedDraft));
+    if (id === 'tailscale') {
+      const managed=hostedTailscaleControls(preservedManaged);
+      if(managed) row.prepend(managed);
+    }
     return row;
   }
 
@@ -2447,13 +2690,19 @@
     const hostedRoots = hostedGeminiRoots();
     const hostedStatus = hostedZrokStatus();
     const preservedHostedZrok = previousHostedZrok?.open && !previousHostedZrok.closest('details:not([open])') && canEdit()
-      && hostedStatus?.available && !hostedStatus.proof_ready
+      && hostedStatus?.available && !hostedStatus.busy && !hostedStatus.proof_ready
       && state.page === 'connections' && previousHostedZrok.dataset.profile === state.settings?.profile
-      && previousHostedZrok.dataset.locale === lang && hostedRoots.length === 1
-      && previousHostedZrok.dataset.rootAlias === hostedRoots[0].alias
-      && previousHostedZrok.dataset.rootPath === hostedRoots[0].path
-      && previousHostedZrok.dataset.rootGrant === hostedRoots[0].gemini ? previousHostedZrok : null;
-    const draftFocus = [preservedOpenAi, preservedTailscale, preservedHostedZrok].some(draft => draft?.contains(document.activeElement))
+      && previousHostedZrok.dataset.locale === lang && previousHostedZrok.dataset.saved === String(hostedStatus.saved_ready)
+      && hostedRoots.length > 0
+      && previousHostedZrok.dataset.roots === hostedRootSnapshot(hostedRoots) ? previousHostedZrok : null;
+    const previousManaged = elements.setupBody.querySelector('details[data-managed-tailscale]');
+    const managedStatus=hostedTailscaleStatus();
+    const preservedManaged=previousManaged?.open && !previousManaged.closest('details:not([open])') && canEdit()
+      && managedStatus?.available && !managedStatus.busy && !managedStatus.retained && !managedStatus.proof_ready
+      && state.page==='connections' && previousManaged.dataset.profile===state.settings?.profile
+      && previousManaged.dataset.locale===lang && previousManaged.dataset.roots===hostedRootSnapshot(hostedRoots) ? previousManaged : null;
+    if(previousManaged && !preservedManaged) previousManaged.querySelector('form').reset();
+    const draftFocus = [preservedOpenAi, preservedTailscale, preservedHostedZrok, preservedManaged].some(draft => draft?.contains(document.activeElement))
       ? document.activeElement : null;
     if (previousOpenAi && !preservedOpenAi) {
       previousOpenAi.querySelector('input[type=password]').value = '';
@@ -2487,6 +2736,8 @@
     const routeFresh = state.coreFresh && state.connectionsFresh;
     const routingActive = routeFresh && (state.route === 'zrok2'
       ? state.editorFresh && hostedStatus?.proof_ready === true
+      : state.route === 'tailscale' && managedStatus
+        ? state.editorFresh && managedStatus.proof_ready
       : state.route === 'manual'
         ? state.editorFresh && state.editor?.manual_origin?.ready === true
         : selectedRoute && isActiveState(selectedRoute.state));
@@ -2502,7 +2753,7 @@
     for (const [value, label] of [
       ['oai_tunnel', t('cn.gptTarget') + ' · OpenAI'],
       ['manual', t('cn.gptTarget') + ' · ' + t('route.manualTitle')],
-      ['tailscale', t('cn.geminiTarget') + ' · Tailscale (' + t('cn.observation') + ')'],
+      ['tailscale', t('cn.geminiTarget') + ' · Tailscale' + (managedStatus ? '' : ' (' + t('cn.observation') + ')')],
       ['zrok2', t('cn.geminiTarget') + ' · zrok2'],
     ]) {
       const option = document.createElement('option');
@@ -2608,7 +2859,8 @@
           other.append(summary);
           for (const item of routing) {
             const row = routeRow(item.id, item.channel, item.id === 'oai_tunnel' ? preservedOpenAi
-              : item.id === 'tailscale' ? preservedTailscale : item.id === 'zrok2' ? preservedHostedZrok : null);
+              : item.id === 'tailscale' ? preservedTailscale : item.id === 'zrok2' ? preservedHostedZrok : null,
+              item.id === 'tailscale' ? preservedManaged : null);
             const selected = item.id === state.route || (state.route === 'oai_tunnel' && item.id === 'oai_desktop_tunnel');
             (selected ? wrap : other).append(row);
           }
@@ -2629,6 +2881,9 @@
       },
     ];
 
+    const routingStep = steps.find(step => step.id === 'routing');
+    steps.splice(steps.indexOf(routingStep), 1);
+    steps.splice(2, 0, routingStep);
     let firstOpen = null;
     let doneCount = 0;
     const chosenConnector = routeTarget === 'gpt' ? 'chatgpt' : 'gemini';
@@ -2643,6 +2898,7 @@
     const list = document.createElement('ol');
     list.className = 'wizard';
     for (const step of steps) {
+      if (['gemini', 'chatgpt'].includes(step.id) && step.id !== chosenConnector) continue;
       const item = document.createElement('li');
       const current = !!(firstOpen && firstOpen.id === step.id);
       item.className = 'step' + (step.done ? ' is-done' : '') + (current ? ' is-current' : '');
@@ -2784,11 +3040,14 @@
 
   function jobRow(job, section) {
     const problem = isProblem(job);
-    const row = document.createElement('button');
-    row.type = 'button';
-    row.className = 'job' + (job.id === state.selectedId ? ' is-sel' : '');
+    // v3 Chat toolBody: keep the open call keyed by durable ID, not DOM position.
+    const disclosure = document.createElement('details');
+    disclosure.className = 'tool';
+    disclosure.open = job.id === state.selectedId;
+    const row = document.createElement('summary');
+    row.className = 'job' + (disclosure.open ? ' is-sel' : '');
     row.dataset.jobId = job.id;
-    row.setAttribute('aria-pressed', job.id === state.selectedId ? 'true' : 'false');
+    row.setAttribute('aria-expanded', String(disclosure.open));
 
     const dot = document.createElement('span');
     dot.className = 'job-dot'
@@ -2811,8 +3070,13 @@
     if (section === 'running' && state.activityFresh && job.started_at) side.dataset.startedAt = String(job.started_at);
 
     row.append(dot, main, side);
-    row.addEventListener('click', () => { selectJob(job.id); });
-    return row;
+    row.addEventListener('click', event => {
+      event.preventDefault(); // only the selected, owner-bound row may host detail
+      if (state.selectedId === job.id) closeJob();
+      else selectJob(job.id);
+    });
+    disclosure.append(row);
+    return disclosure;
   }
 
   function renderJobList(container, jobs, section, emptyText) {
@@ -2833,11 +3097,15 @@
   }
 
   function updateJobSelection() {
+    let host = document.getElementById('activity-detail-park');
     for (const row of document.querySelectorAll('.job')) {
       const selected = row.dataset.jobId === state.selectedId;
       row.classList.toggle('is-sel', selected);
-      row.setAttribute('aria-pressed', selected ? 'true' : 'false');
+      row.setAttribute('aria-expanded', String(selected));
+      row.parentElement.open = selected;
+      if (selected) host = row.parentElement;
     }
+    if (elements.detailCard.parentElement !== host) host.append(elements.detailCard);
   }
 
   function renderActivityLists() {
@@ -2942,10 +3210,11 @@
     tagElement.textContent = fresh ? labelState : t('health.lastKnown', {state: labelState});
     tagElement.className = 'tag is-mono' + (fresh ? (problem ? ' is-bad' : (running ? ' is-live' : '')) : '');
 
+    const execution = job.execution;
     const head = document.createElement('div');
     head.className = 'detail-head';
     const command = document.createElement('h3');
-    command.textContent = job.command || t('act.noCommand');
+    command.textContent = execution?.command || t('act.noCommand');
     const meta = document.createElement('div');
     meta.className = 'detail-meta';
     meta.append(metaItem(t('act.state'), jobStateLabel(job.state)));
@@ -2957,9 +3226,50 @@
     if (job.started_at) {
       meta.append(metaItem(t('act.duration'), formatDuration(job.started_at, job.finished_at || (fresh ? null : state.detailAt))));
     }
-    head.append(selectableField(t('act.id'), job.id), command, meta);
+    if (execution?.cwd) meta.append(metaItem(t('act.cwd'), execution.cwd));
+    if (Number.isInteger(execution?.exit_code)) meta.append(metaItem(t('act.exit'), String(execution.exit_code)));
+    head.append(meta, selectableField(t('act.id'), job.id));
+    if (job.capture_withheld_reason === 'credential_unavailable') head.append(hint(t('act.credentialUnavailable')));
+    // Never expose a job's opaque payload, scope fingerprint or raw outcome.
+    // The owner-scoped native projection is the only source of displayable text.
+    if (!execution) {
+      if (!fresh) head.append(hint(t('act.staleDetail')));
+      head.append(hint(t('act.noDetail')));
+      body.append(head);
+      return;
+    }
+    const copy = (field, name, value) => {
+      const button = document.createElement('button');
+      button.type = 'button'; button.className = 'btn';
+      button.textContent = t(name);
+      const revision = job.copy_revision;
+      const allowed = !job.capture_withheld_reason && typeof revision === 'string' && revision.length > 0 && typeof value === 'string'
+        && value.length > 0 && value.length <= 4096 && new TextEncoder().encode(value).length <= 4096
+        && value !== '[redacted]' && (field === 'command' ? !job.command_truncated
+          : execution.output_source === 'recorded_summary' && execution.output_truncated !== true);
+      const current = () => allowed && canEdit() && state.detailFresh && state.activityFresh
+        && state.selectedId === job.id && state.detail?.copy_revision === revision;
+      button.disabled = !fresh || !current();
+      button.addEventListener('click', async () => {
+        if (button.disabled || !button.isConnected || !current()) return;
+        button.disabled = true;
+        try {
+          if (await invoke('activity_copy', { id: job.id, field, revision }) !== true) throw new Error();
+          toast(t('ui.copied'));
+        } catch (_) {
+          toast(t('ui.copyFailed'));
+          // The native report revision may have expired. Refresh the view, not
+          // the clipboard operation: another deliberate Copy remains necessary.
+          if (current() && !state.detailLoading) void loadDetail(job.id);
+        } finally { button.disabled = !current(); }
+      });
+      return button;
+    };
+    const commandLabel = document.createElement('h4');
+    commandLabel.textContent = t('act.command');
+    head.append(commandLabel, command, copy('command','act.copyCommand',execution.command));
     if (!fresh) head.append(hint(t('act.staleDetail')));
-    if (job.command_truncated) {
+    if (execution.command_truncated || job.command_truncated) {
       const note = document.createElement('p');
       note.className = 'detail-note';
       note.textContent = t('act.commandTruncated');
@@ -2967,14 +3277,18 @@
     }
     const label = document.createElement('div');
     label.className = 'detail-label';
-    label.textContent = t('act.output');
+    label.textContent = t(execution.output_source === 'recorded_summary' ? 'act.captureRecorded'
+      : execution.output_source === 'live_pty' ? 'act.captureLive' : 'act.output');
     head.append(label);
     body.append(head);
 
     const output = document.createElement('pre');
     output.className = 'detail-out';
-    output.textContent = job.output || t('act.noOutput');
+    const text = execution.output_source !== 'unavailable' ? execution.combined_output : null;
+    output.textContent = text || t('act.noOutput');
     body.append(output);
+    if (execution.output_truncated) body.append(hint(t('act.outputTruncated')));
+    if (text) body.append(copy('combined_output','act.copyOutput',text));
     output.scrollTop = previousScroll;
     if (keepIdFocus) {
       const id = body.querySelector('input[readonly]');
@@ -2985,8 +3299,10 @@
 
   function renderActivity() {
     const listKey = lang + '|' + JSON.stringify([state.activity, state.activityError, state.activityFresh, state.filter]);
+    const timeline = elements.runningList.closest('[data-panel="activity"]');
+    const scroll = timeline.scrollTop;
     if (changed('activityLists', listKey)) renderActivityLists();
-    else updateJobSelection();
+    updateJobSelection();
     for (const elapsed of elements.runningList.querySelectorAll('[data-started-at]')) {
       if (state.activityFresh) setText(elapsed, formatDuration(Number(elapsed.dataset.startedAt), null));
     }
@@ -2994,6 +3310,7 @@
       state.selectedId, state.detail, state.detailError, state.detailFresh, state.activityFresh, state.detail?.id !== state.selectedId && state.detailLoading,
     ]);
     if (changed('activityDetail', detailKey)) renderActivityDetail();
+    if (timeline.scrollTop !== scroll) timeline.scrollTop = scroll;
   }
 
   function renderToolsView() {
@@ -3739,13 +4056,14 @@
     state.detailState = null;
     state.detailLoading = false;
     loadDetail(id);
-    if (window.matchMedia('(max-width: 900px)').matches) {
-      window.setTimeout(() => {
-        if (elements.detailCard && elements.detailCard.scrollIntoView) {
-          elements.detailCard.scrollIntoView({ block: 'start', behavior: 'smooth' });
-        }
-      }, 0);
-    }
+  }
+
+  function closeJob() {
+    // A pending read from a collapsed or replaced row must not resurrect it.
+    ++detailRequest;
+    state.selectedId = state.detail = state.detailError = state.detailState = null;
+    state.detailFresh = state.detailLoading = false;
+    render();
   }
 
   async function refreshActivity() {
@@ -3759,15 +4077,7 @@
       state.activityFresh = state.coreFresh && coreRunning();
       state.activityAt = Date.now();
       state.activityError = null;
-      if (!state.selectedId) {
-        const first = (data.running && data.running[0]) || (data.history && data.history[0]);
-        if (first) {
-          state.selectedId = first.id;
-          state.detail = null;
-          state.detailError = null;
-          state.detailState = null;
-        }
-      }
+      if (state.selectedId && !findJob(state.selectedId)) closeJob();
     } catch (error) {
       if (epoch !== ownerReadEpoch()) return;
       markActivityStale();
@@ -3924,9 +4234,24 @@
     applyLocale();
     render();
   });
+  // Classic header Version dialog: reuse the exact same authenticated updater
+  // surface as Status. Opening only reads local state; checking/downloading
+  // is an explicit action. The native dialog owns focus trapping and Escape.
+  const updateDialog = document.getElementById('update-panel');
+  const updateCard = document.getElementById('update-card');
+  const updateHome = updateCard.parentElement;
   elements.version.addEventListener('click', () => {
-    showPage('status');
-    elements.updateBody.closest('section')?.scrollIntoView?.({ block: 'nearest' });
+    if (updateDialog.open) return;
+    if (typeof updateDialog.showModal !== 'function') { showPage('status'); return; }
+    document.getElementById('update-dialog-body').append(updateCard);
+    updateDialog.showModal();
+    document.getElementById('update-close').focus();
+    void refreshUpdateStatus();
+  });
+  document.getElementById('update-close').addEventListener('click', () => updateDialog.close());
+  updateDialog.addEventListener('close', () => {
+    updateHome.append(updateCard);
+    elements.version.focus({preventScroll:true});
   });
   elements.power.addEventListener('click', toggleCore);
   document.getElementById('connections-refresh').addEventListener('click', async () => {
@@ -3942,7 +4267,7 @@
     // Arrow keys belong to the active widget; only the page navigation cycles pages.
     if (!event.target?.closest?.('nav .nav-btn') || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     event.preventDefault();
-    const ids = ['home', 'connections', 'activity', 'status'];
+    const ids = ['home', 'connections', 'activity'];
     const index = ids.indexOf(state.page);
     if (index < 0) return;
     const next = event.key === 'ArrowRight'

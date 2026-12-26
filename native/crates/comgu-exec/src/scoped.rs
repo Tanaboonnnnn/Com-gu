@@ -163,7 +163,8 @@ impl ScopedExecOwner {
         // never a broad explicit policy or the unconfined mode.
         let manager =
             ExecManager::from_owner_proof(Arc::clone(&roots), proof, ExecConfig::default())?
-                .with_owner_authority(Arc::clone(&owner_current));
+                .with_owner_authority(Arc::clone(&owner_current))
+                .with_activity_outputs(jobs.activity_outputs());
         Ok(Self {
             scope,
             manager: Arc::new(manager),
@@ -187,12 +188,20 @@ impl ScopedExecOwner {
         let args = parse_exec_command_args(arguments)?;
         let workdir = resolve_workdir(&self.roots, args.workdir.as_deref())?;
         let command = args.commands.join("\n");
-        let payload = serde_json::to_vec(&json!({
-            "scope": hex(&self.scope), "fingerprint": hex(&fingerprint),
-            "command": command.chars().take(1024).collect::<String>(),
-            "cwd": workdir.display,
-        }))
-        .map_err(|_| "job request unavailable".to_owned())?;
+        let make_payload = |cmd: &str, cwd: &str, withheld: bool| {
+            let mut value = json!({
+                "scope": hex(&self.scope), "fingerprint": hex(&fingerprint),
+                "command": cmd.chars().take(1024).collect::<String>(), "cwd": cwd,
+            });
+            if withheld {
+                value["capture_withheld"] = true.into();
+            }
+            serde_json::to_vec(&value).map_err(|_| "job request unavailable".to_owned())
+        };
+        let filter = self.jobs.activity_outputs().filter();
+        let safe_cmd = filter.display(&command);
+        let safe_cwd = filter.display(&workdir.display);
+        let payload = make_payload(&safe_cmd, &safe_cwd, filter.capture_unavailable())?;
         let request = SubmitRequest::new(
             format!("scoped-exec-{}-{}", hex(&self.scope), hex(&request_key)),
             SCOPED_EXEC_KIND,
@@ -291,8 +300,42 @@ impl ScopedExecOwner {
             }
             manager.scoped_completion(ctx.job_id(), ExecStatus::Exited(exit), false)
         });
-        let (job, fresh) = self.recorder.submit(&self.jobs, request, launch)
-            .map_err(|error| format!("command job not admitted: {error}; reuse the request_id when checking its outcome"))?;
+        let result = self.recorder.submit(&self.jobs, request.clone(), launch);
+        let result = if matches!(result, Err(JobError::Conflict)) {
+            // Per-job idempotency and exact trusted scope/fingerprint are
+            // unchanged by presentation policy. Only query existing receipts;
+            // never resubmit the alternate representations. Covers old raw,
+            // partial/whole redactions and an offline/then-unlocked vault.
+            let marker = comgu_jobs::presentation::REDACTED;
+            let mut matched = None;
+            for (cmd, cwd, unavailable) in [
+                (command.as_str(), workdir.display.as_str(), false),
+                (marker, workdir.display.as_str(), false),
+                (command.as_str(), marker, false),
+                (marker, marker, false),
+                (marker, marker, true),
+            ] {
+                let old = request
+                    .clone()
+                    .with_payload(make_payload(cmd, cwd, unavailable)?);
+                match self.jobs.existing_receipt(&old) {
+                    Ok(Some(job)) => {
+                        matched = Some(job);
+                        break;
+                    }
+                    Ok(None) | Err(JobError::Conflict) => (),
+                    Err(error) => return Err(format!("command job receipt unavailable: {error}")),
+                }
+            }
+            matched.map(|job| (job, false)).ok_or(JobError::Conflict)
+        } else {
+            result
+        };
+        let (job, fresh) = result.map_err(|error| {
+            format!(
+                "command job not admitted: {error}; reuse the request_id when checking its outcome"
+            )
+        })?;
         // In particular, an identical duplicate is only a receipt. It never
         // attaches another native invocation or drains the existing terminal.
         if fresh {
@@ -350,7 +393,17 @@ impl ScopedExecOwner {
             data["exit_code"] = json!(code);
         }
         if let Some(detail) = job.outcome_detail {
-            data["detail"] = json!(detail);
+            // Durable/Activity receipts must never retain echoed stdin. The
+            // same authorized caller can still poll its existing in-memory
+            // terminal for its own bounded, screened result. No observer or
+            // profile-file path can access this view; recheck below.
+            let caller_detail =
+                if !job.state.is_active() && detail.ends_with("; output: [redacted]") {
+                    self.manager.scoped_caller_detail(job_id)
+                } else {
+                    None
+                };
+            data["detail"] = json!(caller_detail.unwrap_or(detail));
         }
         self.check(&request_current)?;
         Ok(ScopedExecReply {

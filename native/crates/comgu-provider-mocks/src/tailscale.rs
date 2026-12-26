@@ -136,7 +136,9 @@ fn handler(state: Arc<Mutex<TailscaleState>>) -> impl Fn(&Request) -> Response +
             return Response::json(405, json!({ "error": "method not allowed" }));
         }
         match request.path.as_str() {
-            "/localapi/v0/status" => Response::json(200, state.status.clone()),
+            "/localapi/v0/status" if request.query.as_deref() == Some("peers=false") => {
+                Response::json(200, state.status.clone())
+            }
             "/localapi/v0/serve-config" => Response::json(200, state.serve.clone()),
             "/localapi/v0/prefs" => Response::json(200, state.prefs.clone()),
             _ => Response::json(404, json!({ "error": "not found" })),

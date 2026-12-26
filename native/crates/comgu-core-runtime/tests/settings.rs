@@ -793,7 +793,18 @@ fn owner_can_enable_and_disable_saved_providers_without_changing_credentials() {
             serde_json::from_slice(&fs::read(profile.join(SETTINGS_FILE)).unwrap()).unwrap();
         doc["connections"].clone()
     };
-    assert_eq!(read_channels(), expected);
+    let protected = read_channels();
+    let mut after_disable = initial;
+    for (provider, field) in [("openai_tunnel", "api_key"), ("zrok2", "account_token")] {
+        let value = &protected[provider][field];
+        assert!(value["os_vault_v1"].is_string());
+        expected[provider][field] = value.clone();
+        after_disable[provider][field] = value.clone();
+    }
+    let disk = fs::read_to_string(profile.join(SETTINGS_FILE)).unwrap();
+    assert!(!disk.contains(DUMMY_OPENAI_API_KEY));
+    assert!(!disk.contains(DUMMY_ZROK_TOKEN));
+    assert_eq!(protected, expected);
     let mut manager = ConnectionManager::start(
         Settings::load(&profile).unwrap().connection_config(),
         None,
@@ -824,7 +835,7 @@ fn owner_can_enable_and_disable_saved_providers_without_changing_credentials() {
         )
         .unwrap();
     }
-    assert_eq!(read_channels(), initial);
+    assert_eq!(read_channels(), after_disable);
     manager.shutdown();
     // Like the desktop owner Lifecycle, shut down the existing generation
     // before starting the next one from the newly saved settings.
@@ -977,6 +988,10 @@ fn saved_openai_desktop_id_validation_refuses_only_invalid_optional_lane() {
         assert!(config.openai.is_some(), "valid Core must stay usable");
         assert_eq!(config.openai_desktop.is_some(), ready);
         let doc: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let protected = &doc["connections"]["openai_tunnel"]["api_key"];
+        assert!(protected["os_vault_v1"].is_string());
+        assert!(!doc.to_string().contains(DUMMY_OPENAI_API_KEY));
+        channels["openai_tunnel"]["api_key"] = protected.clone();
         assert_eq!(
             doc["connections"], channels,
             "preserve the private optional ID for repair"
@@ -1029,10 +1044,8 @@ fn first_openai_setup_writes_only_disabled_private_configuration() {
     assert!(!format!("{saved:?}").contains(desktop_id));
     let doc: serde_json::Value =
         serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
-    assert_eq!(
-        doc["connections"]["openai_tunnel"]["api_key"],
-        DUMMY_OPENAI_API_KEY
-    );
+    assert!(doc["connections"]["openai_tunnel"]["api_key"]["os_vault_v1"].is_string());
+    assert!(!doc.to_string().contains(DUMMY_OPENAI_API_KEY));
     assert_eq!(doc["connections"]["openai_tunnel"]["surface"], "core");
     assert_eq!(
         doc["connections"]["openai_tunnel"]["desktop_tunnel_id"],
@@ -1363,7 +1376,10 @@ fn saved_cloudflared_without_fresh_native_receipt_never_starts_public_helper() {
     let scratch = Scratch::new("saved-quick-tunnel");
     let profile = scratch.profile();
     let lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
-    let binary = support::mock_tunnel_client_binary();
+    // This is non-launching Cloudflared setup, which deliberately requires
+    // trusted ancestor directories. The OpenAI hard-link fixture lives in
+    // system temporary storage and is not valid under that separate policy.
+    let binary = support::built_mock_tunnel_client_binary();
     let probe = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = probe.local_addr().unwrap().port();
     drop(probe);
@@ -1394,4 +1410,45 @@ fn saved_cloudflared_without_fresh_native_receipt_never_starts_public_helper() {
     let report = runtime.shutdown();
     assert!(report.completed());
     assert!(!report.steps.contains(&ShutdownStep::CloudflaredStopped));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn failed_legacy_provider_migration_refuses_launch_but_core_stays_live() {
+    use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig, SettingsEdit};
+    let scratch = Scratch::new("legacy-credential-runtime-refusal");
+    let profile = scratch.profile();
+    let lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
+    let binary = support::mock_tunnel_client_binary();
+    let key = "synthetic fixture with a space";
+    write_connections(
+        &profile,
+        serde_json::json!({
+            "gemini_gateway":false,"tailscale":false,"zrok2":false,
+            "openai_tunnel":{"enabled":true,"api_key":key,"tunnel_id":DUMMY_TUNNEL_ID,
+                "binary_path":binary.to_string_lossy(),"surface":"core"}
+        }),
+    );
+    let path = profile.join(SETTINGS_FILE);
+    let prior = fs::read(&path).unwrap();
+    let runtime = CoreRuntime::start(CoreRuntimeConfig::new(&profile), lease).unwrap();
+    assert_eq!(
+        runtime.connections().openai,
+        ConnectionStatus::refused(
+            "secure credential migration unavailable; original settings retained"
+        )
+    );
+    assert!(!profile.join(OPENAI_HEALTH_FILE).exists());
+    assert_eq!(fs::read(&path).unwrap(), prior);
+    Settings::edit(
+        &profile,
+        SettingsEdit::ProviderEnabled {
+            name: "openai_tunnel".into(),
+            enabled: false,
+        },
+    )
+    .unwrap();
+    Settings::edit(&profile, SettingsEdit::ReadOnly(true)).unwrap();
+    assert!(runtime.shutdown().completed());
+    assert!(!Settings::load(&profile).unwrap().connections.openai_tunnel);
 }
