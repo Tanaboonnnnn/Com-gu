@@ -1914,3 +1914,9 @@ dialog.update-panel::backdrop { background:rgb(0 0 0 / 42%); }
 .owner-scope-switch[aria-checked=true]::after { left:16px;background:var(--sunk); }
 .owner-scope-switch:disabled { opacity:.5;cursor:not-allowed; }
 .owner-scope-summary:focus-visible,.owner-scope-switch:focus-visible { outline:2px solid var(--ring);outline-offset:2px; }
+
+
+/* Empty-state notes inside a feed are not event rows: keep the standard
+   .empty block instead of the fixed time/subject/rest event columns. */
+.feed p.empty { display:block; min-height:0; padding:4px 14px 14px; font-size:12px; color:var(--faint); }
+.feed p.empty:hover { background:none; }

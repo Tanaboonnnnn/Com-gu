@@ -219,9 +219,13 @@ def matching_button_action(pyatspi, matches, *, disclosure=False, scroll=False):
                         # Resolve an actual semantic action before scrolling;
                         # do not send keys to an unnamed panel or webview.
                         action = candidate.queryAction()
+                        # WebKitGTK exposes a <summary> disclosure as an unnamed
+                        # default action (action name ""); accept it only for the
+                        # exact-name disclosure match above.
                         accepted = [i for i in range(action.nActions)
                                     if action.getName(i).lower() in
-                                    ("click", "press", "activate", "expand", "collapse", "toggle")]
+                                    ("click", "press", "activate", "expand", "collapse", "toggle")
+                                    or (disclosure and not action.getName(i).strip())]
                         if not accepted:
                             continue
                         if not state.contains(pyatspi.STATE_SHOWING):
@@ -281,6 +285,26 @@ def scroll_review_text(pyatspi, text):
         pass
     return False
 
+
+
+def disclosure_node(pyatspi, text):
+    """Return the exact visible disclosure node for a keyboard activation."""
+    try:
+        desktop = pyatspi.Registry.getDesktop(0)
+        frames = [node for node in descendants(desktop)
+                  if node.getRole() == pyatspi.ROLE_FRAME and node.name == "ComGu"]
+        if len(frames) != 1:
+            return None
+        for node in descendants(frames[0]):
+            try:
+                if ((node.name or "").strip() == text
+                        and node.getState().contains(pyatspi.STATE_SHOWING)):
+                    return node
+            except Exception:
+                continue
+    except Exception:
+        return None
+    return None
 
 
 def reveal_setup_advanced(pyatspi, app, owned_window):
@@ -420,17 +444,20 @@ def review_text_visible(pyatspi, text):
                   if node.getRole() == pyatspi.ROLE_FRAME and node.name == "ComGu"]
         if len(frames) != 1:
             return False
+        # CSS text-transform (for example the uppercase update state tag) is
+        # reflected in the accessible text, so compare case-insensitively.
+        needle = text.casefold()
         for node in descendants(frames[0]):
             try:
                 state = node.getState()
                 if not all(state.contains(flag) for flag in
                            (pyatspi.STATE_SHOWING, pyatspi.STATE_VISIBLE)):
                     continue
-                if text in (node.name or ""):
+                if needle in (node.name or "").casefold():
                     return True
                 try:
                     content = node.queryText()
-                    if text in content.getText(0, min(content.characterCount, 4096)):
+                    if needle in content.getText(0, min(content.characterCount, 4096)).casefold():
                         return True
                 except Exception:
                     continue
@@ -523,9 +550,13 @@ def review_screens(app, owned_window, cli, profile, scratch, output, pyatspi,
     page("linux-status-updates-review",
          lambda: matching_button_action(pyatspi, lambda name:
                     name == "Open Updates · v" + version if version else name.startswith("Open Updates · v5")),
-         lambda: review_text_visible(pyatspi, "Current version")
-                 and review_text_visible(pyatspi, "Check for updates")
-                 and (not version or review_text_visible(pyatspi, version)), ready_seconds=25)
+         # WebKitGTK's AT-SPI tree exposes each key/value row as a section
+         # named by its value only; the inline "Current version" label is not
+         # a separate accessible node. Require the modal's own terminal check
+         # button, the exact local package version and the update note.
+         lambda: review_text_visible(pyatspi, "Check for updates")
+                 and (not version or review_text_visible(pyatspi, version))
+                 and review_text_visible(pyatspi, "Updates replace ComGu 5"), ready_seconds=25)
     if "linux-status-updates-review" not in failures:
         if review_text_visible(pyatspi, "Update failed"):
             print("FAIL: GitHub update metadata request; UI terminal error is visible", flush=True)
@@ -632,7 +663,22 @@ def inner_session(scratch, desktop, cli, output):
         capture(app, owned_window, output, scratch, "linux-setup-before-advanced")
         advanced = wait_for(app, "Classic Setup Advanced control absent",
                             lambda: reveal_setup_advanced(pyatspi, app, owned_window), seconds=20)
-        require(advanced[0].doAction(advanced[1]), "Classic Setup Advanced action refused")
+        if not advanced[0].doAction(advanced[1]):
+            # WebKitGTK exposes the <summary> disclosure with an unnamed default
+            # action that doAction cannot invoke. Activate it as the keyboard
+            # user would: focus the exact visible disclosure, then press Space.
+            node = wait_for(app, "Classic Setup Advanced control absent",
+                            lambda: disclosure_node(pyatspi, "Advanced — method, program, startup"),
+                            seconds=5)
+            try:
+                node.queryComponent().grabFocus()
+            except Exception:
+                pass
+            require(checked_command(["xdotool", "getactivewindow"], "Setup focus unavailable")
+                    == owned_window, "Setup owner is not active")
+            checked_command(["xdotool", "key", "--clearmodifiers", "space"],
+                            "Classic Setup Advanced key refused")
+            time.sleep(0.2)
         wait_for(app, "Visible Stop Core action not present in real accessibility tree",
                  lambda: matching_button_action(pyatspi, lambda name: name == "Stop Core", scroll=True))
         print("PASS: first-run Desktop, private profile, real authenticated Core readiness", flush=True)

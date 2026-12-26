@@ -272,11 +272,14 @@ public static class ClassicCapture {
     $stage='version'
     # A new unadmitted profile may initially show v5; the opened modal must
     # still report the exact package version from local updater status.
+    # Windows PowerShell 5.1 reads BOM-less scripts as ANSI, so keep this file
+    # ASCII-only and build the middle dot (U+00B7) from its code point.
+    $dot = [char]0x00B7
     $versionButton = $null
     $end = [DateTime]::UtcNow.AddSeconds(10)
     while ($null -eq $versionButton -and [DateTime]::UtcNow -lt $end) {
-        $versionButton = Get-Visible ("Open Updates · v"+$Version) $true
-        if ($null -eq $versionButton) { $versionButton = Get-Visible 'Open Updates · v5' $true }
+        $versionButton = Get-Visible ("Open Updates $dot v"+$Version) $true
+        if ($null -eq $versionButton) { $versionButton = Get-Visible "Open Updates $dot v5" $true }
         if ($null -eq $versionButton) { Start-Sleep -Milliseconds 250 }
     }
     if ($null -eq $versionButton) { throw 'Update dialog opener unavailable' }
