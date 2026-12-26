@@ -1,0 +1,113 @@
+{
+  "schema": 1,
+  "version": "v0.0.12",
+  "origin": "https://github.com/openai/tunnel-client/releases/download/v0.0.12/",
+  "targets": {
+    "windows-amd64": {
+      "archive": "tunnel-client-v0.0.12-windows-amd64.zip",
+      "bytes": 26603136,
+      "sha256": "2a2804933924e38a502d62b61f0266cb80d56d65744f4c29876b2bf9c1544356",
+      "members": {
+        "tunnel-client.exe": {
+          "bytes": 21031936,
+          "sha256": "6649169733686805ca16cccd91774594d0c017fd729c37ad4ce1cd18323d9ae8"
+        },
+        "cloudflared.exe": {
+          "bytes": 39072256,
+          "sha256": "c8405b5b4b92d2529202aeca634a3aa6ecdaa231f42238293e4a8a755bd6c1ff"
+        },
+        "cloudflared-manifest.json": {
+          "bytes": 1038,
+          "sha256": "149c1b5c0095ffab41c3986d620ca18c35373e05c5b6ca0bea88ac19f6d4a7a5"
+        },
+        "LICENSE": {
+          "bytes": 10758,
+          "sha256": "f4c1d7ba32ef5bcf5cf03e2eefec5825ebafedf50fa330a36700a49c605c1ef4"
+        },
+        "NOTICE": {
+          "bytes": 551,
+          "sha256": "1364c020d86ecf948b78b7c655175032068203d13aece70fb0bfe112d7802dc2"
+        },
+        "tunnel-client-v0.0.12-windows-amd64-licenses.txt": {
+          "bytes": 13353,
+          "sha256": "7d85227df86c38a689fca913d6f4a0b49ad030d6e056155a6832312cf7fb4bad"
+        },
+        "tunnel-client-v0.0.12-windows-amd64.spdx.json": {
+          "bytes": 232494,
+          "sha256": "4c6b46a645b71853d55f50cfb4b2c51324422a57f007984ba113d3edcfeb4f2c"
+        }
+      },
+      "payloads": {
+        "tunnel-client.exe": {
+          "bytes": 21031936,
+          "sha256": "6649169733686805ca16cccd91774594d0c017fd729c37ad4ce1cd18323d9ae8"
+        },
+        "cloudflared.exe": {
+          "bytes": 39072256,
+          "sha256": "c8405b5b4b92d2529202aeca634a3aa6ecdaa231f42238293e4a8a755bd6c1ff"
+        },
+        "cloudflared-manifest.json": {
+          "bytes": 1038,
+          "sha256": "149c1b5c0095ffab41c3986d620ca18c35373e05c5b6ca0bea88ac19f6d4a7a5"
+        },
+        "openai-provider-notices.txt": {
+          "bytes": 257318,
+          "sha256": "8f98d21709c814d1ad8ef8dbd68dae9cc2927f5078bd12f80a957ec102d48854"
+        }
+      }
+    },
+    "linux-amd64": {
+      "archive": "tunnel-client-v0.0.12-linux-amd64.zip",
+      "bytes": 26484720,
+      "sha256": "2bb693bd7b5cd28da7ce09cd9e309529dbb33b7cc9dc0058e62a064688f92c81",
+      "members": {
+        "tunnel-client": {
+          "bytes": 20476066,
+          "sha256": "ee9d4a75bc0b42f36f345aa96231e0db1ab00488122f34ebc99d6db055b6603e"
+        },
+        "cloudflared": {
+          "bytes": 38985263,
+          "sha256": "951c2f74537db2df88dbb2625817922506a9b6a8d9ef4ee344f11c07b53855ea"
+        },
+        "cloudflared-manifest.json": {
+          "bytes": 1038,
+          "sha256": "149c1b5c0095ffab41c3986d620ca18c35373e05c5b6ca0bea88ac19f6d4a7a5"
+        },
+        "LICENSE": {
+          "bytes": 10758,
+          "sha256": "f4c1d7ba32ef5bcf5cf03e2eefec5825ebafedf50fa330a36700a49c605c1ef4"
+        },
+        "NOTICE": {
+          "bytes": 551,
+          "sha256": "1364c020d86ecf948b78b7c655175032068203d13aece70fb0bfe112d7802dc2"
+        },
+        "tunnel-client-v0.0.12-linux-amd64-licenses.txt": {
+          "bytes": 13271,
+          "sha256": "fbe3d5c7d3a6a14317915d4c058f97342c9a533654f533adcba3261acc821a33"
+        },
+        "tunnel-client-v0.0.12-linux-amd64.spdx.json": {
+          "bytes": 229395,
+          "sha256": "f2c5548c7bff0aff2a3fbd00cf936cf96071d88110ec078837370f468c6b313d"
+        }
+      },
+      "payloads": {
+        "tunnel-client": {
+          "bytes": 20476066,
+          "sha256": "ee9d4a75bc0b42f36f345aa96231e0db1ab00488122f34ebc99d6db055b6603e"
+        },
+        "cloudflared": {
+          "bytes": 38985263,
+          "sha256": "951c2f74537db2df88dbb2625817922506a9b6a8d9ef4ee344f11c07b53855ea"
+        },
+        "cloudflared-manifest.json": {
+          "bytes": 1038,
+          "sha256": "149c1b5c0095ffab41c3986d620ca18c35373e05c5b6ca0bea88ac19f6d4a7a5"
+        },
+        "openai-provider-notices.txt": {
+          "bytes": 254133,
+          "sha256": "b48292bca1e04823261134a345af1af336dd3979a22fddb781b5fd16d0fcf59b"
+        }
+      }
+    }
+  }
+}

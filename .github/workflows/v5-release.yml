@@ -701,9 +701,12 @@ jobs:
             printf 'LINUX_DEB_STOCK_TOOL %s\n' "$tool"
             /usr/bin/ls -l -- "$tool" || true
           done
+          provider_dir="$RUNNER_TEMP/comgu-linux-openai-provider"
+          /usr/bin/python3.12 -I -B -S scripts/rewrite/stage-openai-provider.py --platform linux-amd64 --out "$provider_dir"
           if ! bash native/packaging/linux-v5/ubuntu24-amd64/build-deb.sh \
             --desktop "$RUNNER_TEMP/comgu-linux-roles-build/target/release/comgu5-desktop" \
             --cua-driver "$RUNNER_TEMP/comgu-linux-roles-build/target/release/comgu-cua-driver" \
+            --provider-dir "$provider_dir" \
             --sysroot "$RUNNER_TEMP/comgu-noble-sysroot" \
             --admindir "$RUNNER_TEMP/comgu-noble-dpkg" \
             --out "$out/comgu5_5.0.2_amd64.deb" \

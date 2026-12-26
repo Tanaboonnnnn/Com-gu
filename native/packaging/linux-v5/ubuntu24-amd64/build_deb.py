@@ -37,12 +37,20 @@ ICON_PATH = f"/usr/share/icons/hicolor/256x256/apps/{ICON_NAME}.png"
 ICON_SOURCE = "apps/desktop-linux-v5/icons/icon.png"
 ICON_SHA256 = "78e415bbc8761ebb33ea30a08985fee8370ca5564c46e037061736e85018ca23"
 COPYRIGHT_PATH = "/usr/share/doc/comgu5/copyright"
+PROVIDER_ROOT = "/usr/lib/comgu5/provider"
+PROVIDER_ROLES = (
+    ("openai-client", "tunnel-client", 0o755),
+    ("openai-cloudflared", "cloudflared", 0o755),
+    ("openai-cloudflared-manifest", "cloudflared-manifest.json", 0o644),
+    ("openai-provider-notices", "openai-provider-notices.txt", 0o644),
+)
 ROLE_FILES = (
     ("desktop", DESKTOP_EXEC, 0o755),
     ("cua-driver", CUA_DRIVER_EXEC, 0o755),
     ("desktop-entry", DESKTOP_PATH, 0o644),
     ("legal-data", COPYRIGHT_PATH, 0o644),
     ("desktop-icon", ICON_PATH, 0o644),
+    *((role, f"{PROVIDER_ROOT}/{name}", mode) for role, name, mode in PROVIDER_ROLES),
 )
 ALLOWED_CONTROL_FIELDS = (
     "Package",
@@ -518,6 +526,41 @@ def copy_verified(source, dest, expected_sha256, expected_bytes):
         os.close(fd)
 
 
+def checked_provider_members(root, directory):
+    validate_private_dir(directory, "PROVIDER_DIR")
+    source = root / "scripts/rewrite/openai-provider-v0012.json"
+    pins = json.loads(source.read_text(encoding="utf-8"))
+    need(pins["version"] == "v0.0.12", "PROVIDER_VERSION")
+    members = pins["targets"]["linux-amd64"]["payloads"]
+    names = {name for _, name, _ in PROVIDER_ROLES}
+    need(set(members) == names == {p.name for p in directory.iterdir()}, "PROVIDER_MEMBERS")
+    for name in names:
+        pin = members[name]
+        st = (directory / name).lstat()
+        need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.geteuid()
+             and 0 < st.st_size == pin["bytes"] <= MAX_ELF
+             and re.fullmatch(r"[0-9a-f]{64}", pin["sha256"]), "PROVIDER_SOURCE")
+    return members
+
+
+def check_static_provider_elf(path):
+    # Independently check that our amd64 upstream pins have no extra runtime
+    # dependencies to add to the qualified DEB Depends. Do not execute them.
+    with path.open("rb") as stream:
+        header = stream.read(64)
+        need(len(header) == 64 and header[:7] == b"\x7fELF\x02\x01\x01"
+             and int.from_bytes(header[18:20], "little") == 62, "PROVIDER_ELF")
+        offset = int.from_bytes(header[32:40], "little")
+        size = int.from_bytes(header[54:56], "little")
+        count = int.from_bytes(header[56:58], "little")
+        need(64 <= offset <= 4096 and size == 56 and 0 < count < 128, "PROVIDER_HEADERS")
+        stream.seek(offset)
+        records = stream.read(size * count)
+        need(len(records) == size * count, "PROVIDER_HEADERS")
+        types = {int.from_bytes(records[i:i + 4], "little") for i in range(0, len(records), size)}
+        need(1 in types and not types.intersection({2, 3}), "PROVIDER_NOT_STATIC")
+
+
 def write_staged(path, data, mode):
     path.write_bytes(data)
     os.chmod(path, mode)
@@ -533,6 +576,8 @@ def stage_package(
     desktop_text,
     copyright_bytes,
     icon_bytes,
+    provider_dir,
+    members,
 ):
     stage = scratch / "stage"
     need(not stage.exists() and not stage.is_symlink(), "STAGE_EXISTS")
@@ -541,6 +586,9 @@ def stage_package(
         "DEBIAN",
         "usr",
         "usr/bin",
+        "usr/lib",
+        "usr/lib/comgu5",
+        "usr/lib/comgu5/provider",
         "usr/share",
         "usr/share/applications",
         "usr/share/doc",
@@ -571,6 +619,13 @@ def stage_package(
     write_staged(stage / DESKTOP_PATH.lstrip("/"), desktop_text.encode("utf-8"), 0o644)
     write_staged(stage / COPYRIGHT_PATH.lstrip("/"), copyright_bytes, 0o644)
     write_staged(stage / ICON_PATH.lstrip("/"), icon_bytes, 0o644)
+    for _, name, mode in PROVIDER_ROLES:
+        dest = stage / PROVIDER_ROOT.lstrip("/") / name
+        pin = members[name]
+        copy_verified(provider_dir / name, dest, pin["sha256"], pin["bytes"])
+        os.chmod(dest, mode)
+        if mode == 0o755:
+            check_static_provider_elf(dest)
     for current, dirs, files in os.walk(stage, topdown=False):
         for name in files + dirs:
             os.utime(Path(current) / name, (FIXED_MTIME, FIXED_MTIME), follow_symlinks=False)
@@ -583,6 +638,8 @@ def stage_package(
         COPYRIGHT_PATH.lstrip("/"): (0o644, copyright_bytes),
         ICON_PATH.lstrip("/"): (0o644, icon_bytes),
     }
+    for _, name, mode in PROVIDER_ROLES:
+        expected[f"{PROVIDER_ROOT.lstrip('/')}/{name}"] = (mode, None)
     observed = {}
     for current, dirs, files in os.walk(stage):
         for name in dirs:
@@ -727,7 +784,7 @@ def readback_deb(deb, scratch, expected_control, expected_files, qualify):
         scratch,
         env,
         120,
-        limit=2 * MAX_ELF + 1024 * 1024,
+        limit=sum(entry[2] for entry in expected_files.values()) + 1024 * 1024,
     )
     verify_data_tar(data_tar, expected_files)
     return fields
@@ -790,6 +847,8 @@ def build(args):
         # The executable calls this one distribution-owned helper by absolute
         # path, so it cannot appear in readelf/shlibs dependencies.
         depends = merge_depends(qualify, desktop_depends, cua_driver_depends, "libsecret-tools")
+        provider_dir = Path(os.path.abspath(args.provider_dir))
+        members = checked_provider_members(root, provider_dir)
         installed_size = installed_size_kib(
             [
                 desktop_elf["bytes"],
@@ -797,6 +856,7 @@ def build(args):
                 len(desktop_text.encode("utf-8")),
                 len(copyright_bytes),
                 len(icon_bytes),
+                *(pin["bytes"] for pin in members.values()),
             ]
         )
         control_text = render_control(
@@ -817,6 +877,8 @@ def build(args):
             desktop_text,
             copyright_bytes,
             icon_bytes,
+            provider_dir,
+            members,
         )
         env = {
             "PATH": "/usr/bin:/bin",
@@ -860,6 +922,9 @@ def build(args):
             ),
             ICON_PATH.lstrip("/"): (0o644, sha256_bytes(icon_bytes), len(icon_bytes)),
         }
+        for _, name, mode in PROVIDER_ROLES:
+            pin = members[name]
+            expected_files[f"{PROVIDER_ROOT.lstrip('/')}/{name}"] = (mode, pin["sha256"], pin["bytes"])
         readback_deb(out, scratch, control_text, expected_files, qualify)
         deb_bytes = out.read_bytes()
         receipt = {
@@ -871,6 +936,8 @@ def build(args):
             "depends": depends,
             "installed_size_kib": installed_size,
             "roles": {
+                **{role: {**members[name], "component": "openai/tunnel-client", "version": "v0.0.12"}
+                   for role, name, _ in PROVIDER_ROLES},
                 "desktop": {
                     "bytes": desktop_elf["bytes"],
                     "sha256": desktop_elf["sha256"],
@@ -921,6 +988,7 @@ def parse_args(argv):
     )
     parser.add_argument("--desktop", required=True)
     parser.add_argument("--cua-driver", required=True)
+    parser.add_argument("--provider-dir", required=True)
     parser.add_argument("--sysroot", required=True)
     parser.add_argument("--admindir", required=True)
     parser.add_argument("--out", required=True)

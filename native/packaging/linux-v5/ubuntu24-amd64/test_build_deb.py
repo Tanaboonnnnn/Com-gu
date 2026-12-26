@@ -273,7 +273,8 @@ class LayoutChecks(unittest.TestCase):
         self.assertEqual(CONTRACT["qualifiedRoles"]["state"], "STATIC_QUALIFIED")
         self.assertEqual(
             [role for role, _, _ in build_deb.ROLE_FILES],
-            ["desktop", "cua-driver", "desktop-entry", "legal-data", "desktop-icon"],
+            ["desktop", "cua-driver", "desktop-entry", "legal-data", "desktop-icon",
+             "openai-client", "openai-cloudflared", "openai-cloudflared-manifest", "openai-provider-notices"],
         )
         self.assertEqual(build_deb.CUA_DRIVER_EXEC, "/usr/bin/comgu-cua-driver")
         self.assertIn(
@@ -523,6 +524,7 @@ class ScriptChecks(unittest.TestCase):
                     str(HERE / "build_deb.py"),
                     "--desktop",
                     str(Path(scratch) / "desktop"),
+                    "--provider-dir", str(Path(scratch) / "provider"),
                     "--cua-driver",
                     str(Path(scratch) / "comgu-cua-driver"),
                     "--sysroot",
