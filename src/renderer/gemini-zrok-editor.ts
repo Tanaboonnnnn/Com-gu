@@ -18,7 +18,7 @@ const failures: Partial<Record<string, MessageKey>> = {
 
 type Options = {
   document: Document;
-  api: Pick<AppApi, 'getGeminiZrokStatus' | 'connectGeminiZrok' | 'stopGeminiZrok'>;
+  api: Pick<AppApi, 'getGeminiZrokStatus' | 'connectGeminiZrok' | 'renewGeminiZrokPairing' | 'stopGeminiZrok'>;
   tr: (key: MessageKey) => string;
   changed: () => void;
   tailscaleActive: () => boolean;
@@ -38,6 +38,7 @@ export function createGeminiZrokEditor({ document, api, tr, changed, tailscaleAc
   const issuer = $<HTMLInputElement>('geminiZrokIssuer');
   const verify = $<HTMLButtonElement>('geminiZrokVerify');
   const check = $<HTMLButtonElement>('geminiZrokRefresh');
+  const renew = $<HTMLButtonElement>('geminiZrokRenew');
   const stop = $<HTMLButtonElement>('geminiZrokStop');
   const feedback = $('geminiZrokFeedback');
   const details = $('geminiZrokDetails');
@@ -49,7 +50,7 @@ export function createGeminiZrokEditor({ document, api, tr, changed, tailscaleAc
   let loaded = false;
   let scope = '';
   let generation = 0;
-  let action: 'verify' | 'stop' | undefined;
+  let action: 'verify' | 'renew' | 'stop' | undefined;
   let reading = false;
   let touched = false;
   let status: GeminiZrokStatus = { listening: false };
@@ -72,10 +73,13 @@ export function createGeminiZrokEditor({ document, api, tr, changed, tailscaleAc
     issuer.disabled = busy || status.listening;
     verify.disabled = busy || locked || !!status.resumePending || status.listening || !details.hidden || !folder.value || !issuer.value.trim();
     check.disabled = busy;
+    renew.disabled = busy || !!status.resumePending;
+    renew.hidden = !status.listening || locked;
     stop.disabled = busy || !!status.resumePending;
     stop.hidden = !status.listening && !status.autoResume;
     check.hidden = !status.listening && !status.autoResume;
-    const message = action === 'verify' ? 'setup.geminiZrokChecking' : action === 'stop' ? 'setup.geminiZrokStopping'
+    const message = action === 'verify' ? 'setup.geminiZrokChecking' : action === 'renew' ? 'setup.geminiZrokRenewing'
+      : action === 'stop' ? 'setup.geminiZrokStopping'
       : notice ?? (status.unavailable ? 'setup.geminiZrokSettings'
         : locked ? 'setup.geminiZrokBusy'
           : status.resumePending ? 'setup.geminiZrokChecking'
@@ -144,30 +148,11 @@ export function createGeminiZrokEditor({ document, api, tr, changed, tailscaleAc
     await refresh();
   });
 
-  verify.addEventListener('click', async () => {
-    if (verify.disabled || !panel.open) return;
-    const route = { issuer: issuer.value.trim(), selectedRoot: folder.value };
-    const stamp = generation;
-    notice = undefined;
-    action = 'verify';
-    clear();
-    paint();
-    const reply = await api.connectGeminiZrok(route).catch(() => null);
-    action = undefined;
-    if (stamp !== generation) {
-      clear();
-      paint();
-      void refresh();
-      return;
-    }
-    if (!reply?.ok) {
-      const error = reply?.error ?? '';
-      notice = Object.hasOwn(failures, error) ? failures[error] : 'setup.geminiFailed';
-      paint();
-      void refresh();
-      return;
-    }
-    const pair = reply.data;
+  type PairReply = {
+    mcpUrl: string; workspaceLabel: string; clientId?: string; clientSecret?: string; pin?: string; reused?: boolean;
+    setup: GeminiZrokStatus;
+  };
+  function showPair(pair: PairReply, route: GeminiZrokInput) {
     if (!pair.setup?.listening || !same(pair.setup.saved, route) || pair.mcpUrl !== route.issuer + '/mcp' ||
         (!pair.reused && (!pair.clientId || !pair.clientSecret || !pair.pin))) {
       notice = 'setup.geminiZrokNotReady';
@@ -198,6 +183,57 @@ export function createGeminiZrokEditor({ document, api, tr, changed, tailscaleAc
     details.hidden = false;
     changed();
     paint();
+  }
+
+  verify.addEventListener('click', async () => {
+    if (verify.disabled || !panel.open) return;
+    const route = { issuer: issuer.value.trim(), selectedRoot: folder.value };
+    const stamp = generation;
+    notice = undefined;
+    action = 'verify';
+    clear();
+    paint();
+    const reply = await api.connectGeminiZrok(route).catch(() => null);
+    action = undefined;
+    if (stamp !== generation) {
+      clear();
+      paint();
+      void refresh();
+      return;
+    }
+    if (!reply?.ok) {
+      const error = reply?.error ?? '';
+      notice = Object.hasOwn(failures, error) ? failures[error] : 'setup.geminiFailed';
+      paint();
+      void refresh();
+      return;
+    }
+    showPair(reply.data, route);
+  });
+
+  renew.addEventListener('click', async () => {
+    if (renew.disabled || renew.hidden || !panel.open) return;
+    const stamp = generation;
+    notice = undefined;
+    action = 'renew';
+    clear();
+    paint();
+    const reply = await api.renewGeminiZrokPairing().catch(() => null);
+    action = undefined;
+    if (stamp !== generation) {
+      clear();
+      paint();
+      void refresh();
+      return;
+    }
+    if (!reply?.ok) {
+      notice = 'setup.geminiZrokNotReady';
+      paint();
+      void refresh();
+      return;
+    }
+    showPair(reply.data, reply.data.setup.saved!);
+    await refresh();
   });
 
   return {

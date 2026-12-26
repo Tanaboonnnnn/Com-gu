@@ -259,6 +259,7 @@ type LocalGeminiSetup = {
   begin: () => Promise<LocalGeminiPairing>;
   zrokStatus?: () => Promise<GeminiZrokStatus>;
   connectZrok?: (route: GeminiZrokInput) => Promise<LocalGeminiPairing & { setup: GeminiZrokStatus }>;
+  renewZrokPairing?: () => Promise<LocalGeminiPairing & { setup: GeminiZrokStatus }>;
   stopZrok?: () => Promise<void>;
 };
 function safeGeminiPairError(error: unknown): Error {
@@ -664,6 +665,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
         'GEMINI_ZROK_UNREACHABLE', 'GEMINI_ZROK_PORT_BUSY', 'GEMINI_ZROK_SETTINGS'].includes(code)) throw new Error(code);
       throw safeGeminiPairError(error);
     }
+  }, geminiSender);
+  handle('gemini-zrok:renew', async payload => {
+    if (payload !== undefined || !geminiCandidateSetup?.renewZrokPairing) throw new Error('GEMINI_PAIR_FAILED');
+    try { return await geminiCandidateSetup.renewZrokPairing(); }
+    catch (error) { throw safeGeminiPairError(error); }
   }, geminiSender);
   handle('gemini-zrok:stop', async payload => {
     if (payload !== undefined || !geminiCandidateSetup?.stopZrok) throw new Error('GEMINI_DISCONNECT_FAILED');

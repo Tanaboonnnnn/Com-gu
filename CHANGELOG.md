@@ -1,5 +1,10 @@
 # Changelog
 
+## [4.1.9]
+
+- Add an explicit **Create new OAuth pairing** button to the zrok v2 Setup panel. It rotates only the active pairing and reveals fresh Client ID, Client Secret and approval PIN without repeating the route proof, closing the listener or changing the saved zrok route and resume intent.
+- The existing pairing is still reused automatically while its tokens remain valid; choose Create new OAuth pairing when a new Gemini Custom App needs its own credentials.
+
 ## [4.1.8]
 
 - Gemini OAuth tokens now survive access-token expiry without re-pairing: one-hour access tokens rotate, the refresh token stays valid for one year, and every refresh is fsynced to the existing pairing file. `handshake-status.ndjson` records credential-free rejection reasons such as `refreshInvalid`, `refreshExpired`, `clientMismatch` and `missingClientSecret`.

@@ -82,6 +82,10 @@ const api = {
     mcpUrl: string; workspaceLabel: string; clientId?: string; clientSecret?: string; pin?: string; reused?: boolean;
     setup: GeminiZrokStatus;
   }>('gemini-zrok:connect', route),
+  renewGeminiZrokPairing: () => call<{
+    mcpUrl: string; workspaceLabel: string; clientId?: string; clientSecret?: string; pin?: string; reused?: boolean;
+    setup: GeminiZrokStatus;
+  }>('gemini-zrok:renew'),
   stopGeminiZrok: () => call<void>('gemini-zrok:stop'),
 
   prepareCommandSandbox: () => call<AppState>('commandSandbox:prepare'),

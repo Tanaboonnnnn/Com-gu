@@ -19,10 +19,12 @@ async function fixture(t: { onTestFinished: (action: () => void) => void }, loca
   expect(mod?.createGeminiZrokEditor, 'Setup needs a dedicated optional zrok control').toBeTypeOf('function');
   const get = vi.fn().mockResolvedValue({ ok: true, data: { listening: false } });
   const connect = vi.fn();
+  const renew = vi.fn();
   const stop = vi.fn().mockResolvedValue({ ok: true });
   const editor = mod.createGeminiZrokEditor({
-    document, api: { getGeminiZrokStatus: get, connectGeminiZrok: connect, stopGeminiZrok: stop } satisfies Pick<AppApi,
-      'getGeminiZrokStatus' | 'connectGeminiZrok' | 'stopGeminiZrok'>,
+    document, api: { getGeminiZrokStatus: get, connectGeminiZrok: connect, renewGeminiZrokPairing: renew,
+      stopGeminiZrok: stop } satisfies Pick<AppApi,
+      'getGeminiZrokStatus' | 'connectGeminiZrok' | 'renewGeminiZrokPairing' | 'stopGeminiZrok'>,
     tr: (key: keyof typeof EN) => (locale === 'th' ? TH : EN)[key],
     changed() {}, tailscaleActive: () => false,
     copyRow: (_label: string, value: string, _what: string, options: { id: string; privateValue?: boolean }) => {
@@ -49,7 +51,7 @@ async function fixture(t: { onTestFinished: (action: () => void) => void }, loca
     folder.value = approved.name;
     folder.dispatchEvent(new dom.window.Event('change'));
   }
-  return { $, get, connect, stop, open, enter, editor,
+  return { $, get, connect, renew, stop, open, enter, editor,
     regainedFocus: () => dom.window.dispatchEvent(new dom.window.Event('focus')) };
 }
 
@@ -73,6 +75,30 @@ it('opts in only by explicit click and shows masked setup details only after the
   expect(f.$<HTMLInputElement>('geminiZrokPin').type).toBe('password');
   expect(f.$('geminiZrokFeedback').textContent).toMatch(/approve|authorization/i);
   expect(f.$('geminiZrokFeedback').textContent).not.toMatch(/successfully read/i);
+});
+
+it('offers an explicit new OAuth pairing button that reveals fresh ID, secret and approval PIN', async t => {
+  const f = await fixture(t);
+  await f.open();
+  f.get.mockResolvedValueOnce({ ok: true, data: { saved: route, listening: true, paired: true } });
+  f.$<HTMLButtonElement>('geminiZrokRefresh').click();
+  await tick();
+  const renew = f.$<HTMLButtonElement>('geminiZrokRenew');
+  expect(renew.hidden).toBe(false);
+  expect(f.$('geminiZrokDetails').hidden).toBe(true);
+  f.get.mockResolvedValue({ ok: true, data: { saved: route, listening: true, paired: false } });
+  f.renew.mockResolvedValueOnce({ ok: true, data: { mcpUrl: host + '/mcp', workspaceLabel: 'repo',
+    clientId: 'new-id', clientSecret: 'new-secret', pin: 'NEW-PIN-CODE', reused: false,
+    setup: { saved: route, listening: true, paired: false } } });
+  renew.click();
+  await tick();
+  expect(f.renew).toHaveBeenCalledExactlyOnceWith();
+  expect(f.connect).not.toHaveBeenCalled();
+  expect(f.$('geminiZrokDetails').hidden).toBe(false);
+  expect(f.$<HTMLInputElement>('geminiZrokClient').value).toBe('new-id');
+  expect(f.$<HTMLInputElement>('geminiZrokSecret').value).toBe('new-secret');
+  expect(f.$<HTMLInputElement>('geminiZrokPin').value).toBe('NEW-PIN-CODE');
+  expect(f.$<HTMLInputElement>('geminiZrokSecret').type).toBe('password');
 });
 
 for (const locale of ['en', 'th'] as const) {

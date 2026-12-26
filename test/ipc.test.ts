@@ -772,9 +772,11 @@ it('keeps the zrok verification action and its results inside the trusted main-f
   const event = { sender: webContents, senderFrame: mainFrame };
   registerIpc(() => currentWindow as any);
   const connect = handlers.get('gemini-zrok:connect');
+  const renew = handlers.get('gemini-zrok:renew');
   const read = handlers.get('gemini-zrok:status');
   const stop = handlers.get('gemini-zrok:stop');
   expect(connect, 'zrok requires a dedicated trusted window action').toBeTypeOf('function');
+  expect(renew).toBeTypeOf('function');
   expect(read).toBeTypeOf('function');
   expect(stop).toBeTypeOf('function');
   const route = { selectedRoot: 'repo', issuer: 'https://comgu-ipc-fixture.shares.zrok.io' };
@@ -787,6 +789,7 @@ it('keeps the zrok verification action and its results inside the trusted main-f
   try {
     for (const bad of [{ ...event, senderFrame: {} }, { ...event, sender: {} }]) {
       await expect(connect!(bad, route)).resolves.toMatchObject({ ok: false });
+      await expect(renew!(bad, undefined)).resolves.toMatchObject({ ok: false });
       await expect(read!(bad, undefined)).resolves.toMatchObject({ ok: false });
       await expect(stop!(bad, undefined)).resolves.toMatchObject({ ok: false });
     }
@@ -800,6 +803,8 @@ it('keeps the zrok verification action and its results inside the trusted main-f
     await expect(connect!(event, route)).resolves.toEqual({ ok: false, error: 'GEMINI_ZROK_INTERSTITIAL' });
     await expect(connect!(event, route)).resolves.toEqual({ ok: false, error: 'GEMINI_PAIR_FAILED' });
     expect(connectZrok).toHaveBeenNthCalledWith(1, route);
+    await expect(renew!(event, {})).resolves.toMatchObject({ ok: false });
+    await expect(renew!(event, undefined)).resolves.toMatchObject({ ok: false, error: 'GEMINI_PAIR_FAILED' });
     await expect(stop!(event, undefined)).resolves.toMatchObject({ ok: true });
     expect(stopZrok).toHaveBeenCalledOnce();
   } finally {

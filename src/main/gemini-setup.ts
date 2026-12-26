@@ -581,6 +581,34 @@ export function createGeminiSetup(
     return restoringZrok;
   }
 
+  // Explicit credential rotation on an already-verified route. Revoke only this
+  // exact pair and arm a fresh confidential client + PIN without closing the
+  // proven listener or changing the saved zrok route and resume intent.
+  async function renewZrokPairing(): Promise<Pairing & { setup: GeminiZrokStatus }> {
+    if (closed || busy) throw unavailable();
+    const owner = zrok;
+    const saved = await readZrokRoute(zrokPath);
+    if (!owner?.ready || typeof saved === 'string' || !sameZrok(owner.route, saved) || !owner.allowed()) throw unavailable();
+    busy = true;
+    try {
+      const route = owner.route;
+      const routeVersion = await version(zrokPath);
+      const resumeVersion = await version(zrokResumePath);
+      const resume = await matchingResume(saved, routeVersion);
+      const ids = await identities(scope(settings(), route.selectedRoot).roots);
+      const unchanged = async () => !closed && zrok === owner && owner.ready && owner.allowed() &&
+        sameZrok(owner.route, saved) && ids === await identities(scope(settings(), route.selectedRoot).roots) &&
+        routeVersion === await version(zrokPath) && resumeVersion === await version(zrokResumePath);
+      if (!resume || !ids || !await unchanged()) throw unavailable();
+      await owner.run.revoke();
+      if (!await unchanged()) throw unavailable();
+      const pairing = await owner.run.begin();
+      const stages = await owner.run.status?.().catch(() => undefined);
+      if (pairing.reused || pairing.mcpUrl !== route.issuer + '/mcp' || !await unchanged()) throw unavailable();
+      return { ...pairing, setup: { saved: route, listening: true, autoResume: true, ...stages } };
+    } finally { busy = false; }
+  }
+
   function stopZrok(): Promise<void> {
     if (stoppingZrok) return stoppingZrok;
     if (closed || busy) return Promise.reject(new Error('GEMINI_ZROK_BUSY'));
@@ -611,7 +639,7 @@ export function createGeminiSetup(
   }
 
   return {
-    status, checkRoute, saveRoute, disconnect, connectDraft, zrokStatus, connectZrok, restoreZrok, stopZrok,
+    status, checkRoute, saveRoute, disconnect, connectDraft, zrokStatus, connectZrok, restoreZrok, renewZrokPairing, stopZrok,
     async begin() {
       if (zrok) throw new Error('GEMINI_ZROK_BUSY');
       if (closed || busy) throw new Error('GEMINI_CANDIDATE_NOT_READY');

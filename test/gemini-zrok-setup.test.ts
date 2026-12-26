@@ -425,3 +425,35 @@ it('rejects unknown intent keys without changing the separately readable legacy 
   expect((await restarted.zrokStatus()).autoResume).toBeUndefined();
   expect(await readFile(f.zrokFile)).toEqual(saved);
 });
+
+it('rotates OAuth credentials on demand without repeating route proof, closing the listener or changing saved route intent', async t => {
+  const f = await fixture(t);
+  const first = await f.setup.connectZrok(zrok);
+  expect(first.setup.listening).toBe(true);
+  const routeBytes = await readFile(f.zrokFile);
+  const resumeBytes = await readFile(f.resumeFile);
+  const runtime = await f.start.mock.results[0]!.value;
+  runtime.begin.mockResolvedValueOnce({ workspaceLabel: 'work', mcpUrl: zrok.issuer + '/mcp',
+    clientId: 'rotated-id', clientSecret: 'rotated-secret', pin: 'P2ND-W8RM-7XTK', reused: false });
+  const renewed = await f.setup.renewZrokPairing();
+  expect(renewed).toMatchObject({ mcpUrl: zrok.issuer + '/mcp', clientId: 'rotated-id',
+    clientSecret: 'rotated-secret', pin: 'P2ND-W8RM-7XTK', setup: { saved: zrok, listening: true, autoResume: true } });
+  expect(f.revoke).toHaveBeenCalledOnce();
+  expect(runtime.begin).toHaveBeenCalledTimes(2);
+  expect(f.proveZrok).toHaveBeenCalledOnce();
+  expect(f.confirm).toHaveBeenCalledOnce();
+  expect(f.close).not.toHaveBeenCalled();
+  expect(await readFile(f.zrokFile)).toEqual(routeBytes);
+  expect(await readFile(f.resumeFile)).toEqual(resumeBytes);
+  expect(f.start).toHaveBeenCalledOnce();
+  expect(await f.setup.zrokStatus()).toMatchObject({ saved: zrok, listening: true, autoResume: true });
+});
+
+it('refuses credential rotation when the saved resume intent or approved scope changed', async t => {
+  const f = await fixture(t);
+  await f.setup.connectZrok(zrok);
+  const intent = JSON.parse(await readFile(f.resumeFile, 'utf8'));
+  await writeFile(f.resumeFile, JSON.stringify({ ...intent, active: false }));
+  await expect(f.setup.renewZrokPairing()).rejects.toThrow('GEMINI');
+  expect(f.revoke).not.toHaveBeenCalled();
+});
