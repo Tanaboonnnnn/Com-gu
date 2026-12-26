@@ -3582,6 +3582,8 @@ fn read_bounded(_path: &Path) -> Result<Option<SettingsFile>, SettingsError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(target_os = "linux", windows))]
+    use serde_json::json;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     struct Scratch(PathBuf);
