@@ -12,8 +12,9 @@ pub use comgu_windows_owner_fs::{
 };
 #[cfg(windows)]
 pub use comgu_windows_owner_fs::{
-    HeldZrokRecordStore, HostedZrokRecord, private_settings_profile_is_installed,
-    private_settings_setup_available, read_private_settings, write_private_settings,
+    HeldZrokRecordStore, HostedZrokRecord, open_provider_secret,
+    private_settings_profile_is_installed, private_settings_setup_available, read_private_settings,
+    seal_provider_secret, write_private_settings,
 };
 pub use native_state::{NativeStateDir, NativeStateDirError};
 

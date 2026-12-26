@@ -787,7 +787,9 @@ def build(args):
         cua_driver_depends, cua_driver_warnings = qualify.derive(
             cua_driver, admindir, sysroot, scratch, known_packages
         )
-        depends = merge_depends(qualify, desktop_depends, cua_driver_depends)
+        # The executable calls this one distribution-owned helper by absolute
+        # path, so it cannot appear in readelf/shlibs dependencies.
+        depends = merge_depends(qualify, desktop_depends, cua_driver_depends, "libsecret-tools")
         installed_size = installed_size_kib(
             [
                 desktop_elf["bytes"],

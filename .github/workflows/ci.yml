@@ -167,7 +167,16 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
-      - name: Test native crates
+      - name: Install Secret Service test tools (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -y --no-install-recommends install libsecret-tools gnome-keyring dbus-daemon
+      - name: Test native crates (Ubuntu, disposable Secret Service)
+        if: runner.os == 'Linux'
+        run: dbus-run-session -- bash scripts/rewrite/with-fixture-keyring.sh cargo +1.100.1 test --manifest-path native/Cargo.toml --workspace --locked --no-fail-fast
+      - name: Test native crates (Windows, current-user DPAPI)
+        if: runner.os == 'Windows'
         run: cargo +1.100.1 test --manifest-path native/Cargo.toml --workspace --locked --no-fail-fast
       - name: Check Windows Desktop
         if: ${{ !cancelled() && runner.os == 'Windows' }}
@@ -456,7 +465,16 @@ jobs:
         run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
       - name: Check Rust formatting
         run: cargo +1.100.1 fmt --manifest-path native/Cargo.toml --all -- --check
-      - name: Run native workspace tests
+      - name: Install Secret Service test tools (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -y --no-install-recommends install libsecret-tools gnome-keyring dbus-daemon
+      - name: Run native workspace tests (Ubuntu, disposable Secret Service)
+        if: runner.os == 'Linux'
+        run: dbus-run-session -- bash scripts/rewrite/with-fixture-keyring.sh cargo +1.100.1 test --manifest-path native/Cargo.toml --locked --workspace
+      - name: Run native workspace tests (Windows, current-user DPAPI)
+        if: runner.os == 'Windows'
         run: cargo +1.100.1 test --manifest-path native/Cargo.toml --locked --workspace
       - name: Test Linux owned local status fixture
         if: runner.os == 'Linux'

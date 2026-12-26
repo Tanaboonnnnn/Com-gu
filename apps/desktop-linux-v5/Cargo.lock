@@ -472,9 +472,11 @@ dependencies = [
  "comgu-profile",
  "comgu-tunnel",
  "getrandom 0.3.4",
+ "ring",
  "rustix",
  "serde_json",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

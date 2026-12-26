@@ -793,7 +793,18 @@ fn owner_can_enable_and_disable_saved_providers_without_changing_credentials() {
             serde_json::from_slice(&fs::read(profile.join(SETTINGS_FILE)).unwrap()).unwrap();
         doc["connections"].clone()
     };
-    assert_eq!(read_channels(), expected);
+    let protected = read_channels();
+    let mut after_disable = initial;
+    for (provider, field) in [("openai_tunnel", "api_key"), ("zrok2", "account_token")] {
+        let value = &protected[provider][field];
+        assert!(value["os_vault_v1"].is_string());
+        expected[provider][field] = value.clone();
+        after_disable[provider][field] = value.clone();
+    }
+    let disk = fs::read_to_string(profile.join(SETTINGS_FILE)).unwrap();
+    assert!(!disk.contains(DUMMY_OPENAI_API_KEY));
+    assert!(!disk.contains(DUMMY_ZROK_TOKEN));
+    assert_eq!(protected, expected);
     let mut manager = ConnectionManager::start(
         Settings::load(&profile).unwrap().connection_config(),
         None,
@@ -824,7 +835,7 @@ fn owner_can_enable_and_disable_saved_providers_without_changing_credentials() {
         )
         .unwrap();
     }
-    assert_eq!(read_channels(), initial);
+    assert_eq!(read_channels(), after_disable);
     manager.shutdown();
     // Like the desktop owner Lifecycle, shut down the existing generation
     // before starting the next one from the newly saved settings.
@@ -977,6 +988,10 @@ fn saved_openai_desktop_id_validation_refuses_only_invalid_optional_lane() {
         assert!(config.openai.is_some(), "valid Core must stay usable");
         assert_eq!(config.openai_desktop.is_some(), ready);
         let doc: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let protected = &doc["connections"]["openai_tunnel"]["api_key"];
+        assert!(protected["os_vault_v1"].is_string());
+        assert!(!doc.to_string().contains(DUMMY_OPENAI_API_KEY));
+        channels["openai_tunnel"]["api_key"] = protected.clone();
         assert_eq!(
             doc["connections"], channels,
             "preserve the private optional ID for repair"
@@ -1029,10 +1044,8 @@ fn first_openai_setup_writes_only_disabled_private_configuration() {
     assert!(!format!("{saved:?}").contains(desktop_id));
     let doc: serde_json::Value =
         serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
-    assert_eq!(
-        doc["connections"]["openai_tunnel"]["api_key"],
-        DUMMY_OPENAI_API_KEY
-    );
+    assert!(doc["connections"]["openai_tunnel"]["api_key"]["os_vault_v1"].is_string());
+    assert!(!doc.to_string().contains(DUMMY_OPENAI_API_KEY));
     assert_eq!(doc["connections"]["openai_tunnel"]["surface"], "core");
     assert_eq!(
         doc["connections"]["openai_tunnel"]["desktop_tunnel_id"],

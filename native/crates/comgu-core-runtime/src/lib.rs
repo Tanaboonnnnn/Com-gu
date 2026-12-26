@@ -466,10 +466,27 @@ impl CoreRuntime {
         lease: Arc<ProfileLease>,
     ) -> Result<Self, RuntimeError> {
         validate_profile(&config.profile)?;
-        let settings = match config.settings {
+        let mut settings = match config.settings {
             Some(settings) => settings,
             None => Settings::load(&config.profile).map_err(|_| RuntimeError::Settings)?,
         };
+        let migration_blocked = settings
+            .migrate_provider_credentials(&config.profile)
+            .is_err();
+        let blocked_openai = migration_blocked
+            && settings
+                .connection_settings
+                .openai_tunnel
+                .api_key
+                .take()
+                .is_some();
+        let blocked_zrok = migration_blocked
+            && settings
+                .connection_settings
+                .zrok2
+                .account_token
+                .take()
+                .is_some();
         // An advertised host ceiling alone is not a GUI backend. The exact
         // pairing fingerprint must exclude desktop authority when no native
         // backend is installed, even if the owner's opt-in is saved for later.
@@ -499,7 +516,9 @@ impl CoreRuntime {
         let log = BoundedLog::open(&config.profile, config.log_limit_bytes);
         let mut roots_config = settings.root_pairs();
         roots_config.extend(config.roots.iter().cloned());
-        let connections = config.connections.merged_with(settings.connection_config());
+        let mut from_disk = settings.connection_config();
+        from_disk.refuse_unmigrated(blocked_openai, blocked_zrok);
+        let connections = config.connections.merged_with(from_disk);
         let capabilities = settings.restrict(config.capabilities);
         let runtime_settings = Arc::new(RuntimeSettings {
             roots: roots_config.clone(),
