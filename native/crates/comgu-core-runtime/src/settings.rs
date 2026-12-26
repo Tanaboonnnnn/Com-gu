@@ -615,8 +615,21 @@ impl Settings {
             return Err(SettingsError::InsecurePermissions);
         }
         let mut doc = strict_json::parse(&original.bytes).map_err(|_| SettingsError::Malformed)?;
-        if !protect_document(profile, &mut doc)? {
-            return Ok(());
+        // Independently migrate each provider. An invalid or unavailable
+        // legacy credential must not suppress the successful migration of
+        // another provider. A pending legacy value is never launched.
+        let mut changed = false;
+        let mut pending = None;
+        for channel in [ProviderSecret::OpenAi, ProviderSecret::Zrok] {
+            match protect_provider_credential(profile, &mut doc, channel) {
+                Ok(sealed) => changed |= sealed,
+                Err(error) => {
+                    pending.get_or_insert(error);
+                }
+            }
+        }
+        if !changed {
+            return pending.map_or(Ok(()), Err);
         }
         let bytes = serde_json::to_vec(&doc).map_err(|_| SettingsError::Malformed)?;
         if bytes.len() > MAX_SETTINGS_BYTES {
@@ -627,13 +640,15 @@ impl Settings {
         atomic_save(&path, Some(&original), &bytes)?;
         // Preserve in-memory capability ceilings; do not replace unrelated
         // runtime settings or reinterpret a concurrent grant.
-        self.connection_settings.openai_tunnel.api_key = None;
+        self.connection_settings.openai_tunnel.api_key =
+            migrated.connection_settings.openai_tunnel.api_key;
         self.connection_settings.openai_tunnel.protected_api_key =
             migrated.connection_settings.openai_tunnel.protected_api_key;
-        self.connection_settings.zrok2.account_token = None;
+        self.connection_settings.zrok2.account_token =
+            migrated.connection_settings.zrok2.account_token;
         self.connection_settings.zrok2.protected_account_token =
             migrated.connection_settings.zrok2.protected_account_token;
-        Ok(())
+        pending.map_or(Ok(()), Err)
     }
 
     /// True when any channel configuration is stored. Such a file may carry
@@ -2273,6 +2288,24 @@ impl Settings {
                 "tailscale":false,"zrok2":false,"openai_tunnel":false},"read_only":false}),
             )
         };
+        // Newly entered secrets, even when byte-identical to a previous
+        // value, must be sealed before they become durable. Enabling a
+        // legacy provider also requires that provider's own migration.
+        // Other edits must not acquire a vault dependency: disabling,
+        // permission revocation, read-only and root removal cannot fail
+        // merely because an old provider credential still needs recovery.
+        let required_vault = match &edit {
+            SettingsEdit::ConfigureOpenAiCore { .. } => Some(ProviderSecret::OpenAi),
+            SettingsEdit::ProviderEnabled {
+                name,
+                enabled: true,
+            } => match name.as_str() {
+                "openai_tunnel" => Some(ProviderSecret::OpenAi),
+                "zrok2" => Some(ProviderSecret::Zrok),
+                _ => None,
+            },
+            _ => None,
+        };
         let roots = doc["approved_roots"]
             .as_array_mut()
             .ok_or(SettingsError::InvalidRoot)?;
@@ -2660,7 +2693,25 @@ impl Settings {
         } else {
             bytes
         };
-        let bytes = if protect_document(profile, &mut doc)? {
+        // Compare the actual before/after fields too, so a future owner
+        // edit introducing a secret or changing its recipient cannot skip
+        // the protection boundary by forgetting to mark an edit variant.
+        let prior = &before.connection_settings;
+        let next = &after.connection_settings;
+        let changed_openai = prior.openai_tunnel.api_key != next.openai_tunnel.api_key
+            || prior.openai_tunnel.binary_path != next.openai_tunnel.binary_path;
+        let changed_zrok = prior.zrok2.account_token != next.zrok2.account_token
+            || prior.zrok2.api_base_url != next.zrok2.api_base_url;
+        let mut protected = false;
+        for (channel, changed) in [
+            (ProviderSecret::OpenAi, changed_openai),
+            (ProviderSecret::Zrok, changed_zrok),
+        ] {
+            if required_vault == Some(channel) || changed {
+                protected |= protect_provider_credential(profile, &mut doc, channel)?;
+            }
+        }
+        let bytes = if protected {
             let protected = serde_json::to_vec(&doc).map_err(|_| SettingsError::Malformed)?;
             if protected.len() > MAX_SETTINGS_BYTES {
                 return Err(SettingsError::TooLarge);
@@ -2841,6 +2892,118 @@ fn observe_directory_identity(_: &Path) -> Result<Option<Vec<u8>>, SettingsError
     Err(SettingsError::InvalidRoot)
 }
 
+// Linux mirrors the already-qualified native pairing writer: all staging,
+// compare-and-replace, cleanup and post-commit checks use one held private
+// directory. Flush the directory as well as the file, so power loss cannot
+// silently restore a retired plaintext settings generation after success.
+#[cfg(target_os = "linux")]
+fn atomic_save(
+    path: &Path,
+    original: Option<&SettingsFile>,
+    bytes: &[u8],
+) -> Result<(), SettingsError> {
+    use rustix::fs::{
+        AtFlags, FileType, Mode, OFlags, RenameFlags, fstat, open, openat, renameat, renameat_with,
+        statat, unlinkat,
+    };
+    use rustix::io::Errno;
+    use std::io::Write;
+    let profile = path.parent().ok_or(SettingsError::Unsafe)?;
+    if path.file_name().and_then(|n| n.to_str()) != Some(SETTINGS_FILE) {
+        return Err(SettingsError::Unsafe);
+    }
+    let dir = fs::File::from(
+        open(
+            profile,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| SettingsError::Unsafe)?,
+    );
+    let dir_stat = fstat(&dir).map_err(|_| SettingsError::Unavailable)?;
+    let owner = rustix::process::geteuid().as_raw();
+    if dir_stat.st_uid != owner || dir_stat.st_nlink == 0 || dir_stat.st_mode & 0o077 != 0 {
+        return Err(SettingsError::InsecurePermissions);
+    }
+    let original_path_identity =
+        [dir_stat.st_dev.to_be_bytes(), dir_stat.st_ino.to_be_bytes()].concat();
+    let directory_matches =
+        || directory_identity(profile).is_ok_and(|actual| actual == original_path_identity);
+    let read_named = |name: &str| match openat(
+        &dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => read_owned_settings(fd),
+        Err(Errno::NOENT) => Ok(None),
+        Err(Errno::LOOP) => Err(SettingsError::Unsafe),
+        Err(_) => Err(SettingsError::Unavailable),
+    };
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(|_| SettingsError::Unavailable)?;
+    let stage = format!(".settings-{:032x}.tmp", u128::from_le_bytes(nonce));
+    let mut file = fs::File::from(
+        openat(
+            &dir,
+            stage.as_str(),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(|_| SettingsError::Unavailable)?,
+    );
+    let staged = fstat(&file).map_err(|_| SettingsError::Unavailable)?;
+    let same_stage = |name: &str| {
+        statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|s| {
+            FileType::from_raw_mode(s.st_mode) == FileType::RegularFile
+                && s.st_uid == owner
+                && s.st_dev == staged.st_dev
+                && s.st_ino == staged.st_ino
+                && s.st_nlink == 1
+                && s.st_mode & 0o7777 == 0o600
+        })
+    };
+    let result = (|| {
+        if !same_stage(&stage) || staged.st_size != 0 || !directory_matches() {
+            return Err(SettingsError::Unsafe);
+        }
+        file.write_all(bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|_| SettingsError::Unavailable)?;
+        let current = read_named(SETTINGS_FILE)?;
+        if current.as_ref().map(|f| (&f.bytes, f.mode)) != original.map(|f| (&f.bytes, f.mode))
+            || !same_stage(&stage)
+            || !directory_matches()
+        {
+            return Err(SettingsError::Unavailable);
+        }
+        if original.is_none() {
+            renameat_with(
+                &dir,
+                stage.as_str(),
+                &dir,
+                SETTINGS_FILE,
+                RenameFlags::NOREPLACE,
+            )
+        } else {
+            renameat(&dir, stage.as_str(), &dir, SETTINGS_FILE)
+        }
+        .map_err(|_| SettingsError::Unavailable)?;
+        dir.sync_all().map_err(|_| SettingsError::Unavailable)?;
+        let committed = read_named(SETTINGS_FILE)?.ok_or(SettingsError::Unavailable)?;
+        if !directory_matches() || !same_stage(SETTINGS_FILE) || committed.bytes.as_slice() != bytes
+        {
+            return Err(SettingsError::Unavailable);
+        }
+        Ok(())
+    })();
+    if result.is_err() && same_stage(&stage) {
+        let _ = unlinkat(&dir, stage.as_str(), AtFlags::empty());
+    }
+    result
+}
+
+#[cfg(not(target_os = "linux"))]
 fn atomic_save(
     path: &Path,
     original: Option<&SettingsFile>,
@@ -2975,40 +3138,47 @@ fn parse_provider_secret(
     }
 }
 
-fn protect_document(profile: &Path, doc: &mut Value) -> Result<bool, SettingsError> {
-    let mut changed = false;
-    for (channel, field, target) in [
-        ("openai_tunnel", "api_key", "binary_path"),
-        ("zrok2", "account_token", "api_base_url"),
-    ] {
-        let Some(provider) = doc
-            .get_mut("connections")
-            .and_then(|v| v.get_mut(channel))
-            .and_then(Value::as_object_mut)
-        else {
-            continue;
-        };
-        let Some(value) = provider
-            .get(field)
-            .and_then(Value::as_str)
-            .filter(|v| !v.is_empty())
-        else {
-            continue;
-        };
-        #[cfg(unix)]
-        if !Settings::private_setup_storage_available(profile) {
-            return Err(SettingsError::ProviderSetupUnavailable);
-        }
-        let scope = provider_vault::scope(
-            profile,
-            channel,
-            provider.get(target).and_then(Value::as_str).unwrap_or(""),
-        )?;
-        let record = provider_vault::seal(&scope, value)?;
-        provider.insert(field.to_owned(), serde_json::json!({"os_vault_v1":record}));
-        changed = true;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProviderSecret {
+    OpenAi,
+    Zrok,
+}
+
+fn protect_provider_credential(
+    profile: &Path,
+    doc: &mut Value,
+    provider_secret: ProviderSecret,
+) -> Result<bool, SettingsError> {
+    let (channel, field, target) = match provider_secret {
+        ProviderSecret::OpenAi => ("openai_tunnel", "api_key", "binary_path"),
+        ProviderSecret::Zrok => ("zrok2", "account_token", "api_base_url"),
+    };
+    let Some(provider) = doc
+        .get_mut("connections")
+        .and_then(|v| v.get_mut(channel))
+        .and_then(Value::as_object_mut)
+    else {
+        return Ok(false);
+    };
+    let Some(value) = provider
+        .get(field)
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty())
+    else {
+        return Ok(false);
+    };
+    #[cfg(unix)]
+    if !Settings::private_setup_storage_available(profile) {
+        return Err(SettingsError::ProviderSetupUnavailable);
     }
-    Ok(changed)
+    let scope = provider_vault::scope(
+        profile,
+        channel,
+        provider.get(target).and_then(Value::as_str).unwrap_or(""),
+    )?;
+    let record = provider_vault::seal(&scope, value)?;
+    provider.insert(field.to_owned(), serde_json::json!({"os_vault_v1":record}));
+    Ok(true)
 }
 
 fn optional_string(
@@ -3268,11 +3438,8 @@ struct SettingsFile {
 
 #[cfg(unix)]
 fn read_bounded(path: &Path) -> Result<Option<SettingsFile>, SettingsError> {
-    use rustix::fs::{FileType, Mode, OFlags, fstat, open};
+    use rustix::fs::{Mode, OFlags, open};
     use rustix::io::Errno;
-    use rustix::process::geteuid;
-    use std::io::Read;
-    let owner = geteuid().as_raw();
     let fd = match open(
         path,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
@@ -3283,6 +3450,14 @@ fn read_bounded(path: &Path) -> Result<Option<SettingsFile>, SettingsError> {
         Err(Errno::LOOP) => return Err(SettingsError::Unsafe),
         Err(_) => return Err(SettingsError::Unavailable),
     };
+    read_owned_settings(fd)
+}
+#[cfg(unix)]
+fn read_owned_settings(fd: rustix::fd::OwnedFd) -> Result<Option<SettingsFile>, SettingsError> {
+    use rustix::fs::{FileType, fstat};
+    use rustix::process::geteuid;
+    use std::io::Read;
+    let owner = geteuid().as_raw();
     let before = fstat(&fd).map_err(|_| SettingsError::Unavailable)?;
     if FileType::from_raw_mode(before.st_mode) != FileType::RegularFile
         || before.st_uid != owner
@@ -3563,6 +3738,101 @@ mod tests {
             Err(SettingsError::CredentialStoreUnavailable)
         );
         assert_eq!(fs::read(&path).unwrap(), prior);
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn pending_legacy_credential_never_blocks_restriction_or_other_provider() {
+        let (_scratch, profile, _root, _lease) = core_owner_fixture("pending-credential");
+        let path = profile.join(SETTINGS_FILE);
+        let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let invalid = "synthetic fixture with a space";
+        let binary =
+            normalize_canonical(fs::canonicalize(std::env::current_exe().unwrap()).unwrap())
+                .unwrap();
+        doc["connections"]["openai_tunnel"] = json!({"enabled":true,
+            "api_key":invalid,"tunnel_id":"tunnel_0123456789abcdef0123456789abcdef",
+            "binary_path":binary,"surface":"core"});
+        doc["connections"]["zrok2"] = json!({"enabled":false,
+            "account_token":"synthetic-other-provider","api_base_url":"http://127.0.0.1:4321"});
+        fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let mut settings = Settings::load(&profile).unwrap();
+        assert_eq!(
+            settings.migrate_provider_credentials(&profile),
+            Err(SettingsError::CredentialStoreUnavailable)
+        );
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["connections"]["openai_tunnel"],
+            doc["connections"]["openai_tunnel"]
+        );
+        let record = saved["connections"]["zrok2"]["account_token"].clone();
+        assert!(record["os_vault_v1"].is_string());
+        assert_eq!(
+            settings
+                .connection_settings
+                .zrok2
+                .protected_account_token
+                .as_ref()
+                .unwrap()
+                .open()
+                .unwrap(),
+            "synthetic-other-provider"
+        );
+        let mut desired = Settings::load(&profile).unwrap();
+        assert!(desired.connections.openai_tunnel);
+        // Starting from a rejected migration and the exact unchanged raw
+        // source, owner controls must still commit and rotate grant epochs.
+        Settings::edit(
+            &profile,
+            SettingsEdit::ProviderEnabled {
+                name: "openai_tunnel".into(),
+                enabled: false,
+            },
+        )
+        .unwrap();
+        Settings::edit(&profile, SettingsEdit::ReadOnly(true)).unwrap();
+        Settings::edit(
+            &profile,
+            SettingsEdit::Permission {
+                name: "look".into(),
+                enabled: false,
+            },
+        )
+        .unwrap();
+        Settings::edit(&profile, SettingsEdit::Remove("project".into())).unwrap();
+        desired = Settings::load(&profile).unwrap();
+        assert!(desired.approved_roots.is_empty() && desired.read_only);
+        assert!(!desired.connections.openai_tunnel);
+        let bytes = fs::read(&path).unwrap();
+        let current: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(current["connections"]["openai_tunnel"]["api_key"], invalid);
+        assert_eq!(current["connections"]["zrok2"]["account_token"], record);
+        assert!(
+            current["disabled_permissions"]
+                .as_array()
+                .is_some_and(|v| !v.is_empty())
+        );
+        // An explicit enabling action is distinct from the revoke path:
+        // refuse if the legacy key isn't convertible and preserve settings.
+        assert!(
+            Settings::edit(
+                &profile,
+                SettingsEdit::ProviderEnabled {
+                    name: "openai_tunnel".into(),
+                    enabled: true
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let entries = fs::read_dir(&profile).unwrap();
+        assert!(!entries.filter_map(Result::ok).any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".settings-")
+        }));
     }
 
     #[cfg(any(unix, windows))]
