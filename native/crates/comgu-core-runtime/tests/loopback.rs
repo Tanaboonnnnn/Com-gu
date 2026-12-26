@@ -188,11 +188,11 @@ fn loopback_core_serves_tools_read_exec_and_activity_then_shuts_down_bounded() {
         let tools = transport::request_tools_state(&profile, token.as_str()).unwrap();
         assert_eq!(tools.surfaces.len(), 3);
         assert_eq!(tools.surfaces[0].surface, "core");
-        assert_eq!(tools.surfaces[0].server_name, "chat-on-steroids-core");
+        assert_eq!(tools.surfaces[0].server_name, "ComGu Core");
         assert_eq!(tools.surfaces[1].surface, "desktop");
-        assert_eq!(tools.surfaces[1].server_name, "chat-on-steroids-desktop");
+        assert_eq!(tools.surfaces[1].server_name, "ComGu Desktop");
         assert_eq!(tools.surfaces[2].surface, "gemini");
-        assert_eq!(tools.surfaces[2].server_name, "chat-on-steroids-gemini");
+        assert_eq!(tools.surfaces[2].server_name, "ComGu Gemini");
         assert!(
             tools
                 .surfaces

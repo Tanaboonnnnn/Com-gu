@@ -30,7 +30,7 @@ mod state_fixtures {
             surfaces: vec![
                 SurfaceState {
                     surface: "core".to_owned(),
-                    server_name: "chat-on-steroids-core".to_owned(),
+                    server_name: "ComGu Core".to_owned(),
                     tools: vec![ToolState {
                         name: "read".to_owned(),
                         live: true,
@@ -39,13 +39,13 @@ mod state_fixtures {
                 },
                 SurfaceState {
                     surface: "desktop".to_owned(),
-                    server_name: "chat-on-steroids-desktop".to_owned(),
+                    server_name: "ComGu Desktop".to_owned(),
                     tools: Vec::new(),
                     capabilities: grants(),
                 },
                 SurfaceState {
                     surface: "gemini".to_owned(),
-                    server_name: "chat-on-steroids-gemini".to_owned(),
+                    server_name: "ComGu Gemini".to_owned(),
                     tools: vec![ToolState {
                         name: "read".to_owned(),
                         live: true,
@@ -580,9 +580,9 @@ mod unix {
         let tools = run(&["tools", "--profile", scratch.path()]);
         assert_eq!(tools.status.code(), Some(0));
         let text = String::from_utf8(tools.stdout).unwrap();
-        assert!(text.contains("Surface: core (chat-on-steroids-core)"));
-        assert!(text.contains("Surface: desktop (chat-on-steroids-desktop)"));
-        assert!(text.contains("Surface: gemini (chat-on-steroids-gemini)"));
+        assert!(text.contains("Surface: core (ComGu Core)"));
+        assert!(text.contains("Surface: desktop (ComGu Desktop)"));
+        assert!(text.contains("Surface: gemini (ComGu Gemini)"));
         assert!(text.contains("  grants: browse, search, read"));
         let tools_json = run(&["tools", "--profile", scratch.path(), "--json"]);
         assert_eq!(tools_json.status.code(), Some(0));
@@ -1070,9 +1070,9 @@ mod unix {
 
         let tools = request_tools_state(&scratch.profile, token.as_str()).unwrap();
         assert_eq!(tools.surfaces.len(), 3);
-        assert_eq!(tools.surfaces[0].server_name, "chat-on-steroids-core");
-        assert_eq!(tools.surfaces[1].server_name, "chat-on-steroids-desktop");
-        assert_eq!(tools.surfaces[2].server_name, "chat-on-steroids-gemini");
+        assert_eq!(tools.surfaces[0].server_name, "ComGu Core");
+        assert_eq!(tools.surfaces[1].server_name, "ComGu Desktop");
+        assert_eq!(tools.surfaces[2].server_name, "ComGu Gemini");
         assert!(
             tools
                 .surfaces
@@ -1476,9 +1476,9 @@ mod windows {
         let tools = run(&["tools", "--profile", scratch.path()]);
         assert_eq!(tools.status.code(), Some(0));
         let text = String::from_utf8(tools.stdout).unwrap();
-        assert!(text.contains("Surface: core (chat-on-steroids-core)"));
+        assert!(text.contains("Surface: core (ComGu Core)"));
         assert!(text.contains("  read: live"));
-        assert!(text.contains("Surface: desktop (chat-on-steroids-desktop)"));
+        assert!(text.contains("Surface: desktop (ComGu Desktop)"));
         assert!(text.contains("  no tools exposed yet"));
         let tools_json = run(&["tools", "--profile", scratch.path(), "--json"]);
         assert_eq!(tools_json.status.code(), Some(0));

@@ -176,7 +176,7 @@ fn legacy_initialize_list_and_call_over_real_loopback() {
     assert_eq!(rpc["jsonrpc"], "2.0");
     assert_eq!(rpc["id"], 7);
     assert_eq!(rpc["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(rpc["result"]["serverInfo"]["name"], "chat-on-steroids-core");
+    assert_eq!(rpc["result"]["serverInfo"]["name"], "ComGu Core");
     assert_eq!(rpc["result"]["serverInfo"]["version"], VERSION);
     assert_eq!(rpc["result"]["capabilities"]["tools"]["listChanged"], true);
     assert!(
@@ -276,7 +276,7 @@ fn modern_envelope_list_call_and_discover() {
     assert_eq!(result["cacheScope"], "private");
     assert_eq!(
         result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
-        "chat-on-steroids-core"
+        "ComGu Core"
     );
     let names: Vec<&str> = result["tools"]
         .as_array()
@@ -330,7 +330,7 @@ fn modern_envelope_list_call_and_discover() {
     assert_eq!(rpc["result"]["resultType"], "complete");
     assert_eq!(
         rpc["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
-        "chat-on-steroids-core"
+        "ComGu Core"
     );
     assert_eq!(rpc["result"]["content"][0]["text"], "synthetic:read:none");
 
@@ -969,10 +969,7 @@ fn gemini_combined_surface_lists_core_and_desktop_tools() {
     // Initialize reports the Gemini serverInfo name and combined instructions.
     let init = post_json(port, &host, &gemini, &initialize_body());
     let rpc = init.sse_json();
-    assert_eq!(
-        rpc["result"]["serverInfo"]["name"],
-        "chat-on-steroids-gemini"
-    );
+    assert_eq!(rpc["result"]["serverInfo"]["name"], "ComGu Gemini");
     assert_eq!(rpc["result"]["serverInfo"]["version"], VERSION);
     assert!(
         rpc["result"]["instructions"]
@@ -982,12 +979,12 @@ fn gemini_combined_surface_lists_core_and_desktop_tools() {
     let core_init = post_json(port, &host, &core, &initialize_body());
     assert_eq!(
         core_init.sse_json()["result"]["serverInfo"]["name"],
-        "chat-on-steroids-core"
+        "ComGu Core"
     );
     let desktop_init = post_json(port, &host, &desktop, &initialize_body());
     assert_eq!(
         desktop_init.sse_json()["result"]["serverInfo"]["name"],
-        "chat-on-steroids-desktop"
+        "ComGu Desktop"
     );
 
     // Modern envelope on the combined path carries the Gemini serverInfo meta.
@@ -1000,7 +997,7 @@ fn gemini_combined_surface_lists_core_and_desktop_tools() {
     assert_eq!(modern.media(), Some("application/json"));
     assert_eq!(
         modern.json()["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
-        "chat-on-steroids-gemini"
+        "ComGu Gemini"
     );
 
     // Widen the live capabilities: Core lists all six Core tools; Gemini lists

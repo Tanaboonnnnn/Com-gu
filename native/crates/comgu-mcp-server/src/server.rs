@@ -9,7 +9,7 @@
 //!
 //! ChatGPT keeps the separate Core and Desktop surfaces. The Gemini combined
 //! path registers the Core capability tools plus the Desktop tools on one
-//! server and reports `serverInfo.name` `chat-on-steroids-gemini`.
+//! server and reports `serverInfo.name` `ComGu Gemini`.
 
 use crate::http::{self, BodyError, DEFAULT_BODY_LIMIT, HeadError, Headers, RequestHead, Response};
 use crate::request_id::normalize_request_id;

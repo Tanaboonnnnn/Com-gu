@@ -983,7 +983,7 @@ pub fn tools_lines(width: usize, tools: &ToolsState) -> Vec<InfoLine> {
     );
     push_wrapped(
         &mut out,
-        "serverInfo.name chat-on-steroids-gemini",
+        "serverInfo.name ComGu Gemini",
         width,
         InfoKind::Dim,
         4,
@@ -1072,11 +1072,11 @@ pub fn channels_lines(
             for (label, note) in [
                 (
                     "ChatGPT · Core surface",
-                    "Separate Core MCP surface (chat-on-steroids-core).",
+                    "Separate Core MCP surface (ComGu Core).",
                 ),
                 (
                     "ChatGPT · Desktop surface",
-                    "Separate Desktop MCP surface (chat-on-steroids-desktop).",
+                    "Separate Desktop MCP surface (ComGu Desktop).",
                 ),
                 (
                     "Dotmai · client compatibility",
@@ -1084,7 +1084,7 @@ pub fn channels_lines(
                 ),
                 (
                     "Gemini · combined gateway",
-                    "Combined Core + Desktop MCP surface (chat-on-steroids-gemini).",
+                    "Combined Core + Desktop MCP surface (ComGu Gemini).",
                 ),
                 (
                     "OpenAI tunnel (OAI)",
@@ -1586,7 +1586,7 @@ mod tests {
                 "write_stdin",
                 "observe",
                 "computer",
-                "chat-on-steroids-gemini",
+                "ComGu Gemini",
             ] {
                 assert!(
                     content.contains(needle),

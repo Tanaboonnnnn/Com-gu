@@ -94,7 +94,7 @@ pub(crate) struct SurfaceEndpoint {
 pub(crate) static PROFILES: [SurfaceProfile; 3] = [
     SurfaceProfile {
         surface: Surface::Core,
-        server_name: "chat-on-steroids-core",
+        server_name: "ComGu Core",
         resource_name: "ComGu Core",
         instructions: CORE_INSTRUCTIONS,
         route_prefix: "/mcp/core/",
@@ -103,7 +103,7 @@ pub(crate) static PROFILES: [SurfaceProfile; 3] = [
     },
     SurfaceProfile {
         surface: Surface::Desktop,
-        server_name: "chat-on-steroids-desktop",
+        server_name: "ComGu Desktop",
         resource_name: "ComGu Desktop",
         instructions: CORE_INSTRUCTIONS,
         route_prefix: "/mcp/desktop/",
@@ -112,7 +112,7 @@ pub(crate) static PROFILES: [SurfaceProfile; 3] = [
     },
     SurfaceProfile {
         surface: Surface::Gemini,
-        server_name: "chat-on-steroids-gemini",
+        server_name: "ComGu Gemini",
         resource_name: "ComGu Gemini",
         instructions: GEMINI_INSTRUCTIONS,
         route_prefix: "/mcp/gemini/",
@@ -243,9 +243,9 @@ mod tests {
         let core = SurfaceProfile::of(Surface::Core);
         let desktop = SurfaceProfile::of(Surface::Desktop);
         let gemini = SurfaceProfile::of(Surface::Gemini);
-        assert_eq!(core.server_info("v")["name"], "chat-on-steroids-core");
-        assert_eq!(desktop.server_info("v")["name"], "chat-on-steroids-desktop");
-        assert_eq!(gemini.server_info("v")["name"], "chat-on-steroids-gemini");
+        assert_eq!(core.server_info("v")["name"], "ComGu Core");
+        assert_eq!(desktop.server_info("v")["name"], "ComGu Desktop");
+        assert_eq!(gemini.server_info("v")["name"], "ComGu Gemini");
         assert_eq!(core.resource_name(), "ComGu Core");
         assert_eq!(desktop.resource_name(), "ComGu Desktop");
         assert_eq!(gemini.resource_name(), "ComGu Gemini");

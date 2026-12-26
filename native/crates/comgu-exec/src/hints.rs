@@ -1662,10 +1662,10 @@ mod tests {
 
     #[test]
     fn ripgrep_binding_touches_only_bare_top_level_invocations() {
-        let bundled = "C:\\Program Files\\Chat On Steroids\\resources\\rg\\rg.exe";
+        let bundled = "C:\\Program Files\\ComGu\\resources\\rg\\rg.exe";
         assert_eq!(
             bind_bundled_ripgrep("rg -n foo src", ShellType::PowerShell, Some(bundled)),
-            "& 'C:\\Program Files\\Chat On Steroids\\resources\\rg\\rg.exe' -n foo src"
+            "& 'C:\\Program Files\\ComGu\\resources\\rg\\rg.exe' -n foo src"
         );
         assert_eq!(
             bind_bundled_ripgrep(
@@ -1673,7 +1673,7 @@ mod tests {
                 ShellType::PowerShell,
                 Some(bundled)
             ),
-            "& 'C:\\Program Files\\Chat On Steroids\\resources\\rg\\rg.exe' foo | Select-Object -First 5"
+            "& 'C:\\Program Files\\ComGu\\resources\\rg\\rg.exe' foo | Select-Object -First 5"
         );
         assert_eq!(
             bind_bundled_ripgrep(
@@ -1681,7 +1681,7 @@ mod tests {
                 ShellType::PowerShell,
                 Some(bundled)
             ),
-            "Write-Output x; & 'C:\\Program Files\\Chat On Steroids\\resources\\rg\\rg.exe' foo"
+            "Write-Output x; & 'C:\\Program Files\\ComGu\\resources\\rg\\rg.exe' foo"
         );
         assert_eq!(
             bind_bundled_ripgrep(".\\tools\\rg.exe foo", ShellType::PowerShell, Some(bundled)),
