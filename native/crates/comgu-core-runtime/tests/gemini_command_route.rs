@@ -226,11 +226,7 @@ fn authenticated_command_scope_preserves_job_lifetime_across_refresh_but_never_r
             assert!(!names.contains(&name), "{name}");
             let denied = client.mcp(None, &call_body(json!(10), name, args.clone()), &[]);
             assert_eq!(denied.status, 401);
-            let response = client.mcp(
-                Some(&tokens.access),
-                &call_body(json!(11), name, args),
-                &[],
-            );
+            let response = client.mcp(Some(&tokens.access), &call_body(json!(11), name, args), &[]);
             assert_eq!(response.status, 200);
             let rpc = response.rpc();
             assert_eq!(rpc["error"]["code"], -32602, "{name}: {rpc}");

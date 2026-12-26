@@ -1618,7 +1618,10 @@ mod platform {
                 assert!(current());
                 let challenge = gateway.zrok_begin_proof().unwrap();
                 assert_eq!(
-                    local_get(gateway, &challenge.path).split_once("\r\n\r\n").unwrap().1,
+                    local_get(gateway, &challenge.path)
+                        .split_once("\r\n\r\n")
+                        .unwrap()
+                        .1,
                     challenge.response
                 );
                 gateway.zrok_complete_proof(true).unwrap();
@@ -1654,9 +1657,14 @@ mod platform {
             // merely upgrading. The explicit Stop then Verify opt-in retains
             // the same OAuth record/verifier, without issuing a new PIN.
             upgrade.stop().unwrap();
-            upgrade.connect_checked(issuer, "docs", true, None, || true, prove).unwrap();
+            upgrade
+                .connect_checked(issuer, "docs", true, None, || true, prove)
+                .unwrap();
             assert!(upgrade.status().resumable);
-            assert!(matches!(upgrade.arm_pairing(), Err(Fault::PairingUnavailable)));
+            assert!(matches!(
+                upgrade.arm_pairing(),
+                Err(Fault::PairingUnavailable)
+            ));
             assert_eq!(std::fs::read(&state_path).unwrap(), old_pairing);
             assert!(upgrade.shutdown());
 
@@ -1674,28 +1682,33 @@ mod platform {
             let lease = Arc::new(ProfileLease::try_acquire(&profile.0).unwrap());
             let restarted = owner(&profile.0, &lease, &settings);
             let (route, snapshot) = restarted.restart_candidate().unwrap().unwrap();
-            let saved_intent = std::fs::read(profile.0.join("gemini-zrok-native").join(INTENT)).unwrap();
+            let saved_intent =
+                std::fs::read(profile.0.join("gemini-zrok-native").join(INTENT)).unwrap();
             let mut attempts = 0;
             let mut waits = Vec::new();
             retry_startup(
                 || {
                     attempts += 1;
                     let unavailable = attempts == 1;
-                    restarted.connect_checked(
-                        route.canonical_issuer(),
-                        route.selected_root(),
-                        true,
-                        Some(snapshot.clone()),
-                        || true,
-                        |gateway, current| {
-                            assert!(local_get(gateway, "/.well-known/oauth-authorization-server")
-                                .starts_with("HTTP/1.1 404"));
-                            if unavailable {
-                                return Err(Fault::Proof(HostedZrokProofError::Unreachable));
-                            }
-                            prove(gateway, current)
-                        },
-                    ).map(|_| ())
+                    restarted
+                        .connect_checked(
+                            route.canonical_issuer(),
+                            route.selected_root(),
+                            true,
+                            Some(snapshot.clone()),
+                            || true,
+                            |gateway, current| {
+                                assert!(
+                                    local_get(gateway, "/.well-known/oauth-authorization-server")
+                                        .starts_with("HTTP/1.1 404")
+                                );
+                                if unavailable {
+                                    return Err(Fault::Proof(HostedZrokProofError::Unreachable));
+                                }
+                                prove(gateway, current)
+                            },
+                        )
+                        .map(|_| ())
                 },
                 |delay| {
                     waits.push(delay.as_secs());
@@ -1703,7 +1716,8 @@ mod platform {
                     assert_eq!(std::fs::read(&state_path).unwrap(), expired_bytes);
                     true // deterministic synthetic passage of the retry delay
                 },
-            ).unwrap();
+            )
+            .unwrap();
             assert_eq!(attempts, 2);
             assert_eq!(waits, vec![RETRY_DELAYS_SECS[0]]);
             assert!(restarted.status().proof_ready && restarted.status().resumable);
@@ -1712,12 +1726,20 @@ mod platform {
                 std::fs::read(profile.0.join("gemini-zrok-native").join(INTENT)).unwrap(),
                 saved_intent
             );
-            assert!(matches!(restarted.arm_pairing(), Err(Fault::PairingUnavailable)));
+            assert!(matches!(
+                restarted.arm_pairing(),
+                Err(Fault::PairingUnavailable)
+            ));
 
             // The old access token is now expired, but the original refresh
             // client and token recover real OAuth through the re-proven route.
             let client = gw::TestClient::new(ZROK_LOOPBACK_PORT);
-            assert_eq!(client.mcp(Some(&tokens.access), &gw::list_body(), &headers).status, 401);
+            assert_eq!(
+                client
+                    .mcp(Some(&tokens.access), &gw::list_body(), &headers)
+                    .status,
+                401
+            );
             let refreshed = gw::refresh(
                 &client,
                 &pairing.client_id,
