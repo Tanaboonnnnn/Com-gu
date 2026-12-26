@@ -193,6 +193,35 @@ fn unexpected_clean_exit_has_positive_os_pipe_and_listener_evidence() {
 }
 
 #[test]
+fn openai_poll_health_reads_large_metrics_body() {
+    // The real tunnel-client's /metrics body is dominated by per-route HTTP
+    // histograms and runs past 128 KiB; a 64 KiB health cap rejected it as
+    // TooLarge and hid every successful poll.
+    let control = OpenAiControlMock::start_default().unwrap();
+    control.set_metrics_padding_bytes(140 * 1024);
+    let dir = temp_dir("openai-large-metrics");
+    let health_file = dir.join("health.url");
+    let path = health_file.to_str().unwrap();
+    let plan = plan(path);
+    let mut process = spawn(&plan, &control);
+    let client = wait_for_health(path);
+    let poll = wait_for_poll(&client, |poll| poll.last_success_ms.is_some());
+    assert!(poll.last_success_ms.unwrap() > 0);
+    assert!(poll.polls.unwrap() >= 1);
+    let body = http::request(&client.base_url(), "GET", "/metrics", &[], None).unwrap();
+    assert_eq!(body.status, 200);
+    assert!(
+        body.body.len() > 64 * 1024,
+        "mock metrics body must exceed the old 64 KiB cap: {}",
+        body.body.len()
+    );
+    let exit = http::request(&client.base_url(), "POST", "/__mock/exit", &[], None).unwrap();
+    assert_eq!(exit.status, 200);
+    assert!(process.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn openai_child_lifecycle_and_health_machine() {
     let control = OpenAiControlMock::start_default().unwrap();
     assert!(control.addr().ip().is_loopback());
