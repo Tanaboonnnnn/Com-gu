@@ -27,6 +27,7 @@ struct Owner {
 pub struct HostedTailscaleStatus {
     pub available: bool,
     pub busy: bool,
+    pub retained: bool,
     pub proof_ready: bool,
     pub paired: bool,
     pub resumable: bool,
@@ -102,6 +103,7 @@ impl HostedTailscaleOwner {
             paired: live.as_ref().is_some_and(|s| s.paired),
             resumable: live.as_ref().is_some_and(|s| s.resumable),
             busy:false,
+            retained:slot.is_some(),
         }
     }
 
@@ -139,7 +141,7 @@ impl HostedTailscaleOwner {
         let tunnel = slot.as_ref().ok_or(REFUSED)?;
         let status = tunnel.status().map_err(|_| REFUSED)?;
         if !status.listening { return Err(REFUSED.into()); }
-        Ok(HostedTailscaleConnection {mcp_url: format!("{}/mcp",tunnel.issuer()),paired:status.paired,resumable:status.resumable})
+        Ok(HostedTailscaleConnection {mcp_url: (RouteSpec::Tailscale {issuer:tunnel.issuer().to_owned()}).info().map_err(|_|REFUSED)?.resource().to_owned(),paired:status.paired,resumable:status.resumable})
     }
 
     pub fn arm_pairing(&self) -> Result<crate::HostedZrokPairing,String> {
@@ -151,7 +153,7 @@ impl HostedTailscaleOwner {
         let arm = tunnel.arm_pairing().map_err(|_| REFUSED)?;
         let client = arm.client.ok_or(REFUSED)?;
         Ok(crate::HostedZrokPairing {
-            mcp_url:format!("{}/mcp",tunnel.issuer()),client_id:client.client_id,client_secret:client.client_secret,pin:arm.pin,
+            mcp_url:(RouteSpec::Tailscale {issuer:tunnel.issuer().to_owned()}).info().map_err(|_|REFUSED)?.resource().to_owned(),client_id:client.client_id,client_secret:client.client_secret,pin:arm.pin,
         })
     }
 

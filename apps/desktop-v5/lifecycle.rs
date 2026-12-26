@@ -1211,7 +1211,7 @@ pub async fn folder_list(
         let hosted_tailscale = lifecycle.hosted_tailscale_session().ok().and_then(|(marker,owner)| {
             let status=owner.status();
             lifecycle.hosted_tailscale_current(&marker,false).then(|| serde_json::json!({
-                "available":status.available,"busy":status.busy,"proof_ready":status.proof_ready,
+                "available":status.available,"busy":status.busy,"retained":status.retained,"proof_ready":status.proof_ready,
                 "paired":status.paired,"resumable":status.resumable
             }))
         });
