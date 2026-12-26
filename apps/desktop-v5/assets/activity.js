@@ -233,6 +233,16 @@
       'route.enableConfirm': 'Enable this saved provider? This restarts Core and may publish the authorized MCP route. Current jobs will stop.',
       'route.disableConfirm': 'Disable the saved start preference? This restarts local Core and may interrupt active jobs. It does not independently verify remote route revocation.',
       'route.noSaved': 'Saved provider configuration is missing or invalid. New credentials cannot be entered here.',
+      'route.tsManaged': 'Connect Gemini with Tailscale',
+      'route.tsManagedNote': 'Use the matching local Tailscale node and a free public HTTPS Funnel route: the node hostname with /comgu, port 8443, or port 10000. ComGu chooses its own private listener. Native confirmation is required before public verification; another owner’s routes are not replaced. Reconfirm after Core restart.',
+      'route.tsManagedVerify': 'Verify and connect',
+      'route.tsManagedIssuer': 'Public HTTPS issuer',
+      'route.tsManagedBusy': 'Verifying or stopping the Tailscale session.',
+      'route.tsManagedReady': 'ComGu’s current Tailscale public proof succeeded.',
+      'route.tsManagedLost': 'The retained session no longer has current route proof. Stop before verifying another route.',
+      'route.tsManagedStop': 'Stop managed Tailscale…',
+      'route.tsManagedFailed': 'Tailscale connection was not verified. Check that its local node is online, public Funnel is allowed, the exact hostname matches, and the proposed route is free.',
+      'route.tsManagedStopped': 'ComGu stopped its managed Tailscale session.',
       'route.tsObserveOnly': 'Tailscale controls local observation only. This does not edit Serve or Funnel.',
       'route.tsSetup': 'Set up local Tailscale observation',
       'route.tsIssuer': 'Existing HTTPS /comgu route (not a new URL)',
@@ -665,6 +675,16 @@
       'route.enableConfirm': 'เปิดใช้ผู้ให้บริการที่บันทึกไว้นี้หรือไม่? Core จะเริ่มใหม่และอาจเผยแพร่เส้นทาง MCP ที่ได้รับอนุญาต งานที่กำลังทำจะหยุด',
       'route.disableConfirm': 'ปิดการเริ่มผู้ให้บริการที่บันทึกไว้หรือไม่? Core ในเครื่องจะเริ่มใหม่และอาจทำให้งานหยุดลง การทำเช่นนี้ไม่ได้ยืนยันแยกต่างหากว่าเส้นทางภายนอกถูกยกเลิกแล้ว',
       'route.noSaved': 'ไม่พบการตั้งค่าที่บันทึกไว้หรือการตั้งค่าไม่ถูกต้อง ยังป้อนข้อมูลเชื่อมต่อใหม่ในหน้านี้ไม่ได้',
+      'route.tsManaged': 'เชื่อม Gemini ด้วย Tailscale',
+      'route.tsManagedNote': 'ใช้โหนด Tailscale ในเครื่องและเส้นทาง HTTPS Funnel ที่ว่าง: ชื่อโฮสต์พร้อม /comgu หรือพอร์ต 8443 หรือ 10000 ComGu เลือกพอร์ตภายในเอง ต้องยืนยันด้วยหน้าต่างระบบก่อนเปิดเส้นทาง ไม่แทนที่เส้นทางอื่น และต้องยืนยันใหม่หลังเริ่ม Core ใหม่',
+      'route.tsManagedVerify': 'ตรวจสอบและเชื่อมต่อ',
+      'route.tsManagedIssuer': 'ที่อยู่ HTTPS สาธารณะ',
+      'route.tsManagedBusy': 'กำลังตรวจสอบหรือหยุดการเชื่อมต่อ Tailscale',
+      'route.tsManagedReady': 'ตรวจสอบเส้นทาง Tailscale สาธารณะของ ComGu ผ่านแล้ว',
+      'route.tsManagedLost': 'ยังไม่มีผลตรวจเส้นทางปัจจุบันของเซสชันเดิม กรุณาหยุดก่อนตรวจใหม่',
+      'route.tsManagedStop': 'หยุด Tailscale ที่ ComGu จัดการ…',
+      'route.tsManagedFailed': 'ยังตรวจสอบการเชื่อมต่อ Tailscale ไม่ผ่าน ตรวจว่าโหนดในเครื่องออนไลน์ เปิดใช้ Funnel ได้ ชื่อโฮสต์ตรงกัน และเส้นทางที่จะใช้ว่างอยู่',
+      'route.tsManagedStopped': 'ComGu หยุดเซสชัน Tailscale ที่จัดการแล้ว',
       'route.tsObserveOnly': 'Tailscale ควบคุมเฉพาะการตรวจสอบจากเครื่องนี้ ไม่แก้ไข Serve หรือ Funnel',
       'route.tsSetup': 'ตั้งค่าการตรวจ Tailscale จากเครื่องนี้',
       'route.tsIssuer': 'เส้นทาง HTTPS /comgu ที่มีอยู่แล้ว (ไม่ใช่ URL ใหม่)',
@@ -2449,7 +2469,107 @@
     return row;
   }
 
-  function routeRow(id, channel, preservedDraft) {
+  function hostedTailscaleStatus() {
+    const status = state.editor?.hosted_tailscale;
+    return status && ['available','busy','retained','proof_ready','paired','resumable']
+      .every(key => typeof status[key] === 'boolean') ? status : null;
+  }
+
+  async function managedTailscaleAction(command, args, successKey) {
+    if (!canEdit()) return;
+    state.stopping = true;
+    invalidateOwnerReads(false);
+    render();
+    try {
+      if (await invoke(command,args) === true && successKey) toast(t(successKey));
+    } catch (_) {
+      // Deliberately never echo arbitrary provider/daemon error text.
+      toast(t('route.tsManagedFailed'));
+    } finally {
+      if (await reconcileOwnerAction()) {
+        await Promise.all([refreshSettings(),refreshConnections()]);
+        render();
+      }
+    }
+  }
+
+  function hostedTailscaleControls(preserved) {
+    const status = hostedTailscaleStatus();
+    if (!status) return null;
+    const box = document.createElement('div');
+    box.className = 'route-setup';
+    const title = document.createElement('b');
+    title.textContent = t('route.tsManaged');
+    box.append(title);
+    const roots = hostedGeminiRoots();
+    if (status.busy) box.append(hint(t('route.tsManagedBusy')));
+    else if (status.proof_ready) {
+      box.append(hint(ownerRouteText('route.tsManagedReady')));
+      const url = editButton(t('route.zrokHostedShowUrl'), () => {
+        if (hostedTailscaleStatus()?.proof_ready) return managedTailscaleAction('show_hosted_tailscale_url');
+      });
+      url.dataset.focus='hosted-tailscale-url';
+      box.append(url);
+      if (status.paired || status.resumable) box.append(hint(ownerRouteText(status.resumable?'route.zrokHostedResumable':'route.zrokHostedPaired')));
+      else {
+        const pair=editButton(t('route.zrokHostedArm'),()=>{
+          const current=hostedTailscaleStatus();
+          if (current?.proof_ready && !current.paired && !current.resumable) return managedTailscaleAction('arm_hosted_tailscale_pairing');
+        });
+        pair.dataset.focus='hosted-tailscale-pair';
+        box.append(pair);
+      }
+    } else if (status.retained) box.append(hint(ownerRouteText('route.tsManagedLost')));
+    else if (status.available && roots.length) {
+      if (preserved) box.append(preserved);
+      else {
+        const details=document.createElement('details');
+        details.dataset.managedTailscale='1';
+        details.dataset.profile=state.settings?.profile||'';
+        details.dataset.locale=lang;
+        details.dataset.roots=hostedRootSnapshot(roots);
+        const summary=document.createElement('summary');
+        summary.textContent=t('route.tsManagedVerify');
+        const form=document.createElement('form');
+        form.className='route-setup';form.autocomplete='off';
+        const label=document.createElement('label'); label.className='field';
+        const issuer=document.createElement('input');
+        issuer.type='text';issuer.name='issuer';issuer.required=true;
+        issuer.maxLength=200;issuer.autocomplete='off';issuer.spellcheck=false;
+        label.append(t('route.tsManagedIssuer'),issuer);
+        const primaryLabel=document.createElement('label');primaryLabel.className='field';
+        primaryLabel.append(t('route.zrokHostedRoot'));
+        const primary=document.createElement('select');primary.name='primary';
+        for(const root of roots){
+          const option=document.createElement('option');option.value=root.alias;option.textContent='/'+root.alias;primary.append(option);
+        }
+        primaryLabel.append(primary);
+        const verify=document.createElement('button');
+        verify.type='submit';verify.className='btn btn-solid';verify.textContent=t('route.tsManagedVerify');verify.disabled=!canEdit();
+        form.append(primaryLabel,label,hint(t('route.tsManagedNote')),verify);
+        details.append(summary,form);box.append(details);
+        details.addEventListener('toggle',()=>{if(!details.open)form.reset();});
+        form.addEventListener('submit',event=>{
+          event.preventDefault();
+          const current=hostedTailscaleStatus();
+          if (!canEdit() || !form.isConnected || !current?.available || current.busy || current.retained || current.proof_ready
+              || details.dataset.profile !== state.settings?.profile || details.dataset.roots !== hostedRootSnapshot(hostedGeminiRoots())
+              || !roots.some(root=>root.alias===primary.value) || !form.reportValidity()) return;
+          const args={issuer:issuer.value,selectedRoot:primary.value};
+          form.reset();
+          void managedTailscaleAction('connect_hosted_tailscale',args);
+        });
+      }
+    } else box.append(hint(t('route.tsUnavailable')));
+    if(status.busy || status.retained || status.proof_ready){
+      const stop=editButton(t('route.tsManagedStop'),()=>managedTailscaleAction('stop_hosted_tailscale',undefined,'route.tsManagedStopped'));
+      stop.dataset.focus='hosted-tailscale-stop';
+      box.append(stop);
+    }
+    return box;
+  }
+
+  function routeRow(id, channel, preservedDraft, preservedManaged) {
     const row = document.createElement('div');
     row.className = 'route-row';
     const head = document.createElement('div');
@@ -2495,6 +2615,10 @@
       if (id === 'tailscale') row.append(hint(t('route.tsObserveOnly')));
     }
     if (id === 'zrok2') row.append(hostedZrokControls(preservedDraft));
+    if (id === 'tailscale') {
+      const managed=hostedTailscaleControls(preservedManaged);
+      if(managed) row.prepend(managed);
+    }
     return row;
   }
 
@@ -2523,7 +2647,14 @@
       && previousHostedZrok.dataset.locale === lang && previousHostedZrok.dataset.saved === String(hostedStatus.saved_ready)
       && hostedRoots.length > 0
       && previousHostedZrok.dataset.roots === hostedRootSnapshot(hostedRoots) ? previousHostedZrok : null;
-    const draftFocus = [preservedOpenAi, preservedTailscale, preservedHostedZrok].some(draft => draft?.contains(document.activeElement))
+    const previousManaged = elements.setupBody.querySelector('details[data-managed-tailscale]');
+    const managedStatus=hostedTailscaleStatus();
+    const preservedManaged=previousManaged?.open && !previousManaged.closest('details:not([open])') && canEdit()
+      && managedStatus?.available && !managedStatus.busy && !managedStatus.retained && !managedStatus.proof_ready
+      && state.page==='connections' && previousManaged.dataset.profile===state.settings?.profile
+      && previousManaged.dataset.locale===lang && previousManaged.dataset.roots===hostedRootSnapshot(hostedRoots) ? previousManaged : null;
+    if(previousManaged && !preservedManaged) previousManaged.querySelector('form').reset();
+    const draftFocus = [preservedOpenAi, preservedTailscale, preservedHostedZrok, preservedManaged].some(draft => draft?.contains(document.activeElement))
       ? document.activeElement : null;
     if (previousOpenAi && !preservedOpenAi) {
       previousOpenAi.querySelector('input[type=password]').value = '';
@@ -2557,6 +2688,8 @@
     const routeFresh = state.coreFresh && state.connectionsFresh;
     const routingActive = routeFresh && (state.route === 'zrok2'
       ? state.editorFresh && hostedStatus?.proof_ready === true
+      : state.route === 'tailscale' && managedStatus
+        ? state.editorFresh && managedStatus.proof_ready
       : state.route === 'manual'
         ? state.editorFresh && state.editor?.manual_origin?.ready === true
         : selectedRoute && isActiveState(selectedRoute.state));
@@ -2572,7 +2705,7 @@
     for (const [value, label] of [
       ['oai_tunnel', t('cn.gptTarget') + ' · OpenAI'],
       ['manual', t('cn.gptTarget') + ' · ' + t('route.manualTitle')],
-      ['tailscale', t('cn.geminiTarget') + ' · Tailscale (' + t('cn.observation') + ')'],
+      ['tailscale', t('cn.geminiTarget') + ' · Tailscale' + (managedStatus ? '' : ' (' + t('cn.observation') + ')')],
       ['zrok2', t('cn.geminiTarget') + ' · zrok2'],
     ]) {
       const option = document.createElement('option');
@@ -2678,7 +2811,8 @@
           other.append(summary);
           for (const item of routing) {
             const row = routeRow(item.id, item.channel, item.id === 'oai_tunnel' ? preservedOpenAi
-              : item.id === 'tailscale' ? preservedTailscale : item.id === 'zrok2' ? preservedHostedZrok : null);
+              : item.id === 'tailscale' ? preservedTailscale : item.id === 'zrok2' ? preservedHostedZrok : null,
+              item.id === 'tailscale' ? preservedManaged : null);
             const selected = item.id === state.route || (state.route === 'oai_tunnel' && item.id === 'oai_desktop_tunnel');
             (selected ? wrap : other).append(row);
           }
