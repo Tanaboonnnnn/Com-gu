@@ -188,7 +188,7 @@ export function verifyStaticPackageEvidence(build, msi) {
     ["V5StartMenuShortcut", "ProgramMenuFolder", "C5START|ComGu 5", "V5StartMenuComponent", "[#V5DesktopExe]", null, "Open ComGu 5 Desktop", null, null, null, 1, "V5InstallDir", null, null, null, null],
   ], "start menu shortcut");
   exactRows(msi.icons, [
-    ["V5AppIcon.ico", 53397, "7f9365a5f2fd8b4e1e198b32b40c84f0767d71a6d832b96a95b5e83bbbf7b20a"],
+    ["V5AppIcon.ico", 131384, "2a791f66eb377226590d89df175420ef63e5b96e7cdd8caf45ab59692728f718"],
   ], "ARP icon");
   exactRows(msi.dialogs, [
     ["V5InstallDlg", 50, 50, 320, 155, 7, "ComGu 5 Setup", "Install", "Install", "Cancel"],

@@ -133,6 +133,7 @@ impl DesktopBackend for SyntheticDesktopBackend {
 }
 
 pub struct TestServer {
+    pub observations: comgu_mcp_server::OwnerObservations,
     pub server: RunningServer,
     pub backend: SyntheticBackend,
     pub desktop_backend: Option<SyntheticDesktopBackend>,
@@ -175,11 +176,13 @@ impl TestServer {
         if let Some(limit) = body_limit {
             config = config.with_body_limit(limit);
         }
+        let observations = comgu_mcp_server::OwnerObservations::default();
         let mut server = McpServer::new(
             config,
             move || *live_source.lock().unwrap(),
             backend.clone(),
-        );
+        )
+        .with_owner_observations(observations.clone());
         if let Some(desktop) = &desktop_backend {
             server = server.with_desktop_backend(desktop.clone());
         }
@@ -188,6 +191,7 @@ impl TestServer {
             server,
             backend,
             desktop_backend,
+            observations,
             live,
         }
     }

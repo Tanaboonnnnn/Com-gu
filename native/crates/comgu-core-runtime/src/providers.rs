@@ -739,6 +739,7 @@ fn watch_openai_generation(
 ) -> bool {
     let mut evidence = OpenAiConnectionEvidence {
         refused_through_ms: generation_floor_ms,
+        ..Default::default()
     };
     loop {
         if drain_openai_lines(guard, health) {
@@ -818,7 +819,14 @@ fn watch_openai_generation(
                 return false;
             }
             OpenAiObservation::Report(report) => {
-                update_openai(lane, state, evidence.status(&report, now_ms()), log);
+                let status = evidence.status(&report, now_ms());
+                if lane == OpenAiLane::Core
+                    && status.state == crate::ConnectionState::Running
+                    && let Some(at) = report.handshake_at.and_then(|v| u64::try_from(v).ok())
+                {
+                    log.observations().observe_core_handshake(at);
+                }
+                update_openai(lane, state, status, log);
             }
         }
         if !matches!(stop.recv_timeout(interval), Err(RecvTimeoutError::Timeout)) {
@@ -927,24 +935,47 @@ fn update_openai(
 const AWAITING_OPENAI_POLL: ConnectionStatus =
     ConnectionStatus::refused("awaiting verified openai control-plane poll");
 
-#[derive(Default)]
 struct OpenAiConnectionEvidence {
     // A quiet period or a missing metrics response cannot rehabilitate the
     // exact same poll after a confirmed outage. Only a later success can.
     refused_through_ms: i64,
+    // One bounded startup grace per child, never renewed by a quiet poll.
+    pending_until: Option<Instant>,
+}
+
+impl Default for OpenAiConnectionEvidence {
+    fn default() -> Self {
+        Self {
+            refused_through_ms: 0,
+            pending_until: Some(Instant::now() + Duration::from_millis(POLL_FRESH_MS as u64)),
+        }
+    }
 }
 
 impl OpenAiConnectionEvidence {
+    fn pending(&self, at: Instant) -> ConnectionStatus {
+        if self.pending_until.is_some_and(|end| at <= end) {
+            AWAITING_OPENAI_POLL
+        } else {
+            ConnectionStatus::refused("openai control-plane poll not confirmed")
+        }
+    }
+
     fn status(&mut self, report: &OpenAiReport, now: i64) -> ConnectionStatus {
+        self.status_at(report, now, Instant::now())
+    }
+
+    fn status_at(&mut self, report: &OpenAiReport, now: i64, at: Instant) -> ConnectionStatus {
         match report.state {
             OpenAiState::Connected => match report.handshake_at {
-                None => AWAITING_OPENAI_POLL,
+                None => self.pending(at),
                 Some(at)
                     if at > self.refused_through_ms
                         && now
                             .checked_sub(at)
                             .is_some_and(|age| (0..=POLL_FRESH_MS).contains(&age)) =>
                 {
+                    self.pending_until = None;
                     ConnectionStatus::running("openai tunnel connected")
                 }
                 Some(_) => {
@@ -959,7 +990,7 @@ impl OpenAiConnectionEvidence {
             }
             OpenAiState::AuthFailed => ConnectionStatus::refused("openai tunnel auth failed"),
             OpenAiState::Unavailable => ConnectionStatus::refused("openai tunnel unavailable"),
-            OpenAiState::Connecting => AWAITING_OPENAI_POLL,
+            OpenAiState::Connecting => self.pending(at),
         }
     }
 }
@@ -995,6 +1026,12 @@ mod tests {
         };
         let verified = ConnectionStatus::running("openai tunnel connected");
         assert_eq!(evidence.status(&report, now), AWAITING_OPENAI_POLL);
+        let after_grace = evidence.pending_until.unwrap() + Duration::from_millis(1);
+        let no_proof = ConnectionStatus::refused("openai control-plane poll not confirmed");
+        assert_eq!(evidence.status_at(&report, now, after_grace), no_proof);
+        report.state = OpenAiState::Connecting;
+        assert_eq!(evidence.status_at(&report, now, after_grace), no_proof);
+        report.state = OpenAiState::Connected;
         for bad in [0, now - POLL_FRESH_MS - 1, now + 1, i64::MAX] {
             report.handshake_at = Some(bad);
             assert_ne!(evidence.status(&report, now), verified);
@@ -1009,6 +1046,9 @@ mod tests {
         assert_ne!(evidence.status(&report, now + 1), verified);
         report.handshake_at = Some(now + 1);
         assert_eq!(evidence.status(&report, now + 2), verified);
+        // Loss after an established connection is not a fresh startup grace.
+        report.handshake_at = None;
+        assert_eq!(evidence.status(&report, now + 2), no_proof);
     }
 }
 

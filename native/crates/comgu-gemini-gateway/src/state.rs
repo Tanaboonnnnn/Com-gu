@@ -12,7 +12,7 @@ use std::fmt;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -295,16 +295,98 @@ pub(crate) fn tailscale_regrant_source(bytes: &[u8], issuer: &str, prior_grant: 
         })
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct ClientCredentials {
     pub client_id: String,
     pub client_secret: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct Armed {
     pub pin: String,
     pub client: Option<ClientCredentials>,
+}
+
+impl fmt::Debug for Armed {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("Armed").finish_non_exhaustive()
+    }
+}
+impl fmt::Debug for ClientCredentials {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("ClientCredentials")
+            .finish_non_exhaustive()
+    }
+}
+
+/// Opaque, process-local CAS witness. Not serializable; contains no usable credential.
+#[derive(Clone)]
+pub struct PendingPairTicket {
+    instance: std::sync::Weak<AtomicU64>,
+    presentation_hint: Arc<AtomicU8>,
+    presentation_deadline: std::time::Instant,
+    clock: Clock,
+    epoch: u64,
+    id: String,
+    secret_digest: String,
+    pin_digest: String,
+    until: u64,
+}
+impl PendingPairTicket {
+    #[must_use]
+    pub fn expires_at_ms(&self) -> u64 {
+        self.until
+    }
+
+    /// Only a bound for keeping an already-open native sheet on screen while
+    /// the host is busy. Never evidence authorizing a copy or replacement.
+    #[must_use]
+    pub fn may_wait_for_presentation(&self) -> bool {
+        std::time::Instant::now() < self.presentation_deadline
+            && (self.clock)() < self.until
+            && self.presentation_hint.load(Ordering::Acquire) != u8::MAX
+            && self
+                .instance
+                .upgrade()
+                .is_some_and(|epoch| epoch.load(Ordering::Acquire) == self.epoch)
+    }
+
+    /// Only fixed, local-owner text, never values supplied by a remote client.
+    #[must_use]
+    pub fn authorization_hint(&self) -> &'static str {
+        if self
+            .instance
+            .upgrade()
+            .is_none_or(|epoch| epoch.load(Ordering::Acquire) != self.epoch)
+        {
+            return "";
+        }
+        match self.presentation_hint.load(Ordering::Relaxed) {
+            1 => {
+                "Gemini sent a different client ID. Copy the ID and secret from this same set into the same Gemini app."
+            }
+            2 => {
+                "The authorization request has no valid S256 PKCE challenge. A new PIN will not fix that request."
+            }
+            3 => "The approval PIN did not match. Copy the PIN for this same app.",
+            _ => "",
+        }
+    }
+
+    fn same(&self, rhs: &Self) -> bool {
+        self.instance.ptr_eq(&rhs.instance)
+            && self.epoch == rhs.epoch
+            && self.until == rhs.until
+            && self.id == rhs.id
+            && self.secret_digest == rhs.secret_digest
+            && self.pin_digest == rhs.pin_digest
+    }
+}
+
+#[derive(Default)]
+struct VolatilePair {
+    bundle: Option<(PendingPairTicket, Armed, std::time::Instant)>,
+    reaper_started: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -666,6 +748,7 @@ pub struct PairingStore {
     mutation: Mutex<()>,
     revoke_epoch: Arc<AtomicU64>,
     revoke_failed: AtomicBool,
+    volatile_pair: Arc<Mutex<VolatilePair>>,
 }
 
 impl fmt::Debug for PairingStore {
@@ -700,6 +783,7 @@ impl PairingStore {
             mutation: Mutex::new(()),
             revoke_epoch: Arc::new(AtomicU64::new(0)),
             revoke_failed: AtomicBool::new(false),
+            volatile_pair: Default::default(),
         }
     }
 
@@ -900,9 +984,188 @@ impl PairingStore {
         })
     }
 
+    fn ticket(&self, state: &State, epoch: u64) -> Option<PendingPairTicket> {
+        if !window_open(state, self.now())
+            || !client_ready(state)
+            || !self.grant.is_current()
+            || !self.epoch_current(epoch)
+        {
+            return None;
+        }
+        let client = state.client.as_ref().filter(|c| c.manual)?;
+        let pair = state.pair.as_ref()?;
+        Some(PendingPairTicket {
+            instance: Arc::downgrade(&self.revoke_epoch),
+            presentation_hint: Arc::new(AtomicU8::new(0)),
+            presentation_deadline: std::time::Instant::now()
+                + std::time::Duration::from_millis(
+                    pair.until.saturating_sub(self.now()).min(PAIR_TTL_MS),
+                ),
+            clock: Arc::clone(&self.clock),
+            epoch,
+            id: client.id.clone(),
+            secret_digest: client.secret.clone(),
+            pin_digest: pair.pin.clone(),
+            until: pair.until,
+        })
+    }
+
+    /// Returns only a native witness for Replace confirmation. The durable store, not
+    /// a WebView-supplied clock, ID or cached URL, is authoritative for each observation.
+    pub fn pending_pair_ticket(&self) -> Result<Option<PendingPairTicket>, Failure> {
+        let epoch = self.current_epoch();
+        let _guard = self.begin_mutation(epoch, Rejection::WindowInactive)?;
+        Ok(self.ticket(&self.load()?, epoch))
+    }
+
+    /// Remaining lifetime of this exact durable generation. Clamp to the original
+    /// monotonic deadline as well, so moving the OS clock back never extends a PIN.
+    pub fn pending_pair_remaining_ms(&self, expected: &PendingPairTicket) -> Option<u64> {
+        let epoch = self.current_epoch();
+        let _guard = self.begin_mutation(epoch, Rejection::WindowInactive).ok()?;
+        let stamp = self.ticket(&self.load().ok()?, epoch)?;
+        if !stamp.same(expected) {
+            return None;
+        }
+        let held = self.volatile_pair.lock().ok()?;
+        let (cached, _, end) = held.bundle.as_ref()?;
+        if !cached.same(&stamp) {
+            return None;
+        }
+        let mono = u64::try_from(
+            end.saturating_duration_since(std::time::Instant::now())
+                .as_millis(),
+        )
+        .ok()?;
+        let remaining = mono.min(stamp.until.saturating_sub(self.now()));
+        (remaining > 0).then_some(remaining)
+    }
+
+    pub(crate) fn note_authorize_rejection(&self, epoch: u64, reason: Rejection) {
+        let hint = match reason {
+            Rejection::ClientMismatch => 1,
+            Rejection::PkceShape => 2,
+            Rejection::PinInvalid => 3,
+            _ => return,
+        };
+        if let Ok(slot) = self.volatile_pair.lock()
+            && let Some((ticket, _, _)) = slot.bundle.as_ref()
+            && ticket.epoch == epoch
+            && self.epoch_current(epoch)
+        {
+            ticket.presentation_hint.store(hint, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn clear_pair_details(&self) {
+        if let Some((ticket, _, _)) = self
+            .volatile_pair
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .bundle
+            .take()
+        {
+            ticket.presentation_hint.store(u8::MAX, Ordering::Release);
+        }
+    }
+
+    // A single bounded worker per live window/store, including after the window is dismissed.
+    // It owns neither the store nor any credential value while waiting.
+    fn remember_pair(&self, ticket: PendingPairTicket, armed: &Armed) -> Result<(), Failure> {
+        let mut held = self.volatile_pair.lock().map_err(|_| StateError::Io)?;
+        let deadline = ticket.presentation_deadline;
+        if !held.reaper_started {
+            let weak = Arc::downgrade(&self.volatile_pair);
+            let clock = Arc::clone(&self.clock);
+            let grant = self.grant.clone();
+            std::thread::Builder::new()
+                .name("comgu-pair-expiry".into())
+                .spawn(move || {
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        let Some(cache) = weak.upgrade() else {
+                            break;
+                        };
+                        let grant_current = grant.is_current();
+                        let mut slot = cache.lock().unwrap_or_else(|p| p.into_inner());
+                        if !grant_current
+                            || slot.bundle.as_ref().is_none_or(|(stamp, _, end)| {
+                                clock() >= stamp.until || std::time::Instant::now() >= *end
+                            })
+                        {
+                            if let Some((ticket, _, _)) = slot.bundle.take() {
+                                ticket.presentation_hint.store(u8::MAX, Ordering::Release);
+                            }
+                            slot.reaper_started = false;
+                            break;
+                        }
+                    }
+                })
+                .map_err(|_| StateError::Io)?;
+            held.reaper_started = true;
+        }
+        held.bundle = Some((ticket, armed.clone(), deadline));
+        Ok(())
+    }
+
+    /// View/Create is idempotent. A live durable record without this process's
+    /// original bundle cannot be recovered: only an explicitly confirmed exact
+    /// generation can be replaced, never a concurrent later generation.
+    pub fn owner_pair(
+        &self,
+        replace: Option<&PendingPairTicket>,
+    ) -> Result<(Armed, PendingPairTicket), Failure> {
+        let epoch = self.current_epoch();
+        let _guard = self.begin_mutation(epoch, Rejection::WindowInactive)?;
+        let state = self.load()?;
+        let current = self.ticket(&state, epoch);
+        match (replace, current) {
+            (Some(expected), Some(now)) if now.same(expected) => {}
+            (Some(_), _) => return Err(Rejection::WindowInactive.into()),
+            (None, Some(now)) => {
+                let held = self.volatile_pair.lock().map_err(|_| StateError::Io)?;
+                let (cached, armed, _) = held
+                    .bundle
+                    .as_ref()
+                    .filter(|(saved, armed, end)| {
+                        saved.same(&now)
+                            && *end > std::time::Instant::now()
+                            && pin_digest(self.pin_style, &armed.pin) == now.pin_digest
+                            && armed.client.as_ref().is_some_and(|c| {
+                                c.client_id == now.id
+                                    && digest_b64(c.client_secret.as_bytes()) == now.secret_digest
+                            })
+                    })
+                    .ok_or(Rejection::WindowInactive)?;
+                return Ok((armed.clone(), cached.clone()));
+            }
+            // Do not replace an active DCR or malformed manual client silently.
+            (None, None) if window_open(&state, self.now()) => {
+                return Err(Rejection::WindowInactive.into());
+            }
+            _ => {}
+        }
+        let armed = self.arm_locked(true, epoch)?;
+        let stamp = self
+            .ticket(&self.load()?, epoch + 2)
+            .ok_or(Rejection::WindowInactive)?;
+        self.remember_pair(stamp.clone(), &armed)?;
+        Ok((armed, stamp))
+    }
+
     pub fn arm(&self, manual: bool) -> Result<Armed, Failure> {
+        if manual {
+            return self.owner_pair(None).map(|(pair, _)| pair);
+        }
         let epoch = self.current_epoch();
         let _mutation = self.begin_mutation(epoch, Rejection::WindowInactive)?;
+        if self.ticket(&self.load()?, epoch).is_some() {
+            return Err(Rejection::WindowInactive.into());
+        }
+        self.arm_locked(manual, epoch)
+    }
+
+    fn arm_locked(&self, manual: bool, epoch: u64) -> Result<Armed, Failure> {
         if epoch >= u64::MAX - 1 {
             return Err(StateError::Io.into());
         }
@@ -1084,6 +1347,9 @@ impl PairingStore {
             pair.tries = pair.tries.saturating_add(1);
             let locked = pair.tries >= 5;
             self.save_current(&state, epoch, Rejection::WindowInactive)?;
+            if locked {
+                self.clear_pair_details();
+            }
             return Err(if locked {
                 Rejection::PinLocked
             } else {
@@ -1106,6 +1372,7 @@ impl PairingStore {
         });
         state.paired = true;
         self.save_current(&state, epoch, Rejection::WindowInactive)?;
+        self.clear_pair_details();
         Ok(code)
     }
 
@@ -1357,6 +1624,7 @@ impl PairingStore {
         // If persistence fails, never authenticate restored old tokens in
         // this running instance. An explicit successful revoke may retry.
         self.revoke_failed.store(true, Ordering::Release);
+        self.clear_pair_details();
         let _mutation = self.mutation.lock().map_err(|_| StateError::Io)?;
         self.save(&State::blank(
             &self.issuer,
@@ -1444,6 +1712,104 @@ mod tests {
         );
         assert!(store.register(&redirects, "client_secret_post").is_ok());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn concurrent_owner_views_never_create_two_pairing_sets() {
+        let dir = temp_dir("pending-concurrent-view");
+        let store = store(&dir, Arc::new(AtomicU64::new(1_000_000)));
+        let together = std::sync::Barrier::new(8);
+        let views = std::thread::scope(|scope| {
+            let workers = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        together.wait();
+                        store.owner_pair(None)
+                    })
+                })
+                .collect::<Vec<_>>();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let (actual, stamp) = store.owner_pair(None).unwrap();
+        let mut accepted = 0;
+        for view in views {
+            match view {
+                Ok((pair, ticket)) => {
+                    assert!(pair == actual && ticket.same(&stamp));
+                    accepted += 1;
+                }
+                // An operation already queued against the previous epoch fails closed.
+                Err(Failure::Rejected(Rejection::WindowInactive)) => {}
+                Err(_) => panic!("unexpected pairing outcome"),
+            }
+        }
+        assert!(accepted > 0);
+        assert!(stamp.may_wait_for_presentation());
+        store.clear_pair_details();
+        assert!(!stamp.may_wait_for_presentation());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn native_details_reuse_generation_without_renewing_pin_and_replace_exactly_once() {
+        let dir = temp_dir("pending-view");
+        let clock = Arc::new(AtomicU64::new(1_000_000));
+        let store = store(&dir, clock.clone());
+        let (first, stamp) = store.owner_pair(None).unwrap();
+        let saved = fs::read(store.path()).unwrap();
+        clock.fetch_add(240_000, Ordering::SeqCst);
+        let (view, same) = store.owner_pair(None).unwrap();
+        assert!(same.same(&stamp) && view == first);
+        store.note_authorize_rejection(store.current_epoch(), Rejection::ClientMismatch);
+        assert!(same.authorization_hint().contains("different client ID"));
+        assert_eq!(fs::read(store.path()).unwrap(), saved);
+        let left = store.pending_pair_remaining_ms(&stamp).unwrap();
+        assert!(left > 0 && left <= 60_000);
+        let (new, current) = store.owner_pair(Some(&stamp)).unwrap();
+        assert_ne!(new, first);
+        store.note_authorize_rejection(stamp.epoch, Rejection::ClientMismatch);
+        assert!(stamp.authorization_hint().is_empty() && current.authorization_hint().is_empty());
+        assert!(store.owner_pair(Some(&stamp)).is_err());
+        assert!(store.pending_pair_remaining_ms(&stamp).is_none());
+        let request = auth_request(
+            &new.client.as_ref().unwrap().client_id,
+            &opaque_token().unwrap(),
+        );
+        assert!(store.authorize(&request, &new.pin).is_ok());
+        assert!(store.owner_pair(Some(&current)).is_err() && store.owner_pair(None).is_err());
+        assert!(store.pending_pair_remaining_ms(&current).is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn restarted_owner_needs_current_ticket_for_replacement_and_never_recovers_plaintext() {
+        let dir = temp_dir("pending-restart");
+        let clock = Arc::new(AtomicU64::new(1_000_000));
+        let old = store(&dir, clock.clone());
+        let (first, stale) = old.owner_pair(None).unwrap();
+        let original = fs::read(old.path()).unwrap();
+        let raw = std::str::from_utf8(&original).unwrap();
+        assert!(
+            !raw.contains(&first.pin)
+                && !raw.contains(&first.client.as_ref().unwrap().client_secret)
+        );
+        drop(old);
+        let restarted = store(&dir, clock.clone());
+        assert!(restarted.owner_pair(None).is_err());
+        assert!(restarted.owner_pair(Some(&stale)).is_err());
+        assert_eq!(fs::read(restarted.path()).unwrap(), original);
+        let exact = restarted.pending_pair_ticket().unwrap().unwrap();
+        let (_, next) = restarted.owner_pair(Some(&exact)).unwrap();
+        clock.store(next.expires_at_ms(), Ordering::SeqCst);
+        assert!(restarted.pending_pair_remaining_ms(&next).is_none());
+        assert!(restarted.owner_pair(Some(&next)).is_err());
+        let (_, fresh) = restarted.owner_pair(None).unwrap();
+        restarted.revoke().unwrap();
+        assert!(restarted.pending_pair_remaining_ms(&fresh).is_none());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     fn auth_request(client_id: &str, verifier: &str) -> AuthRequest {

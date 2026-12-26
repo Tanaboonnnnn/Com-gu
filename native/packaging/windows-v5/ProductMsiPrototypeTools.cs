@@ -138,7 +138,7 @@ public static class ComGuProductMsiPrototypeTools
             throw new InvalidDataException("Internal proof package identifier must be canonical.");
         Run(candle, work, new[] {
             "-nologo", "-wx", "-arch", "x64", "-dProductCode=" + code,
-            "-dProductVersion=5.0.3", "-out", "ComGu5.wixobj", "ComGu5.wxs",
+            "-dProductVersion=5.0.4", "-out", "ComGu5.wixobj", "ComGu5.wxs",
         }, null, wixTemp, 65536, 65536, false, TimeSpan.FromMinutes(2)).GetAwaiter().GetResult();
     }
 

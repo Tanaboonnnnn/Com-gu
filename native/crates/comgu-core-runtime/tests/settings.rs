@@ -1080,6 +1080,158 @@ fn first_openai_setup_writes_only_disabled_private_configuration() {
     assert_eq!(fs::read(&settings_path).unwrap(), enabled);
 }
 
+// This only edits a disposable private profile; it does not start a helper,
+// authenticate, simulate a live connection or require a real OpenAI key.
+#[cfg(target_os = "linux")]
+#[test]
+fn confirmed_openai_setup_is_one_protected_edit_and_forget_removes_only_a_disabled_key() {
+    use comgu_core_runtime::SettingsEdit;
+    let scratch = Scratch::new("openai-owner-edits");
+    let profile = scratch.profile();
+    let _lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
+    let path = profile.join(SETTINGS_FILE);
+    let desktop = "tunnel_abcdef0123456789abcdef0123456789";
+    let binary = support::mock_tunnel_client_binary();
+    Settings::edit(&profile, SettingsEdit::Add(scratch.dir("project"))).unwrap();
+    let before: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    Settings::edit(
+        &profile,
+        SettingsEdit::ConfigureAndEnableOpenAiCore {
+            tunnel_id: DUMMY_TUNNEL_ID.into(),
+            desktop_tunnel_id: Some(desktop.into()),
+            api_key: DUMMY_OPENAI_API_KEY.into(),
+            binary,
+        },
+    )
+    .unwrap();
+    let enabled_bytes = fs::read(&path).unwrap();
+    let enabled_doc: serde_json::Value = serde_json::from_slice(&enabled_bytes).unwrap();
+    let enabled = Settings::load(&profile).unwrap();
+    assert!(enabled.connections.openai_tunnel && enabled.openai_desktop_saved());
+    assert_eq!(enabled.openai_credential_state(), "protected");
+    assert_eq!(
+        enabled.openai_setup_ids(),
+        (Some(DUMMY_TUNNEL_ID), Some(desktop))
+    );
+    assert_eq!(enabled_doc["approved_roots"], before["approved_roots"]);
+    assert!(enabled_doc["connections"]["openai_tunnel"]["api_key"]["os_vault_v1"].is_string());
+    assert!(!String::from_utf8_lossy(&enabled_bytes).contains(DUMMY_OPENAI_API_KEY));
+    assert_eq!(
+        Settings::edit(&profile, SettingsEdit::ForgetOpenAiCredential),
+        Err(SettingsError::DisableProviderFirst)
+    );
+    assert_eq!(fs::read(&path).unwrap(), enabled_bytes);
+    Settings::edit(
+        &profile,
+        SettingsEdit::ProviderEnabled {
+            name: "openai_tunnel".into(),
+            enabled: false,
+        },
+    )
+    .unwrap();
+    let mut expected: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    expected["connections"]["openai_tunnel"]
+        .as_object_mut()
+        .unwrap()
+        .remove("api_key");
+    Settings::edit(&profile, SettingsEdit::ForgetOpenAiCredential).unwrap();
+    let after = Settings::load(&profile).unwrap();
+    assert_eq!(after.openai_credential_state(), "missing");
+    assert_eq!(
+        after.openai_setup_ids(),
+        (Some(DUMMY_TUNNEL_ID), Some(desktop))
+    );
+    assert!(!after.saved_provider_ready("openai_tunnel"));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap(),
+        expected
+    );
+    assert!(!profile.join(OPENAI_HEALTH_FILE).exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn forgetting_an_unmigratable_disabled_legacy_key_never_requires_vault_unlock() {
+    use comgu_core_runtime::SettingsEdit;
+    let scratch = Scratch::new("openai-forget-legacy");
+    let profile = scratch.profile();
+    let _lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
+    write_connections(
+        &profile,
+        serde_json::json!({
+            "openai_tunnel":{"enabled":false,"tunnel_id":DUMMY_TUNNEL_ID,
+                "api_key":"synthetic unsealable legacy fixture"},
+            "zrok2":false,"tailscale":false,"gemini_gateway":false
+        }),
+    );
+    let path = profile.join(SETTINGS_FILE);
+    let mut expected: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    expected["connections"]["openai_tunnel"]
+        .as_object_mut()
+        .unwrap()
+        .remove("api_key");
+    Settings::edit(&profile, SettingsEdit::ForgetOpenAiCredential).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap(),
+        expected
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn atomic_openai_setup_refuses_conflicting_publication_without_touching_credentials() {
+    use comgu_core_runtime::SettingsEdit;
+    let scratch = Scratch::new("openai-owner-conflict");
+    let profile = scratch.profile();
+    let _lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
+    let binary = support::mock_tunnel_client_binary();
+    // A valid, saved Quick Tunnel; nothing is executed or published.
+    write_connections(
+        &profile,
+        serde_json::json!({
+            "openai_tunnel":false,"zrok2":false,"tailscale":false,"gemini_gateway":false,
+            "manual_origin":{"enabled":true,"local_port":43831,"generation":"a823456789abcdef0123456789abcdef","cloudflared_binary":binary}
+        }),
+    );
+    let path = profile.join(SETTINGS_FILE);
+    let prior = fs::read(&path).unwrap();
+    assert!(Settings::load(&profile).unwrap().cloudflared_configured());
+    assert_eq!(
+        Settings::edit(
+            &profile,
+            SettingsEdit::ConfigureAndEnableOpenAiCore {
+                tunnel_id: DUMMY_TUNNEL_ID.into(),
+                desktop_tunnel_id: None,
+                api_key: DUMMY_OPENAI_API_KEY.into(),
+                binary,
+            }
+        ),
+        Err(SettingsError::DisableProviderFirst)
+    );
+    assert_eq!(fs::read(&path).unwrap(), prior);
+    assert!(!profile.join(OPENAI_HEALTH_FILE).exists());
+}
+
+#[test]
+fn setup_projection_never_displays_an_unvalidated_tunnel_id_or_legacy_secret() {
+    let scratch = Scratch::new("openai-safe-projection");
+    let profile = scratch.profile();
+    write_connections(
+        &profile,
+        serde_json::json!({
+            "openai_tunnel":{"enabled":false,"api_key":DUMMY_OPENAI_API_KEY,
+                "tunnel_id":DUMMY_OPENAI_API_KEY,"desktop_tunnel_id":"unvalidated-private-input"},
+            "zrok2":false,"tailscale":false,"gemini_gateway":false
+        }),
+    );
+    let saved = Settings::load(&profile).unwrap();
+    assert_eq!(saved.openai_setup_ids(), (None, None));
+    assert_eq!(saved.openai_credential_state(), "legacy_pending");
+    assert_eq!(Settings::default().openai_credential_state(), "missing");
+}
+
 #[cfg(unix)]
 #[test]
 fn first_openai_setup_rejects_bad_inputs_and_model_shared_executable() {
@@ -1228,6 +1380,69 @@ fn secrets_settings_file_with_group_or_world_access_is_refused() {
     );
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     assert!(Settings::load(&profile).is_ok());
+}
+
+#[test]
+fn native_gemini_only_add_is_atomic_and_never_shares_the_folder_with_chatgpt() {
+    use comgu_core_runtime::SettingsEdit;
+    let scratch = Scratch::new("settings-gemini-only-add");
+    let profile = scratch.profile();
+    #[cfg(unix)]
+    let _lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
+    #[cfg(windows)]
+    let _fixture_lock = windows_settings_fixture_lock(&profile);
+    let chatgpt = scratch.dir("gpt-project");
+    let gemini = scratch.dir("gemini-project");
+    let nested = scratch.dir("gemini-project/nested");
+    Settings::edit(&profile, SettingsEdit::Add(chatgpt.clone())).unwrap();
+    Settings::edit(&profile, SettingsEdit::AddGeminiReadOnly(gemini.clone())).unwrap();
+    let settings = Settings::load(&profile).unwrap();
+    assert_eq!(settings.approved_roots.len(), 2);
+    assert_eq!(settings.root_pairs().len(), 1);
+    assert_eq!(settings.root_pairs()[0].1, canonical(&chatgpt));
+    let root = settings
+        .approved_roots
+        .iter()
+        .find(|root| root.path == canonical(&gemini))
+        .unwrap();
+    assert!(!root.chatgpt);
+    assert_eq!(root.gemini, "read");
+    assert!(!root.gemini_command);
+
+    let settings_path = profile.join(SETTINGS_FILE);
+    let before = fs::read(&settings_path).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&before).unwrap();
+    let row = &doc["approved_roots"][1];
+    assert_eq!(row["chatgpt"], false);
+    assert_eq!(row["gemini"], "read");
+    assert!(row.get("gemini_full_grant").is_none());
+    for invalid in [chatgpt, gemini, nested, profile.clone()] {
+        assert!(Settings::edit(&profile, SettingsEdit::AddGeminiReadOnly(invalid)).is_err());
+        assert_eq!(fs::read(&settings_path).unwrap(), before);
+    }
+
+    // A GPT request for the existing Gemini-only directory must not merge or
+    // grant access as a side effect of selecting a duplicate path.
+    assert!(Settings::edit(&profile, SettingsEdit::Add(root.path.clone())).is_err());
+    assert_eq!(fs::read(&settings_path).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn gemini_only_add_refuses_profile_spelled_through_an_aliased_parent() {
+    use comgu_core_runtime::SettingsEdit;
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = Scratch::new("settings-profile-alias");
+    let real = scratch.dir("real");
+    let alias = scratch.path.join("alias");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    let profile = alias.join("comgu5");
+    let mut builder = fs::DirBuilder::new();
+    builder.mode(0o700);
+    builder.create(&profile).unwrap();
+    let _lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
+    assert!(Settings::edit(&profile, SettingsEdit::AddGeminiReadOnly(profile.clone())).is_err());
+    assert!(!profile.join(SETTINGS_FILE).exists());
 }
 
 #[cfg(unix)]

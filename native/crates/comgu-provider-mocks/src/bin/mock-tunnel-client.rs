@@ -4,7 +4,7 @@
 //! plan, writes its loopback health URL file, serves `/readyz`, `/metrics`
 //! and `/api/status`, prints realistic JSON log lines and exits on request
 //! (`POST /__mock/exit`, `POST /__mock/crash`) or when killed.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,7 +27,36 @@ fn main() {
     std::process::exit(run());
 }
 
+#[cfg(windows)]
+#[allow(unsafe_code)] // one read-only current-process HWND observation in the test mock
+fn observe_console_window() -> i32 {
+    use windows_sys::Win32::{
+        System::Console::GetConsoleWindow, UI::WindowsAndMessaging::IsWindowVisible,
+    };
+    // GetConsoleWindow is documented to return null when the process has no
+    // associated console, and a message-only HWND in pseudoconsole sessions.
+    // SAFETY: parameterless query for this process' existing console window.
+    let console = unsafe { GetConsoleWindow() };
+    if console.is_null() {
+        return 0;
+    }
+    // SAFETY: only inspect the OS-returned HWND; no pointer dereference, window
+    // mutation, handle ownership transfer, or external account is involved.
+    if unsafe { IsWindowVisible(console) } != 0 {
+        23 // local console window visible
+    } else {
+        17 // associated console, but no visible window (e.g. ConPTY)
+    }
+}
+
 fn run() -> i32 {
+    // CI-only child probe. A console device can be opened in a headless
+    // console as well; its presence does not prove a user-visible window.
+    #[cfg(windows)]
+    if std::env::var_os("COMGU_MOCK_PROBE_CONSOLE").is_some() {
+        return observe_console_window();
+    }
+
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) != Some("run") {
         println!(

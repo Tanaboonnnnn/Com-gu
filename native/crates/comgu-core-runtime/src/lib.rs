@@ -37,7 +37,7 @@ mod tailscale_owner_records;
 pub use hosted_tailscale::{HostedTailscaleConnect, HostedTailscaleOwner, HostedTailscaleRegrant};
 pub use hosted_zrok::{
     HostedZrokConnection, HostedZrokOwner, HostedZrokOwnerError, HostedZrokPairing,
-    HostedZrokStatus,
+    HostedZrokStatus, PendingPairView,
 };
 mod gemini_command;
 mod gemini_files;
@@ -57,8 +57,10 @@ mod tokens;
 #[cfg(all(test, windows))]
 mod windows_gemini_edit_endpoint_test;
 
-pub use comgu_gemini_gateway::{Clock, PinStyle, RouteSpec, RunningGateway};
-pub use comgu_mcp_server::SharedOriginAccess;
+pub use comgu_gemini_gateway::{Clock, PendingPairTicket, PinStyle, RouteSpec, RunningGateway};
+pub use comgu_mcp_server::{
+    OwnerEvent, OwnerFacts, OwnerObservations, OwnerSnapshot, SharedOriginAccess,
+};
 pub use comgu_tunnel::CloudflaredState;
 pub use connections::{
     ConnectionConfig, ConnectionEnablement, ConnectionManager, ConnectionState, ConnectionStatus,
@@ -655,6 +657,7 @@ impl CoreRuntime {
             move || LiveContext { capabilities },
             backend.clone(),
         )
+        .with_owner_observations(log.observations().clone())
         .with_core_guard(core_authority);
         // Gemini uses its own root-scoped backend and the very same grant
         // on raw admission and OAuth issuance, never generic ChatGPT patch.

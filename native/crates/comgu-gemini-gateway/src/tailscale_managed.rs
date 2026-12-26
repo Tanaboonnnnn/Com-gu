@@ -485,19 +485,47 @@ impl ManagedTailscale {
             .status()
             .map_err(|_| ManagedError::Records)
     }
-    pub fn arm_pairing(&self) -> Result<Armed, ManagedError> {
+    fn current_pair_gateway(&self) -> Result<&RunningGateway, ManagedError> {
         if !self.gate.active() {
             return Err(ManagedError::Revoked);
         }
-        let gw = self.gateway.as_ref().ok_or(ManagedError::Listener)?;
+        self.gateway.as_ref().ok_or(ManagedError::Listener)
+    }
+
+    pub fn pending_pair_ticket(&self) -> Result<Option<crate::PendingPairTicket>, ManagedError> {
+        self.current_pair_gateway()?
+            .store()
+            .pending_pair_ticket()
+            .map_err(|_| ManagedError::Pairing)
+    }
+
+    pub fn pending_pair_remaining_ms(&self, ticket: &crate::PendingPairTicket) -> Option<u64> {
+        self.current_pair_gateway()
+            .ok()?
+            .store()
+            .pending_pair_remaining_ms(ticket)
+    }
+
+    pub fn owner_pair(
+        &self,
+        replace: Option<&crate::PendingPairTicket>,
+    ) -> Result<(Armed, crate::PendingPairTicket), ManagedError> {
+        let gw = self.current_pair_gateway()?;
         if gw.can_resume().map_err(|_| ManagedError::Records)? {
             return Err(ManagedError::Pairing);
         }
-        let result = gw.arm_manual().map_err(|_| ManagedError::Pairing)?;
-        if !self.gate.active() || result.client.is_none() {
+        let result = gw
+            .store()
+            .owner_pair(replace)
+            .map_err(|_| ManagedError::Pairing)?;
+        if !self.gate.active() || result.0.client.is_none() {
             return Err(ManagedError::Pairing);
         }
         Ok(result)
+    }
+
+    pub fn arm_pairing(&self) -> Result<Armed, ManagedError> {
+        self.owner_pair(None).map(|(armed, _)| armed)
     }
     pub fn stop(mut self) -> Result<(), ManagedError> {
         self.close()

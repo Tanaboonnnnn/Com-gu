@@ -15,6 +15,150 @@ fn all_on() -> LiveContext {
 }
 
 #[test]
+fn owner_activity_distinguishes_discovery_denial_and_real_dispatch_over_loopback() {
+    // Preserve the v4.1.7 first-discovery Find latch: a listener that
+    // starts with command enabled deliberately omits find. Discover with
+    // search on and command off, then widen without losing the cached tool.
+    let mut initial = all_on();
+    initial.capabilities.command = false;
+    let server = TestServer::start_with_desktop(initial);
+    let feed = &server.observations;
+    assert!(feed.check_local_listener());
+    let host = server.host();
+    let port = server.port();
+    let core = server.core_path();
+    let desktop = server.desktop_path();
+    let gemini = server.gemini_path();
+    assert!(feed.facts().unwrap().last_chatgpt_call_ms.is_none());
+    for (path, needed) in [(&core, "find"), (&desktop, "observe"), (&gemini, "read")] {
+        let listed = post_json(port, &host, path, &list_body(false));
+        assert_eq!(listed.status, 200);
+        assert!(
+            tool_names(&listed).iter().any(|name| name == needed),
+            "{needed} must actually be registered"
+        );
+    }
+    let unknown = post_json(
+        port,
+        &host,
+        &core,
+        &call_body(json!(1), "not_a_tool", json!({})),
+    );
+    assert_eq!(unknown.status, 200);
+    assert_eq!(unknown.sse_json()["error"]["code"], -32602);
+    let wrong_credential = post_json(
+        port,
+        &host,
+        &format!("/mcp/core/{DESKTOP}"),
+        &call_body(json!(2), "read", json!({})),
+    );
+    assert_eq!(wrong_credential.status, 404);
+    assert_eq!(wrong_credential.json(), json!({"error":"not_found"}));
+    let mut denied = all_on();
+    denied.capabilities.search = false;
+    server.set_live(denied);
+    let refused = post_json(
+        port,
+        &host,
+        &core,
+        &call_body(json!(3), "find", json!({"private":"DO_NOT_EXPORT"})),
+    );
+    assert_eq!(refused.status, 200);
+    let rpc = refused.sse_json();
+    assert_eq!(rpc["result"]["isError"], true);
+    assert!(
+        rpc["result"]["content"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("TOOL_DISABLED: find is disabled"))
+    );
+    assert_eq!(server.backend.call_count(), 0);
+    assert_eq!(server.desktop_backend.as_ref().unwrap().call_count(), 0);
+    let not_dispatched = feed.facts().unwrap();
+    assert_eq!((not_dispatched.calls, not_dispatched.errors), (0, 0));
+    assert!(not_dispatched.last_chatgpt_call_ms.is_none());
+    assert!(feed.snapshot().unwrap().events.is_empty());
+    server.set_live(all_on());
+    for (index, (path, name, fail)) in [
+        (&gemini, "read", false),
+        (&desktop, "observe", false),
+        (&core, "find", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let caller = format!("DO_NOT_EXPORT-{name}");
+        let response = post_json_headers(
+            port,
+            &host,
+            path,
+            &call_body(
+                json!(4 + index),
+                name,
+                json!({"private":"DO_NOT_EXPORT", "fail":fail}),
+            ),
+            &[("x-request-id", &caller)],
+        );
+        assert_eq!(response.status, 200);
+        let rpc = response.sse_json();
+        // A JSON-RPC refusal has HTTP 200 but no result; do not equate that
+        // with a successful dispatch. Confirm the actual synthetic backend
+        // result and its error bit before checking the observations.
+        assert!(rpc["error"].is_null(), "{name}: {rpc}");
+        assert!(rpc["result"].is_object(), "{name}: {rpc}");
+        if fail {
+            assert_eq!(rpc["result"]["isError"], true, "{name}: {rpc}");
+            assert_eq!(rpc["result"]["content"][0]["text"], "synthetic failure");
+        } else {
+            assert!(rpc["result"].get("isError").is_none(), "{name}: {rpc}");
+            assert_eq!(
+                rpc["result"]["content"][0]["text"],
+                format!("synthetic:{name}:{caller}")
+            );
+        }
+        let facts = feed.facts().unwrap();
+        assert_eq!(facts.calls, (index + 1) as u64);
+        // Gemini dispatch uses the same feed but isn't a Core/Desktop call.
+        assert_eq!(facts.last_chatgpt_call_ms.is_some(), index != 0);
+        assert!(facts.last_verified_link_ms.is_none());
+    }
+    let core_calls = server.backend.calls();
+    assert_eq!(
+        core_calls.iter().map(|c| c.tool).collect::<Vec<_>>(),
+        [CoreTool::Read, CoreTool::Find]
+    );
+    assert_eq!(
+        core_calls[0].request_id.as_deref(),
+        Some("DO_NOT_EXPORT-read")
+    );
+    assert_eq!(core_calls[1].arguments["fail"], true);
+    let desktop_calls = server.desktop_backend.as_ref().unwrap().calls();
+    assert_eq!(desktop_calls.len(), 1);
+    assert_eq!(desktop_calls[0].tool, DesktopTool::Observe);
+    let snap = feed.snapshot().unwrap();
+    assert_eq!(
+        snap.events
+            .iter()
+            .map(|e| (e.source, e.operation, e.status))
+            .collect::<Vec<_>>(),
+        [
+            ("core", "find", "error"),
+            ("desktop", "observe", "ok"),
+            ("gemini", "read", "ok")
+        ]
+    );
+    let facts = feed.facts().unwrap();
+    assert_eq!((facts.calls, facts.errors), (3, 1));
+    assert!(facts.last_chatgpt_call_ms.is_some());
+    assert!(facts.last_verified_link_ms.is_none());
+    let serialized = serde_json::to_string(&snap).unwrap();
+    assert!(!serialized.contains("DO_NOT_EXPORT"));
+    assert!(!serialized.contains("synthetic"));
+    for token in [CORE, DESKTOP, GEMINI] {
+        assert!(!serialized.contains(token));
+    }
+}
+
+#[test]
 fn legacy_initialize_list_and_call_over_real_loopback() {
     let server = TestServer::start(read_ep());
     let host = server.host();

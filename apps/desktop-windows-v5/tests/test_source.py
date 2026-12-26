@@ -1,4 +1,5 @@
 """Static checks for the Windows Desktop v5 source. Never builds or launches Tauri/WebView2."""
+import hashlib
 from html.parser import HTMLParser
 import json
 from pathlib import Path
@@ -22,6 +23,10 @@ class ActivityPage(HTMLParser):
         self.filters = []
         self.surfaces = []
         self.i18n_keys = []
+        self.setup_links = []
+        self.steps = []
+        self.input_ids = []
+        self.dialogs = []
         self.in_script = False
         self.inline_script_text = ""
 
@@ -36,17 +41,24 @@ class ActivityPage(HTMLParser):
             "circle": {"cx", "cy", "r"}, "use": {"href", "id"},
             "div": {"class", "id", "role", "hidden", "aria-live"},
             "header": set(),
-            "span": {"class", "id", "aria-hidden", "data-i18n", "role", "aria-label"},
-            "img": {"src", "alt"}, "h1": {"class"}, "h2": set(),
-            "label": {"class"}, "select": {"id", "aria-label"},
+            "span": {"class", "id", "aria-hidden", "data-i18n", "role", "aria-label", "hidden"},
+            "img": {"src", "alt"}, "h1": {"class"},
+            "h2": {"id", "data-i18n"}, "h3": {"id", "data-i18n"},
+            "b": {"id", "data-i18n"}, "strong": {"id"},
+            "p": {"class", "id", "role", "data-i18n"},
+            "ul": {"class", "id"}, "ol": {"class", "id"},
+            "li": {"class", "id", "data-i18n", "data-step"},
+            "label": {"class", "for", "title", "data-i18n"}, "select": {"id", "aria-label"},
+            "input": {"id", "type", "maxlength", "autocomplete", "spellcheck",
+                      "placeholder", "disabled"},
             "option": {"value"},
             "button": {"class", "id", "type", "title", "aria-label", "data-page",
-                       "aria-current", "disabled", "data-filter", "data-surface",
-                       "data-i18n"},
+                       "aria-current", "disabled", "hidden", "data-filter", "data-surface",
+                       "data-i18n", "aria-pressed", "data-focus", "data-open-setup-link"},
             "script": {"src", "defer"}, "main": set(),
-            "section": {"class", "data-panel", "aria-label", "id"},
-            "nav": set(), "em": {"id"},
-            "details": {"class"}, "summary": {"class"},
+            "section": {"class", "data-panel", "aria-label", "aria-labelledby", "id", "hidden"},
+            "nav": {"id"}, "em": {"id"},
+            "details": {"class", "id"}, "summary": {"class", "data-i18n"},
             "dialog": {"class", "id", "aria-labelledby"},
         }
         if tag not in allowed or any(name not in allowed[tag] for name, _ in attrs):
@@ -64,7 +76,30 @@ class ActivityPage(HTMLParser):
                 raise ValueError("unexpected sprite reference")
             if "id" in attr and attr["id"] != "theme-icon" and not attr["id"].startswith("i-"):
                 raise ValueError("unexpected sprite id")
+        if tag == "input":
+            # These three inert, initially disabled fields are the complete
+            # static Classic wizard. Neither a form action nor a secret value
+            # may appear in the packaged HTML.
+            contracts = {"tunnelId": ("text", "39"), "desktopTunnelId": ("text", "39"),
+                         "apiKey": ("password", "512")}
+            identity = attr.get("id")
+            if (identity not in contracts or (attr.get("type"), attr.get("maxlength")) != contracts[identity]
+                or attr.get("autocomplete") != "off" or attr.get("spellcheck") != "false"
+                or "disabled" not in attr or "value" in attr):
+                raise ValueError("unexpected static input contract")
+            self.input_ids.append(identity)
+        if tag == "li" and "data-step" in attr:
+            self.steps.append(attr["data-step"])
+        if tag == "dialog":
+            self.dialogs.append(attr.get("id"))
         if tag == "button":
+            if attr.get("type") != "button":
+                raise ValueError("only inert button elements allowed")
+            if "data-open-setup-link" in attr:
+                target = attr["data-open-setup-link"]
+                if target not in ("chatgpt_apps", "gemini_apps", "openai_api_keys", "openai_tunnels"):
+                    raise ValueError("unexpected native setup link target")
+                self.setup_links.append(target)
             if "data-page" in attr:
                 self.pages.append(attr["data-page"])
                 if attr.get("aria-current") == "page":
@@ -151,7 +186,7 @@ class SourceChecks(unittest.TestCase):
                      "desktop_session::desktop_quit",
                      ".on_window_event(desktop_session::on_window_event)",
                      "desktop_session::begin_shutdown(app)",
-                     ".background_color(tauri::webview::Color(9, 9, 11, 255))"):
+                     ".theme(Some(theme.native()))", ".background_color(theme.background())"):
             self.assertIn(item, main)
         self.assertLess(main.index("desktop_session::install(app.handle())"),
                         main.index("setup_lifecycle.launch_initial()"))
@@ -311,24 +346,32 @@ class SourceChecks(unittest.TestCase):
         )
         self.assertEqual(page.scripts, ["./activity.js"])
         self.assertEqual(page.inline_script_text, "")
-        self.assertEqual(page.pages, ["status", "home", "connections", "activity"])
-        self.assertEqual(page.panels, ["home", "connections", "activity", "status"])
+        self.assertEqual(page.pages, ["home", "connections", "activity"])
+        self.assertEqual(page.panels, ["home", "connections", "activity"])
         self.assertEqual(page.active_panels, ["home"])
         self.assertEqual(page.current_pages, ["home"])
-        self.assertEqual(page.filters, ["all", "problems"])
+        self.assertEqual(page.filters, ["device", "all", "problems"])
+        self.assertEqual(page.steps, ["folder", "tunnel", "key", "connect", "chatgpt"])
+        self.assertEqual(page.dialogs, ["update-panel"])
+        self.assertCountEqual(page.setup_links, ["chatgpt_apps", "gemini_apps", "openai_api_keys", "openai_tunnels"])
+        self.assertEqual(page.input_ids, ["tunnelId", "desktopTunnelId", "apiKey"])
         self.assertEqual(page.surfaces, ["core", "desktop", "gemini"])
-        for key in ("nav.home", "nav.connections", "nav.activity", "nav.status",
+        for key in ("nav.home", "nav.connections", "nav.activity",
                     "home.perms", "home.folders", "home.health", "home.activity",
-                    "cn.setup", "cn.advanced", "act.running", "act.history", "act.detail",
+                    "legacy.advanced", "cn.advanced", "legacy.device", "act.detail",
+                    "setup.pickFolder", "setup.createTunnel", "setup.createApiKey",
+                    "setup.startTunnel", "setup.addInChatgpt", "setup.geminiConnect",
                     "act.all", "act.problems", "tl.title", "tl.capabilities",
                     "st.core", "st.settings", "up.title", "surface.core",
                     "surface.desktop", "surface.gemini"):
             self.assertIn(key, page.i18n_keys)
-        for item in ("Home", "Connections", "Activity", "Tools", "Status",
-                     "Permissions", "Folders", "Health", "Set up", "Advanced status",
-                     "Running", "History", "Job detail", "All", "Problems",
-                     "Capabilities", "Core", "Settings", "Updates", "EN", "ไทย",
-                     "not reported",
+        for item in ("Home", "Setup", "Activity", "Tools",
+                     "Permissions", "Folders", "Health", "Advanced status",
+                     "Device actions", "Job detail", "All", "Problems",
+                     "Capabilities", "Core", "Settings", "ComGu update", "EN", "ไทย",
+                     "geminiCandidateSetup", "geminiStages", "wizard", "home-add-folder",
+                     "runChecks", "native-core-first", "setup-advanced", "update-panel",
+                     "activity-detail-park", "copy-activity-json", "copy-activity-text",
                      'data-theme="dark"', "comgu-logo.jpg",
                      "subtitle", "version", "locale-select", "theme-toggle", "theme-icon",
                      "live", "live-state", "live-note", "power", "power-label",
@@ -353,7 +396,10 @@ class SourceChecks(unittest.TestCase):
                     '<img src="./other" alt="" />', '<div onclick="f()"></div>',
                     '<div style="color:red"></div>',
                     '<svg><use href="https://example.invalid/x" /></svg>',
-                    '<g id="evil"></g>'):
+                    '<g id="evil"></g>', '<form action="https://example.invalid"></form>',
+                    '<button type="submit">x</button>',
+                    '<button type="button" data-open-setup-link="https://example.invalid">x</button>',
+                    '<input id="apiKey" type="password" value="secret">'):
             with self.assertRaises(ValueError):
                 ActivityPage().feed(bad)
 
@@ -382,13 +428,18 @@ class SourceChecks(unittest.TestCase):
             "outcome_code", "command_truncated", "preview", "started_at",
             "finished_at", "created_at", "grantNames", "grantGroups",
             "channelStateLabels", "CHANNELS", "CHANNEL_NAMES", "SURFACES",
-            "data-i18n", "data-theme", "locale-select", "theme-toggle",
+            "data-i18n", "dataset.theme", "locale-select", "theme-toggle",
             "theme-icon", "power-label", "live-state", "live-note",
             "not reported",
             "invoke('update_status')", "invoke('update_check')",
             "invoke('update_install')", "renderUpdate", "renderUpdateView",
             "refreshUpdateStatus", "updateCheck", "updateInstall",
             "scheduleUpdatePoll", "update-tag", "update-body",
+            "headerConnect", "elements.power.addEventListener('click',headerConnect)",
+            "invoke('configure_openai_core'", "invoke('open_setup_link'",
+            "openAiDraftBinding", "clearOpenAiDraft", "owner_activity_snapshot",
+            "owner_health_snapshot", "updateJobSelection", "document.createElement('details')",
+            "document.createElement('summary')", "row.dataset.jobId", "updateDialog.showModal()",
             "current_version", "latest_version", "downloaded_bytes",
             "total_bytes", "restart_required", "asset_name",
             "up.state.", "up.title", "up.note", "up.restart",
@@ -401,33 +452,26 @@ class SourceChecks(unittest.TestCase):
                      "location.replace", "navigator.clipboard"):
             self.assertNotIn(item, js)
         css = (APP / "../desktop-v5/assets/activity.css").read_text(encoding="utf-8")
-        for item in (".panel-grid", ".panel.is-active", ".card", ".card > h2", ".acts",
-                     ".scroll", ".empty", ".pad", ".mark", ".title", ".state",
+        # Pin the entire exact v4.1.7 classic stylesheet (normalizing CRLF
+        # via read_text for Windows), not just superficially similar selectors.
+        old_classic = (CHECKOUT / "src/renderer/styles.css").read_text(encoding="utf-8")
+        self.assertEqual(hashlib.sha256(old_classic.encode()).hexdigest(),
+                         "f55d28320e1dd8fbf040f7896677fc490240cf49a794609d13cb215bb729314a")
+        self.assertTrue(css.startswith(old_classic), "Complete reviewed v4.1.7 stylesheet must precede native additions")
+        for item in (".panel.is-active", ".card", ".card > h2", ".acts",
+                     ".scroll", ".top", ".mark", ".title", ".state",
                      ".locale-picker select", ".version-btn", ".live",
                      ".live.is-connected", ".live.is-offline", ".power",
-                     ".power.is-running", ".btn", ".btn-solid", ".btn-icon", ".seg",
-                     ".seg button.is-sel", ".perm", ".perm-main", ".perm-name",
-                     ".perm-sub", ".switch", ".switch.is-on", ".folder",
-                     ".folder-head", ".folder-path", ".feed", ".feed-row",
-                     ".feed time", ".feed .what", ".feed .rest", ".job", ".job.is-sel",
-                     ".job-dot", ".job-dot.is-running", ".job-dot.is-bad", ".job-main",
-                     ".job-cmd", ".job-meta", ".job-side", ".job-side.is-bad",
-                     ".detail-body", ".detail-head", ".detail-meta", ".detail-out",
-                     ".detail-label", ".detail-note", ".state-line",
-                     ".state-line .dot.is-on", ".state-line .dot.is-off", ".kv",
-                     ".kv .row", ".row-actions", ".facts", ".fact", ".toolbar",
-                     ".tool-row", ".tool-name", ".tool-side", ".chips", ".wizard",
-                     ".step", ".step-mark", ".step.is-done", ".step.is-current",
-                     ".step-body", ".step-actions", ".connector", ".connector-head",
-                     ".field", ".field-label", ".field-row", ".hint", ".routes",
-                     ".route-row", ".route-head", ".chan", ".chan-head", ".chan-name",
-                     ".chan-detail", ".conn-dot", ".conn-dot.is-on", ".conn-dot.is-bad",
-                     ".conn-reason", ".conn-reason.is-bad", ".tag", ".tag.is-live",
-                     ".tag.is-bad", ".tag.is-mono", ".toast", ".activity-error",
-                     ".info-note", ".info-note.is-bad", ".nav-btn", "nav .nav-btn.is-sel",
-                     ".card.updates",
-                     "[data-theme='dark']", "@media (max-width: 900px)",
-                     "@media (max-width: 640px)"):
+                     ".btn", ".btn-solid", ".btn-icon", ".seg",
+                     ".perm-head", ".perm-main", ".perm.is-open .tools", ".sw",
+                     ".folder-head", ".folder-path", ".folder-provider-row", ".feed",
+                     ".feed-row", ".job", ".job-cmd", ".job-meta", ".job-side",
+                     ".job-receipt[open]", ".detail-body", ".detail-out",
+                     ".state-line", ".kv", ".tool-row", ".wizard", ".step.is-done",
+                     ".step.is-current", ".connector", ".connector-head", ".field",
+                     ".route-row", ".chan", ".tag", ".toast", ".activity-error",
+                     "nav button.is-sel", ".update-panel", ".update-actions",
+                     "[data-theme='dark']", "@media(max-width:760px)"):
             self.assertIn(item, css)
         self.assertIsNone(re.search(r"(?i)@import|url\s*\(", css))
         self.assertNotIn("http://", css)

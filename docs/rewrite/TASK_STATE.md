@@ -1,5 +1,12 @@
 # Rewrite task state
 
+## 5.0.4 Classic UI candidate (2026-12-26)
+
+**RUNNING** from 5.0.3 `4e761d7c0603f982e0e09cdae8ddf90974b45a56`. Preserve Rust/Core/CUA. See [current per-page evidence](UI_PARITY_5_0_4.md), which supersedes older UI parity assumptions. Five implementation lanes cover the renderer, protected OpenAI setup, Gemini pairing, native diagnostics/Activity, and native brand/tray/package; independent review covers source and hosted visual evidence.
+
+Next: publish the exact candidate tree to the development branch, exercise existing hosted CI in a draft review, inspect the native PNGs and fix verified failures. No Stable release or merge authorized from this checkpoint. User-PC and live external account tests are NOT_RUN.
+
+
 ## 5.0.3 recovery integration (2026-12-26, source checkpoint)
 
 **RUNNING**: based on the released 5.0.2 tree `4613d6cd0d416c8e005baef2646ceef3b89897eb`. The six recovery workstreams are integrated locally at code checkpoint `49ef462e21900cfcbf0b9e40deb0a9ac8442e659` before final source formatting and package-pin regeneration. This is not a release, CI result or claim of full v4 parity.

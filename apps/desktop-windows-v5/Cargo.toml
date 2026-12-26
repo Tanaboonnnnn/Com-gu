@@ -1,6 +1,6 @@
 [package]
 name = "comgu-v5-desktop"
-version = "5.0.3"
+version = "5.0.4"
 edition = "2024"
 rust-version = "1.92"
 publish = false
@@ -19,7 +19,7 @@ comgu-local-control = { path = "../../native/crates/comgu-local-control" }
 comgu-profile = { path = "../../native/crates/comgu-profile" }
 comgu-windows-owner-fs = { path = "../../native/crates/comgu-windows-owner-fs" }
 getrandom = "=0.3.4"
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_Registry"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_Registry", "Win32_UI_Controls", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 base64 = { version = "=0.23.1", default-features = false, features = ["alloc"] }

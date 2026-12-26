@@ -107,6 +107,54 @@ fn wait_for_line(process: &OpenAiProcess, predicate: impl Fn(&str) -> bool) -> S
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn supervised_openai_helper_starts_without_a_visible_console() {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let probe = "COMGU_MOCK_PROBE_CONSOLE";
+    // Real positive control: explicitly create a new console, independent
+    // of redirected streams. A hosted Windows ConPTY may give it only a
+    // hidden message HWND; classify that separately from a visible console.
+    let with_console = Command::new(env!("CARGO_BIN_EXE_mock-tunnel-client"))
+        .creation_flags(0x10) // CREATE_NEW_CONSOLE
+        .env(probe, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .status()
+        .unwrap();
+    assert!(
+        matches!(with_console.code(), Some(17 | 23)),
+        "CREATE_NEW_CONSOLE must have an associated window: {:?}",
+        with_console.code()
+    );
+    eprintln!(
+        "CREATE_NEW_CONSOLE control: {}",
+        if with_console.code() == Some(23) {
+            "visible console"
+        } else {
+            "associated non-visible console (headless/ConPTY)"
+        }
+    );
+    let dir = temp_dir("openai-consoleless");
+    let health = dir.join("health.url");
+    let mut supervised = OpenAiProcess::spawn_with_env(
+        &plan(health.to_str().unwrap()),
+        &[(probe.into(), "1".into())],
+    )
+    .unwrap();
+    let observed = supervised.wait().unwrap().code();
+    assert!(
+        matches!(observed, Some(0 | 17)),
+        "CREATE_NO_WINDOW helper unexpectedly exposed a visible console or failed: {observed:?}"
+    );
+    eprintln!("supervised helper console observation: {observed:?}");
+
+    assert!(!health.exists(), "the probe must not try to connect");
+    std::fs::remove_dir(dir).unwrap();
+}
+
 #[test]
 fn unexpected_clean_exit_has_positive_os_pipe_and_listener_evidence() {
     use std::sync::mpsc::RecvTimeoutError;

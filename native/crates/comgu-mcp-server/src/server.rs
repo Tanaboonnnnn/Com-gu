@@ -750,6 +750,7 @@ impl Drop for RunningServer {
 /// The MCP server: one listener, per-surface exposure caches, one Core
 /// backend and one Desktop backend seam.
 pub struct McpServer {
+    observations: crate::OwnerObservations,
     config: McpServerConfig,
     live: Arc<dyn Fn() -> LiveContext + Send + Sync>,
     backend: Arc<dyn CoreBackend>,
@@ -773,6 +774,7 @@ impl McpServer {
             config,
             live: Arc::new(live),
             backend: Arc::new(backend),
+            observations: crate::OwnerObservations::default(),
             core_guard: None,
             gemini: None,
             gemini_guard: None,
@@ -782,6 +784,13 @@ impl McpServer {
             shared_origin_port: None,
             shared_origin_guard: Arc::new(|| true),
         }
+    }
+
+    /// A process-local feed owned by the native host. No read route is exposed on MCP.
+    #[must_use]
+    pub fn with_owner_observations(mut self, observations: crate::OwnerObservations) -> Self {
+        self.observations = observations;
+        self
     }
 
     /// Current trusted owner grant for the independent ChatGPT Core surface.
@@ -956,10 +965,11 @@ impl McpServer {
         let thread = std::thread::Builder::new()
             .name("comgu-mcp-server".to_owned())
             .spawn(move || {
-                struct Retire(Arc<AtomicBool>);
+                struct Retire(Arc<AtomicBool>, crate::OwnerObservations);
                 impl Drop for Retire {
                     fn drop(&mut self) {
                         self.0.store(false, Ordering::Release);
+                        self.1.set_bound_port(0);
                     }
                 }
                 let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -975,7 +985,7 @@ impl McpServer {
                 };
                 // Retire before Runtime waits for blocking command work
                 // on an unexpected unwind.
-                let _retire = Retire(thread_live);
+                let _retire = Retire(thread_live, self.observations.clone());
                 runtime.block_on(async move {
                     let listener = match bind_loopback().await {
                         Ok(listener) => listener,
@@ -1007,7 +1017,9 @@ impl McpServer {
                     });
                     let shared_port = shared_listener.as_ref().map(|(_, port)| *port);
                     let server_version = self.config.server_version.clone();
+                    self.observations.set_bound_port(port);
                     let context = Arc::new(ConnectionContext {
+                        observations: self.observations,
                         port,
                         shared_origin_guard: thread_guard,
                         config: self.config,
@@ -1116,6 +1128,7 @@ async fn bind_loopback_at(port: u16) -> Result<TcpListener, ServerError> {
 }
 
 struct ConnectionContext {
+    observations: crate::OwnerObservations,
     port: u16,
     shared_origin_guard: comgu_files::OwnerAuthority,
     config: McpServerConfig,
@@ -2730,14 +2743,17 @@ async fn handle_tools_call(
         let tool = CoreTool::from_name(name).expect("exact terminal name");
         let backend = Arc::clone(&command.config.backend);
         let authority = command.authority.clone();
+        let observations = context.observations.clone();
         let arguments = arguments.clone();
         let outcome = tokio::task::spawn_blocking(move || {
             let current = authority.request_current();
             if !current() {
                 return ToolOutcome::error(comgu_files::OWNER_AUTHORITY_REVOKED);
             }
+            let started = observations.begin(surface);
             let outcome = backend.call(tool, &arguments, authority);
-            if current() {
+            let durable = crate::OwnerObservations::durable(tool.name(), &outcome);
+            let outcome = if current() {
                 outcome
             } else {
                 // A native command/input may have taken effect and a long
@@ -2755,7 +2771,9 @@ async fn handle_tools_call(
                         "COMMAND_RESULT_WITHHELD: the admitted operation returned a result, but authorization was revoked before delivery. A job may still be running. Inspect local Activity; do not replay."
                     })
                 }
-            }
+            };
+            observations.completed(surface, tool.name(), started, &outcome, durable);
+            outcome
         }).await.unwrap_or_else(|_| ToolOutcome::error("COMMAND_UNCONFIRMED: native command result unavailable. Inspect local Activity before repeating; do not replay."));
         return rpc_success_outcome(id, &outcome, modern, context.server_info(surface));
     }
@@ -2774,6 +2792,7 @@ async fn handle_tools_call(
                 .unwrap_or_default(),
         );
         let outcome = if desktop_tool_allowed(tool, live) {
+            let started = context.observations.begin(surface);
             let request_id = request_id_header(headers);
             let outcome = context
                 .desktop_backend
@@ -2788,7 +2807,7 @@ async fn handle_tools_call(
             let current = tokio::task::spawn_blocking(move || authority())
                 .await
                 .unwrap_or_default();
-            if desktop_tool_allowed(tool, current) {
+            let outcome = if desktop_tool_allowed(tool, current) {
                 outcome
             } else {
                 // Capture/clipboard may have completed while the owner or
@@ -2796,7 +2815,11 @@ async fn handle_tools_call(
                 // known revocation. Native side effects cannot be undone;
                 // preserve acknowledged progress without inviting replay.
                 revoked_desktop_result(tool, arguments, &outcome)
-            }
+            };
+            context
+                .observations
+                .completed(surface, tool.name(), started, &outcome, false);
+            outcome
         } else {
             ToolOutcome::error(desktop_disabled_message(tool))
         };
@@ -2825,7 +2848,7 @@ async fn handle_tools_call(
                     context.server_info(surface),
                 );
             }
-            let outcome = if strict {
+            let (started, outcome) = if strict {
                 if !live.capabilities.read
                     || !live.capabilities.edit
                     || backend
@@ -2834,9 +2857,11 @@ async fn handle_tools_call(
                 {
                     return rpc_error(id, -32602, &format!("Tool {name} not found"), modern);
                 }
-                backend
+                let started = context.observations.begin(surface);
+                let outcome = backend
                     .call_gemini_authenticated_patch(arguments, live, Arc::clone(authority))
-                    .await
+                    .await;
+                (started, outcome)
             } else {
                 let tool = file_tool.expect("file tool");
                 if context
@@ -2846,7 +2871,8 @@ async fn handle_tools_call(
                     return rpc_error(id, -32602, &format!("Tool {name} not found"), modern);
                 }
                 let request_id = request_id_header(headers);
-                backend
+                let started = context.observations.begin(surface);
+                let outcome = backend
                     .call_gemini_authenticated(
                         ToolCall {
                             tool,
@@ -2856,7 +2882,8 @@ async fn handle_tools_call(
                         },
                         Arc::clone(authority),
                     )
-                    .await
+                    .await;
+                (started, outcome)
             };
             let check = Arc::clone(authority);
             let outcome = if tokio::task::spawn_blocking(move || check())
@@ -2881,6 +2908,10 @@ async fn handle_tools_call(
                     "TOOL_DISABLED: Gemini workspace authorization revoked before result delivery.",
                 )
             };
+            let operation = file_tool.map_or(GEMINI_PATCH_NAME, CoreTool::name);
+            context
+                .observations
+                .completed(surface, operation, started, &outcome, false);
             return rpc_success_outcome(id, &outcome, modern, context.server_info(surface));
         }
     }
@@ -2891,12 +2922,17 @@ async fn handle_tools_call(
             return rpc_error(id, -32602, &format!("Tool {name} not found"), modern);
         }
         let outcome = if live.capabilities.read && live.capabilities.edit {
+            let started = context.observations.begin(surface);
             let outcome = backend.call_gemini_patch(arguments, live).await;
-            if gemini_grant_current(context, surface).await {
+            let outcome = if gemini_grant_current(context, surface).await {
                 outcome
             } else {
                 withheld_gemini_patch_outcome(!outcome.is_error)
-            }
+            };
+            context
+                .observations
+                .completed(surface, GEMINI_PATCH_NAME, started, &outcome, false);
+            outcome
         } else {
             ToolOutcome::error("TOOL_DISABLED: read and edit must both be enabled.")
         };
@@ -2912,6 +2948,7 @@ async fn handle_tools_call(
             return rpc_error(id, -32602, &format!("Tool {name} not found"), modern);
         }
         let outcome = if live.capabilities.read && live.capabilities.edit {
+            let started = context.observations.begin(surface);
             let request_id = request_id_header(headers);
             let outcome = backend
                 .call(ToolCall {
@@ -2921,7 +2958,7 @@ async fn handle_tools_call(
                     live,
                 })
                 .await;
-            if gemini_grant_current(context, surface).await {
+            let outcome = if gemini_grant_current(context, surface).await {
                 outcome
             } else {
                 let confirmed = !outcome.is_error
@@ -2930,7 +2967,15 @@ async fn handle_tools_call(
                         .as_ref()
                         .is_some_and(|receipt| receipt["status"] == "updated");
                 withheld_gemini_patch_outcome(confirmed)
-            }
+            };
+            context.observations.completed(
+                surface,
+                CoreTool::ApplyPatch.name(),
+                started,
+                &outcome,
+                false,
+            );
+            outcome
         } else {
             ToolOutcome::error("TOOL_DISABLED: read and edit must both be enabled.")
         };
@@ -2971,6 +3016,7 @@ async fn handle_tools_call(
                         server_info,
                     );
                 }
+                let started = context.observations.begin(surface);
                 let request_id = request_id_header(headers);
                 let outcome = backend
                     .call(ToolCall {
@@ -2980,6 +3026,7 @@ async fn handle_tools_call(
                         live,
                     })
                     .await;
+                let durable = crate::OwnerObservations::durable(tool.name(), &outcome);
                 let outcome = if !core_grant_current(context, surface).await
                     || !shared_origin_current(context, filtered).await
                 {
@@ -2997,6 +3044,9 @@ async fn handle_tools_call(
                 } else {
                     outcome
                 };
+                context
+                    .observations
+                    .completed(surface, tool.name(), started, &outcome, durable);
                 rpc_success_outcome(id, &outcome, modern, server_info)
             }
         },
@@ -3032,6 +3082,7 @@ async fn handle_tools_call(
                         }
                     }) as DesktopOwnerAuthority
                 });
+                let started = context.observations.begin(surface);
                 let request_id = request_id_header(headers);
                 let outcome = context
                     .desktop_backend
@@ -3048,6 +3099,9 @@ async fn handle_tools_call(
                 } else {
                     outcome
                 };
+                context
+                    .observations
+                    .completed(surface, tool.name(), started, &outcome, false);
                 rpc_success_outcome(id, &outcome, modern, server_info)
             }
         },

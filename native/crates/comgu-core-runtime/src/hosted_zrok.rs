@@ -78,6 +78,8 @@ pub struct HostedZrokStatus {
     /// Exact saved consent, preserved pairing, network temporarily unavailable.
     pub retry_wait: bool,
     pub saved_ready: bool,
+    pub saved_route: bool,
+    pub startup_approved: bool,
     pub proof_ready: bool,
     pub paired: bool,
     pub resumable: bool,
@@ -94,6 +96,29 @@ impl fmt::Debug for HostedZrokConnection {
             .field("paired", &self.paired)
             .field("resumable", &self.resumable)
             .finish_non_exhaustive()
+    }
+}
+
+/// Non-authorizing observations used only for the local native sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingPairView {
+    Current(u64),
+    Busy,
+    Inactive,
+}
+impl PendingPairView {
+    /// A contended slot has an unknown, never current, generation. A poisoned
+    /// slot or missing/stale grant is not transient and must close the sheet.
+    pub fn inspect<T>(slot: &std::sync::Mutex<T>, read: impl FnOnce(&T) -> Self) -> Self {
+        match slot.try_lock() {
+            Ok(guard) => read(&guard),
+            Err(std::sync::TryLockError::WouldBlock) => Self::Busy,
+            Err(std::sync::TryLockError::Poisoned(_)) => Self::Inactive,
+        }
+    }
+
+    pub(crate) fn remaining(ms: Option<u64>) -> Self {
+        ms.filter(|n| *n > 0).map_or(Self::Inactive, Self::Current)
     }
 }
 
@@ -796,6 +821,26 @@ mod platform {
                 .collect::<Vec<_>>()
                 .join(", "))
         }
+        /// Only used by the local owner dialog. An empty route and root mean
+        /// re-prove the exact saved route; neither value is exported to the WebView.
+        pub fn resolve_request(&self, issuer: &str, root: &str) -> Result<(String, String), Fault> {
+            if issuer.is_empty() && root.is_empty() {
+                let lease = self.lease()?;
+                let area = Area::open(&self.inner.profile, &lease, false)?
+                    .ok_or(Fault::InvalidIssuerOrRoot)?;
+                let route = area
+                    .snapshot()?
+                    .parsed_route()?
+                    .ok_or(Fault::InvalidIssuerOrRoot)?;
+                self.validate_request(route.canonical_issuer(), route.selected_root())?;
+                return Ok((
+                    route.canonical_issuer().to_owned(),
+                    route.selected_root().to_owned(),
+                ));
+            }
+            self.validate_request(issuer, root)?;
+            Ok((issuer.to_owned(), root.to_owned()))
+        }
         pub fn validate_request(&self, issuer: &str, root: &str) -> Result<(), Fault> {
             let _slot = self.inner.slot.try_lock().map_err(|_| Fault::Busy)?;
             let lease = self.lease()?;
@@ -843,13 +888,15 @@ mod platform {
                 && let Ok(snapshot) = area.snapshot()
                 && let Ok(Some(route)) = snapshot.parsed_route()
             {
-                status.saved_ready = self.includes(route.selected_root())
+                status.saved_route = self.includes(route.selected_root());
+                status.saved_ready = status.saved_route
                     && snapshot.active_for(
                         route.canonical_issuer(),
                         route.selected_root(),
                         &self.scope(),
                         self.inner.caps,
                     );
+                status.startup_approved = status.saved_ready && snapshot.startup_approved();
             }
             status.retry_wait = status.saved_ready
                 && slot.is_none()
@@ -1236,7 +1283,46 @@ mod platform {
             }
         }
 
+        pub fn pending_pair_ticket(&self) -> Result<Option<crate::PendingPairTicket>, Fault> {
+            let slot = self.inner.slot.try_lock().map_err(|_| Fault::Busy)?;
+            self.lease()?;
+            let session = slot.as_ref().ok_or(Fault::Unavailable)?;
+            if !session.gateway.zrok_ready() {
+                return Err(Fault::ScopeChanged);
+            }
+            session
+                .gateway
+                .store()
+                .pending_pair_ticket()
+                .map_err(|_| Fault::PairingUnavailable)
+        }
+
+        pub fn pending_pair_view(
+            &self,
+            ticket: &crate::PendingPairTicket,
+        ) -> super::PendingPairView {
+            use super::PendingPairView as View;
+            View::inspect(&self.inner.slot, |slot| {
+                if self.lease().is_err() {
+                    return View::Inactive;
+                }
+                let Some(session) = slot.as_ref() else {
+                    return View::Inactive;
+                };
+                if !session.gateway.zrok_ready() {
+                    return View::Inactive;
+                }
+                View::remaining(session.gateway.store().pending_pair_remaining_ms(ticket))
+            })
+        }
+
         pub fn arm_pairing(&self) -> Result<HostedZrokPairing, Fault> {
+            self.owner_pair(None).map(|(pair, _)| pair)
+        }
+        pub fn owner_pair(
+            &self,
+            replace: Option<&crate::PendingPairTicket>,
+        ) -> Result<(HostedZrokPairing, crate::PendingPairTicket), Fault> {
             let slot = self.inner.slot.try_lock().map_err(|_| Fault::Busy)?;
             self.lease()?;
             let session = slot.as_ref().ok_or(Fault::Unavailable)?;
@@ -1244,20 +1330,24 @@ mod platform {
             if details.resumable {
                 return Err(Fault::PairingUnavailable);
             }
-            let armed = session
+            let (armed, ticket) = session
                 .gateway
-                .arm_manual()
+                .store()
+                .owner_pair(replace)
                 .map_err(|_| Fault::PairingUnavailable)?;
             let client = armed.client.ok_or(Fault::PairingUnavailable)?;
             if !session.gateway.zrok_ready() {
                 return Err(Fault::ScopeChanged);
             }
-            Ok(HostedZrokPairing {
-                mcp_url: details.mcp_url,
-                client_id: client.client_id,
-                client_secret: client.client_secret,
-                pin: armed.pin,
-            })
+            Ok((
+                HostedZrokPairing {
+                    mcp_url: details.mcp_url,
+                    client_id: client.client_id,
+                    client_secret: client.client_secret,
+                    pin: armed.pin,
+                },
+                ticket,
+            ))
         }
 
         pub fn stop(&self) -> Result<(), Fault> {
@@ -1471,7 +1561,38 @@ mod platform {
             assert_eq!(connection.mcp_url, format!("{issuer}/mcp"));
             assert!(!connection.paired);
             assert!(host.status().saved_ready && host.status().proof_ready);
-            let pairing = host.arm_pairing().unwrap();
+            assert_eq!(
+                host.resolve_request("", "").unwrap(),
+                (issuer.to_string(), "docs".to_string())
+            );
+            assert!(
+                host.resolve_request(issuer, "").is_err()
+                    && host.resolve_request("", "docs").is_err()
+            );
+            assert!(host.status().saved_route && !host.status().startup_approved);
+            let (pairing, generation) = host.owner_pair(None).unwrap();
+            let shown_again = host.arm_pairing().unwrap();
+            assert!(
+                shown_again.pin == pairing.pin
+                    && shown_again.client_id == pairing.client_id
+                    && shown_again.client_secret == pairing.client_secret
+            );
+            assert!(matches!(
+                host.pending_pair_view(&generation),
+                crate::PendingPairView::Current(_)
+            ));
+            {
+                let _busy = host.inner.slot.lock().unwrap();
+                assert_eq!(
+                    host.pending_pair_view(&generation),
+                    crate::PendingPairView::Busy
+                );
+            }
+            assert!(matches!(
+                host.pending_pair_view(&generation),
+                crate::PendingPairView::Current(_)
+            ));
+            assert!(generation.may_wait_for_presentation());
             assert!(!pairing.pin.is_empty());
             assert!(!pairing.client_id.is_empty() && !pairing.client_secret.is_empty());
             assert!(!format!("{pairing:?}").contains(&pairing.client_secret));
@@ -1503,6 +1624,7 @@ mod platform {
                 .unwrap();
             assert!(restarted.shutdown());
             let restarted = owner(&profile.0, &lease, &settings);
+            assert!(restarted.status().saved_route && restarted.status().startup_approved);
             let (route, snapshot) = restarted.restart_candidate().unwrap().unwrap();
             let stale = snapshot.clone();
             assert!(!restarted.status().proof_ready);

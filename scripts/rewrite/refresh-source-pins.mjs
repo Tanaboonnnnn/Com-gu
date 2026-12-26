@@ -303,10 +303,14 @@ const HEREDOC_BLOCKS = [
       'apps/desktop-linux-v5/src/core_host.rs',
       'apps/desktop-linux-v5/src/updater.rs',
       'apps/desktop-v5/lifecycle.rs',
+      'apps/desktop-v5/desktop_activation.rs',
       'apps/desktop-v5/desktop_os_preferences.rs',
       'apps/desktop-v5/desktop_policy.rs',
       'apps/desktop-v5/desktop_session.rs',
       'apps/desktop-v5/native_clipboard.rs',
+      'apps/desktop-v5/owner_diagnostics.rs',
+      'apps/desktop-v5/pair_dialog.rs',
+      'apps/desktop-v5/setup_links.rs',
       'apps/desktop-linux-v5/icons/icon.png',
       'apps/desktop-v5/assets/index.html',
       'apps/desktop-v5/assets/activity.js',
@@ -333,6 +337,7 @@ const RELEASE_INSTALL_PROOF_BLOCK = {
   files: [
     'scripts/rewrite/linux-release-installed-proof.sh',
     'scripts/rewrite/linux-release-installed-proof.py',
+    'scripts/rewrite/linux-installed-tray-proof.py',
   ],
 };
 

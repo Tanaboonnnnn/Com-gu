@@ -5,7 +5,7 @@ export function runCases(verify = verifyStaticPackageEvidence) {
   const desktop = ["ComGu5Desktop.exe", 101, "a".repeat(64), "amd64", "pe32+"];
   const cuaDriver = ["comgu-cua-driver.exe", 202, "b".repeat(64), "amd64", "pe32+"];
   const code = "{AFE249E0-A551-445A-8EF2-FF5C097B4342}";
-  const build = () => ({ productCode: code, version: "5.0.3", payloads: [desktop.slice(), cuaDriver.slice(),
+  const build = () => ({ productCode: code, version: "5.0.4", payloads: [desktop.slice(), cuaDriver.slice(),
       ["provider/tunnel-client.exe", 21031936, "6649169733686805ca16cccd91774594d0c017fd729c37ad4ce1cd18323d9ae8", "amd64", "pe32+"],
       ["provider/cloudflared.exe", 39072256, "c8405b5b4b92d2529202aeca634a3aa6ecdaa231f42238293e4a8a755bd6c1ff", "amd64", "pe32+"],
       ["provider/cloudflared-manifest.json", 1038, "149c1b5c0095ffab41c3986d620ca18c35373e05c5b6ca0bea88ac19f6d4a7a5", "none", "data"],
@@ -20,13 +20,13 @@ export function runCases(verify = verifyStaticPackageEvidence) {
     properties: [
       ["ARPPRODUCTICON", "V5AppIcon.ico"],
       ["ProductName", "ComGu 5"], ["Manufacturer", "ComGu"], ["ProductCode", code],
-      ["ProductVersion", "5.0.3"], ["ProductLanguage", "1033"],
+      ["ProductVersion", "5.0.4"], ["ProductLanguage", "1033"],
       ["UpgradeCode", "{710B4979-2448-49B2-80FB-CC89287DA7C6}"],
       ["SecureCustomProperties", "WIX_DOWNGRADE_DETECTED;WIX_UPGRADE_DETECTED"],
     ],
     upgrade: [
-      ["{710B4979-2448-49B2-80FB-CC89287DA7C6}", null, "5.0.3", null, 1, null, "WIX_UPGRADE_DETECTED"],
-      ["{710B4979-2448-49B2-80FB-CC89287DA7C6}", "5.0.3", null, null, 2, null, "WIX_DOWNGRADE_DETECTED"],
+      ["{710B4979-2448-49B2-80FB-CC89287DA7C6}", null, "5.0.4", null, 1, null, "WIX_UPGRADE_DETECTED"],
+      ["{710B4979-2448-49B2-80FB-CC89287DA7C6}", "5.0.4", null, null, 2, null, "WIX_DOWNGRADE_DETECTED"],
     ],
     launchConditions: [
       ["NOT WIX_DOWNGRADE_DETECTED", "A newer version of [ProductName] is already installed."],
@@ -70,7 +70,7 @@ export function runCases(verify = verifyStaticPackageEvidence) {
       ["V5StartMenuShortcut", "ProgramMenuFolder", "C5START|ComGu 5", "V5StartMenuComponent", "[#V5DesktopExe]", null, "Open ComGu 5 Desktop", null, null, null, 1, "V5InstallDir", null, null, null, null],
     ],
     icons: [
-      ["V5AppIcon.ico", 53397, "7f9365a5f2fd8b4e1e198b32b40c84f0767d71a6d832b96a95b5e83bbbf7b20a"],
+      ["V5AppIcon.ico", 131384, "2a791f66eb377226590d89df175420ef63e5b96e7cdd8caf45ab59692728f718"],
     ],
     dialogs: [
       ["V5InstallDlg", 50, 50, 320, 155, 7, "ComGu 5 Setup", "Install", "Install", "Cancel"],
@@ -228,7 +228,7 @@ export function runCases(verify = verifyStaticPackageEvidence) {
     b.upgrade[0][0] = "{C0E1D22D-A27D-4B43-83E7-C21863C61BD6}";
   }, "major upgrade");
   failure("upgrade range must end at the product version", (_a, b) => {
-    b.upgrade[0][2] = "5.0.3";
+    b.upgrade[0][2] = "5.0.4";
   }, "major upgrade");
   failure("upgrade row must migrate features", (_a, b) => { b.upgrade[0][4] = 0; }, "major upgrade");
   failure("downgrade detection must start at the product version", (_a, b) => {

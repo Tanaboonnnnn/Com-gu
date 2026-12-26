@@ -744,6 +744,35 @@ impl Settings {
         !self.connections.openai_tunnel && Self::private_setup_storage_available(profile)
     }
 
+    /// Return only validated, non-secret tunnel identifiers for owner setup.
+    /// Do not resolve an OS vault record or project the stored executable.
+    #[must_use]
+    pub fn openai_setup_ids(&self) -> (Option<&str>, Option<&str>) {
+        let stored = &self.connection_settings.openai_tunnel;
+        (
+            stored
+                .tunnel_id
+                .as_deref()
+                .filter(|id| comgu_tunnel::TunnelId::parse(id).is_ok()),
+            stored
+                .desktop_tunnel_id
+                .as_deref()
+                .filter(|id| comgu_tunnel::TunnelId::parse(id).is_ok()),
+        )
+    }
+
+    #[must_use]
+    pub fn openai_credential_state(&self) -> &'static str {
+        let stored = &self.connection_settings.openai_tunnel;
+        if stored.protected_api_key.is_some() {
+            "protected"
+        } else if stored.api_key.is_some() {
+            "legacy_pending"
+        } else {
+            "missing"
+        }
+    }
+
     /// Stock Unix socket / Windows service-pipe LocalAPI observation only. This is not a route reservation,
     /// does not configure Serve/Funnel and does not grant or publish MCP.
     #[must_use]
@@ -1335,6 +1364,16 @@ pub enum SettingsEdit {
         api_key: String,
         binary: PathBuf,
     },
+    /// Save protected credentials and explicitly enable in one atomic edit.
+    /// The desktop must bind this edit to native publication consent.
+    ConfigureAndEnableOpenAiCore {
+        tunnel_id: String,
+        desktop_tunnel_id: Option<String>,
+        api_key: String,
+        binary: PathBuf,
+    },
+    /// Remove the saved local key only, while the provider is disabled.
+    ForgetOpenAiCredential,
     /// Write-only owner setup for an existing Unix Tailscale /comgu mapping.
     /// No arbitrary LocalAPI endpoint or remote publication can be requested.
     ConfigureTailscaleObserver {
@@ -1347,6 +1386,9 @@ pub enum SettingsEdit {
         enabled: bool,
     },
     Add(PathBuf),
+    /// Native folder picker, for Gemini read/find only (never GPT in the
+    /// intermediate or final settings). Existing rows are never modified.
+    AddGeminiReadOnly(PathBuf),
     Rename {
         alias: String,
         replacement: String,
@@ -2307,7 +2349,8 @@ impl Settings {
         // permission revocation, read-only and root removal cannot fail
         // merely because an old provider credential still needs recovery.
         let required_vault = match &edit {
-            SettingsEdit::ConfigureOpenAiCore { .. } => Some(ProviderSecret::OpenAi),
+            SettingsEdit::ConfigureOpenAiCore { .. }
+            | SettingsEdit::ConfigureAndEnableOpenAiCore { .. } => Some(ProviderSecret::OpenAi),
             SettingsEdit::ProviderEnabled {
                 name,
                 enabled: true,
@@ -2330,6 +2373,8 @@ impl Settings {
             &edit,
             SettingsEdit::GeminiCommand { enabled: true, .. } | SettingsEdit::GeminiShared { .. }
         );
+        let connect_openai = matches!(&edit, SettingsEdit::ConfigureAndEnableOpenAiCore { .. });
+        let gemini_only = matches!(&edit, SettingsEdit::AddGeminiReadOnly(_));
         match edit {
             SettingsEdit::ReadOnly(on) => doc["read_only"] = json!(on),
             SettingsEdit::GeminiDesktopEnabled(on) => doc["gemini_desktop_enabled"] = json!(on),
@@ -2449,8 +2494,16 @@ impl Settings {
                 desktop_tunnel_id,
                 api_key,
                 binary,
+            }
+            | SettingsEdit::ConfigureAndEnableOpenAiCore {
+                tunnel_id,
+                desktop_tunnel_id,
+                api_key,
+                binary,
             } => {
-                if before.connections.openai_tunnel {
+                if before.connections.openai_tunnel
+                    || (connect_openai && before.cloudflared_configured())
+                {
                     return Err(SettingsError::DisableProviderFirst);
                 }
                 if !before.openai_setup_available(profile) {
@@ -2473,7 +2526,7 @@ impl Settings {
                     .to_str()
                     .ok_or(SettingsError::ProviderConfigurationUnavailable)?;
                 let mut provider = json!({
-                    "enabled":false, "tunnel_id":tunnel_id, "api_key":api_key,
+                    "enabled":connect_openai, "tunnel_id":tunnel_id, "api_key":api_key,
                     "binary_path":binary, "surface":"core"
                 });
                 if let Some(id) = desktop_tunnel_id {
@@ -2490,6 +2543,17 @@ impl Settings {
                     return Err(SettingsError::ProviderConfigurationUnavailable);
                 }
                 doc["connections"]["openai_tunnel"] = provider;
+            }
+            SettingsEdit::ForgetOpenAiCredential => {
+                if before.connections.openai_tunnel {
+                    return Err(SettingsError::DisableProviderFirst);
+                }
+                if !before.openai_setup_available(profile) {
+                    return Err(SettingsError::ProviderSetupUnavailable);
+                }
+                if let Some(provider) = doc["connections"]["openai_tunnel"].as_object_mut() {
+                    provider.remove("api_key");
+                }
             }
             SettingsEdit::ConfigureTailscaleObserver {
                 issuer,
@@ -2583,7 +2647,7 @@ impl Settings {
                 }
                 doc["disabled_permissions"] = json!(disabled);
             }
-            SettingsEdit::Add(folder) => {
+            SettingsEdit::Add(folder) | SettingsEdit::AddGeminiReadOnly(folder) => {
                 let aliases: Vec<_> = roots
                     .iter()
                     .filter_map(|r| r["alias"].as_str().map(String::from))
@@ -2592,10 +2656,18 @@ impl Settings {
                     .map_err(|_| SettingsError::InvalidRoot)?;
                 let root =
                     validate_root(&alias, folder.to_str().ok_or(SettingsError::InvalidRoot)?)?;
-                if root.path.starts_with(profile) || profile.starts_with(&root.path) {
+                // The profile argument may use a short or differently-cased
+                // Windows spelling; compare canonical paths component-wise.
+                let profile = normalize_canonical(
+                    fs::canonicalize(profile).map_err(|_| SettingsError::Unsafe)?,
+                )?;
+                if is_contained(&profile, &root.path) || is_contained(&root.path, &profile) {
                     return Err(SettingsError::InvalidRoot);
                 }
-                roots.push(json!({"alias":alias,"path":root.path,"chatgpt":true,"gemini":"off"}));
+                roots.push(
+                    json!({"alias":alias,"path":root.path,"chatgpt":!gemini_only,
+                    "gemini":if gemini_only {"read"} else {"off"}}),
+                );
             }
             SettingsEdit::Remove(alias) => {
                 let index = roots

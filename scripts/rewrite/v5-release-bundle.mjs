@@ -42,11 +42,11 @@ const ARTIFACTS = {
   linux: {
     dir: 'comgu5-linux-x64-deb',
     files: [
-      'comgu5_5.0.3_amd64.deb',
-      'comgu5_5.0.3_amd64.deb.sha256',
+      'comgu5_5.0.4_amd64.deb',
+      'comgu5_5.0.4_amd64.deb.sha256',
       'ComGu-CLI-linux-x64.tar.gz',
       'comgu5-linux-x64.cdx.json',
-      'comgu5_5.0.3_amd64.receipt.json',
+      'comgu5_5.0.4_amd64.receipt.json',
       'SHA256SUMS.linux-x64',
     ],
   },
@@ -59,8 +59,8 @@ const RELEASE_ASSETS = [
   'SHA256SUMS.txt',
   'comgu5-linux-x64.cdx.json',
   'comgu5-windows-x64.cdx.json',
-  'comgu5_5.0.3_amd64.deb',
-  'comgu5_5.0.3_amd64.receipt.json',
+  'comgu5_5.0.4_amd64.deb',
+  'comgu5_5.0.4_amd64.receipt.json',
 ];
 
 export class BundleError extends Error {}
@@ -261,21 +261,21 @@ export function assembleBundle(options) {
   });
   verifyPrototypeLog(readRegular(windows, 'comgu5-msi-prototype.log', MAX_LOG), msi.length, msiSha256);
 
-  const deb = readRegular(linux, 'comgu5_5.0.3_amd64.deb', MAX_DEB);
+  const deb = readRegular(linux, 'comgu5_5.0.4_amd64.deb', MAX_DEB);
   const debSha256 = sha256(deb);
-  const debSum = readRegular(linux, 'comgu5_5.0.3_amd64.deb.sha256', MAX_TEXT).toString('utf8');
-  if (debSum !== `${debSha256}  comgu5_5.0.3_amd64.deb\n`) {
-    refuse('comgu5_5.0.3_amd64.deb.sha256 does not match the .deb');
+  const debSum = readRegular(linux, 'comgu5_5.0.4_amd64.deb.sha256', MAX_TEXT).toString('utf8');
+  if (debSum !== `${debSha256}  comgu5_5.0.4_amd64.deb\n`) {
+    refuse('comgu5_5.0.4_amd64.deb.sha256 does not match the .deb');
   }
   verifySums(
     linux,
     'SHA256SUMS.linux-x64',
-    ['comgu5_5.0.3_amd64.deb', 'ComGu-CLI-linux-x64.tar.gz', 'comgu5-linux-x64.cdx.json', 'comgu5_5.0.3_amd64.receipt.json'],
+    ['comgu5_5.0.4_amd64.deb', 'ComGu-CLI-linux-x64.tar.gz', 'comgu5-linux-x64.cdx.json', 'comgu5_5.0.4_amd64.receipt.json'],
     (name) => (name.endsWith('.deb') ? MAX_DEB : name.startsWith('ComGu-CLI-') ? MAX_MSI : MAX_TEXT),
   );
   let receipt;
   try {
-    receipt = JSON.parse(readRegular(linux, 'comgu5_5.0.3_amd64.receipt.json', MAX_TEXT).toString('utf8'));
+    receipt = JSON.parse(readRegular(linux, 'comgu5_5.0.4_amd64.receipt.json', MAX_TEXT).toString('utf8'));
   } catch (error) {
     if (error instanceof BundleError) throw error;
     refuse('deb receipt: invalid JSON');
@@ -283,7 +283,7 @@ export function assembleBundle(options) {
   if (
     receipt?.format !== 'comgu5-deb-build-receipt-v1' ||
     receipt?.package !== 'comgu5' ||
-    receipt?.version !== '5.0.3' ||
+    receipt?.version !== '5.0.4' ||
     receipt?.architecture !== 'amd64' ||
     receipt?.deb?.sha256 !== debSha256 ||
     receipt?.deb?.bytes !== deb.length
@@ -302,8 +302,8 @@ export function assembleBundle(options) {
     !receiptPaths.has('/usr/bin/comgu-cua-driver') ||
     !receipt.files.some((entry) =>
       entry?.path === '/usr/share/icons/hicolor/256x256/apps/com.comgu.v5.desktop.png' &&
-      entry.mode === '0644' && entry.bytes === 29675 &&
-      entry.sha256 === '78e415bbc8761ebb33ea30a08985fee8370ca5564c46e037061736e85018ca23')
+      entry.mode === '0644' && entry.bytes === 86825 &&
+      entry.sha256 === '0f83df33d1c0c56b6c5315663b9c931adeb7208f37e442e0d4d6ef542811c391')
   ) {
     refuse('deb receipt does not list the desktop and cua-driver roles');
   }
@@ -330,12 +330,12 @@ export function assembleBundle(options) {
 
   const sources = new Map([
     ['ComGu5.msi', path.join(windows, 'ComGu5.msi')],
-    ['comgu5_5.0.3_amd64.deb', path.join(linux, 'comgu5_5.0.3_amd64.deb')],
+    ['comgu5_5.0.4_amd64.deb', path.join(linux, 'comgu5_5.0.4_amd64.deb')],
     ['ComGu-CLI-windows-x64.zip', path.join(windows, 'ComGu-CLI-windows-x64.zip')],
     ['comgu5-windows-x64.cdx.json', path.join(windows, 'comgu5-windows-x64.cdx.json')],
     ['ComGu-CLI-linux-x64.tar.gz', path.join(linux, 'ComGu-CLI-linux-x64.tar.gz')],
     ['comgu5-linux-x64.cdx.json', path.join(linux, 'comgu5-linux-x64.cdx.json')],
-    ['comgu5_5.0.3_amd64.receipt.json', path.join(linux, 'comgu5_5.0.3_amd64.receipt.json')],
+    ['comgu5_5.0.4_amd64.receipt.json', path.join(linux, 'comgu5_5.0.4_amd64.receipt.json')],
   ]);
   const assets = [];
   for (const name of [...sources.keys()].sort()) {

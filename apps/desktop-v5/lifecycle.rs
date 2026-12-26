@@ -37,6 +37,7 @@ pub(crate) struct Lifecycle {
     picker_action: Arc<AtomicBool>,
     candidate_eligibility: Arc<Mutex<Option<CandidateEligibility>>>,
     activity_views: Arc<Mutex<ActivityViews>>,
+    checks_active: Arc<AtomicBool>,
 }
 
 fn claim_initial_start(started: &AtomicBool) -> bool {
@@ -65,6 +66,7 @@ impl Lifecycle {
             picker_action: Arc::new(AtomicBool::new(false)),
             candidate_eligibility: Arc::default(),
             activity_views: Arc::default(),
+            checks_active: Arc::default(),
         }
     }
 
@@ -420,10 +422,17 @@ impl Lifecycle {
         {
             return Err("Manual origin native owner consent missing.".into());
         }
+        if matches!(&edit, SettingsEdit::ConfigureAndEnableOpenAiCore { .. }) && expected.is_none()
+        {
+            return Err("OpenAI native publication consent missing.".into());
+        }
         if matches!(&edit, SettingsEdit::GeminiDesktopEnabled(true))
             && (expected.is_none() || !host.desktop_backend_available())
         {
             return Err("Gemini Desktop backend unavailable or native consent missing.".into());
+        }
+        if matches!(&edit, SettingsEdit::AddGeminiReadOnly(_)) && expected.is_none() {
+            return Err("Gemini folder picker native owner selection missing.".into());
         }
         if matches!(&edit, SettingsEdit::GeminiCommand { enabled: true, .. }) && expected.is_none()
         {
@@ -496,7 +505,12 @@ impl Lifecycle {
         }
         let runtime = crate::activity::settings_summary_for(&profile)?;
         let provider_enabled = match &edit {
-            SettingsEdit::ConfigureOpenAiCore { .. } => runtime.connections.openai_tunnel,
+            SettingsEdit::ConfigureOpenAiCore { .. } | SettingsEdit::ForgetOpenAiCredential => {
+                if expected.is_none() {
+                    return Err("OpenAI native owner consent missing.".into());
+                }
+                runtime.connections.openai_tunnel
+            }
             SettingsEdit::ConfigureTailscaleObserver { .. } => runtime.connections.tailscale,
             _ => return Err("Not a disabled provider setup.".into()),
         };
@@ -602,6 +616,9 @@ impl Lifecycle {
             .map_err(|_| "Settings update failed.".to_owned())?
     }
 }
+
+#[path = "owner_diagnostics.rs"]
+pub(crate) mod owner_diagnostics;
 
 struct OwnerAction(Arc<AtomicBool>);
 
@@ -758,6 +775,19 @@ fn connection_copy_value(
 async fn native_copy_value(
     window: tauri::WebviewWindow,
     value: String,
+    still_current: impl FnOnce() -> bool + Send + 'static,
+) -> Result<(), String> {
+    native_copy_payload(
+        window,
+        crate::native_clipboard::ClipboardValue::Field(value),
+        still_current,
+    )
+    .await
+}
+
+async fn native_copy_payload(
+    window: tauri::WebviewWindow,
+    value: crate::native_clipboard::ClipboardValue,
     still_current: impl FnOnce() -> bool + Send + 'static,
 ) -> Result<(), String> {
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
@@ -1131,221 +1161,231 @@ impl PairCopyField {
     }
 }
 
-#[derive(Clone, Copy)]
-enum PairMenuChoice {
-    Copy(PairCopyField),
-    More,
+// Native only. Do not transport the bundle, a field value, or a replacement
+// ticket through Tauri IPC. Every copy revalidates the exact held store/lease.
+#[path = "pair_dialog.rs"]
+mod pair_dialog;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PairDialogResult {
     Done,
+    Replace,
+    Expired,
 }
 
-fn pairing_menu_buttons(page: u8) -> [(&'static str, PairMenuChoice); 3] {
-    match page {
-        0 => [
-            ("Copy MCP URL", PairMenuChoice::Copy(PairCopyField::Url)),
-            ("More fields…", PairMenuChoice::More),
-            ("Done", PairMenuChoice::Done),
-        ],
-        1 => [
-            (
-                "Copy client ID",
-                PairMenuChoice::Copy(PairCopyField::ClientId),
-            ),
-            ("More fields…", PairMenuChoice::More),
-            ("Done", PairMenuChoice::Done),
-        ],
-        _ => [
-            (
-                "Copy client secret",
-                PairMenuChoice::Copy(PairCopyField::ClientSecret),
-            ),
-            ("Copy PIN", PairMenuChoice::Copy(PairCopyField::Pin)),
-            ("Done", PairMenuChoice::Done),
-        ],
-    }
-}
-
-fn show_native_pairing_choice(
-    window: &tauri::WebviewWindow,
-    description: &str,
-    page: u8,
-) -> Option<PairMenuChoice> {
-    let buttons = pairing_menu_buttons(page);
-    #[cfg(target_os = "linux")]
-    {
-        use gtk::prelude::*;
-        let Ok(parent) = window.gtk_window() else {
-            return None;
-        };
-        let dialog = gtk::MessageDialog::new(
-            Some(&parent),
-            gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
-            gtk::MessageType::Info,
-            gtk::ButtonsType::None,
-            description,
-        );
-        dialog.set_title("Gemini OAuth pairing (one-time details)");
-        for (index, (label, _)) in buttons.iter().enumerate() {
-            dialog.add_button(label, gtk::ResponseType::Other(index as u16));
-        }
-        dialog.set_default_response(gtk::ResponseType::Other(2));
-        if let Ok(area) = dialog.message_area().downcast::<gtk::Box>() {
-            for child in area.children() {
-                if let Ok(label) = child.downcast::<gtk::Label>() {
-                    label.set_selectable(true);
-                }
-            }
-        }
-        let result = dialog.run();
-        dialog.close();
-        Some(match result {
-            gtk::ResponseType::Other(index) => buttons
-                .get(index as usize)
-                .map_or(PairMenuChoice::Done, |entry| entry.1),
-            _ => PairMenuChoice::Done,
-        })
-    }
-    #[cfg(windows)]
-    {
-        // The pinned rfd Windows native TaskDialog maps custom button
-        // labels to MessageDialogResult::Custom; unmatched/fallback means
-        // cancel, never infer a clipboard action from a generic Yes/No.
-        let result = rfd::MessageDialog::new()
-            .set_parent(window)
-            .set_title("Gemini OAuth pairing (one-time details)")
-            .set_description(description)
-            .set_level(rfd::MessageLevel::Info)
-            .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
-                buttons[0].0.into(),
-                buttons[1].0.into(),
-                buttons[2].0.into(),
-            ))
-            .show();
-        Some(if let rfd::MessageDialogResult::Custom(label) = result {
-            buttons
-                .iter()
-                .find(|(text, _)| *text == label)
-                .map_or(PairMenuChoice::Done, |entry| entry.1)
-        } else {
-            PairMenuChoice::Done
-        })
-    }
-}
+const PAIR_FIELDS: [(&str, PairCopyField); 4] = [
+    ("Copy MCP URL", PairCopyField::Url),
+    ("Copy client ID", PairCopyField::ClientId),
+    ("Copy client secret", PairCopyField::ClientSecret),
+    ("Copy PIN", PairCopyField::Pin),
+];
 
 struct PairingCopyContext {
     lifecycle: Lifecycle,
     marker: Arc<()>,
-    deadline: Instant,
-    action: Arc<OwnerAction>,
+    ticket: comgu_core_runtime::PendingPairTicket,
+    // Remain exclusive even if the IPC future is cancelled while a native window is open.
+    _action: Arc<OwnerAction>,
     tailscale: bool,
 }
 
 impl PairingCopyContext {
-    fn current(&self, url: &str, field: Option<PairCopyField>) -> bool {
-        if Instant::now() >= self.deadline {
-            return false;
+    fn observe(&self) -> comgu_core_runtime::PendingPairView {
+        use comgu_core_runtime::PendingPairView as View;
+        let may_wait = || self.lifecycle.is_open() && self.ticket.may_wait_for_presentation();
+        if !may_wait() {
+            return View::Inactive;
         }
-        if self.tailscale {
-            self.lifecycle
-                .with_hosted_tailscale(&self.marker, |owner| owner.connection_details())
-                .is_ok_and(|details| {
-                    details.mcp_url == url
-                        && (matches!(field, Some(PairCopyField::Url)) || !details.resumable)
-                })
-        } else {
-            self.lifecycle
-                .with_hosted_zrok(&self.marker, |owner| owner.connection_details())
-                .is_ok_and(|details| {
-                    details.mcp_url == url
-                        && (matches!(field, Some(PairCopyField::Url))
-                            || (!details.paired && !details.resumable))
-                })
-        }
+        let answer = View::inspect(&self.lifecycle.slot, |slot| {
+            let Some(host) = slot.as_ref() else {
+                return View::Inactive;
+            };
+            if self.tailscale {
+                let Some((session, owner)) = host.hosted_tailscale_owner() else {
+                    return View::Inactive;
+                };
+                if !Arc::ptr_eq(&self.marker, &session) {
+                    return View::Inactive;
+                }
+                owner.pending_pair_view(&self.ticket)
+            } else {
+                let Some((session, owner)) = host.hosted_zrok_owner() else {
+                    return View::Inactive;
+                };
+                if !Arc::ptr_eq(&self.marker, &session) {
+                    return View::Inactive;
+                }
+                owner.pending_pair_view(&self.ticket)
+            }
+        });
+        if may_wait() { answer } else { View::Inactive }
     }
 }
 
-async fn native_pairing_copy_details(
+fn native_pair_owner(
+    lifecycle: &Lifecycle,
+    marker: &Arc<()>,
+    tailscale: bool,
+    replace: Option<&comgu_core_runtime::PendingPairTicket>,
+) -> Result<
+    (
+        comgu_core_runtime::HostedZrokPairing,
+        comgu_core_runtime::PendingPairTicket,
+    ),
+    String,
+> {
+    if tailscale {
+        lifecycle.with_hosted_tailscale(marker, |owner| owner.owner_pair(replace))
+    } else {
+        lifecycle.with_hosted_zrok(marker, |owner| owner.owner_pair(replace))
+    }
+}
+
+/// A resumable OAuth record is not a pending PIN, and does not by itself
+/// prove that an external client made a request.
+fn pairing_is_resumable(
+    lifecycle: &Lifecycle,
+    marker: &Arc<()>,
+    tailscale: bool,
+) -> Result<bool, String> {
+    if tailscale {
+        lifecycle.with_hosted_tailscale(marker, |owner| {
+            owner
+                .connection_details()
+                .map(|details| details.paired && details.resumable)
+        })
+    } else {
+        lifecycle.with_hosted_zrok(marker, |owner| {
+            owner
+                .connection_details()
+                .map(|details| details.paired && details.resumable)
+        })
+    }
+}
+
+async fn present_pairing(
     window: tauri::WebviewWindow,
     lifecycle: Lifecycle,
     marker: Arc<()>,
     action: Arc<OwnerAction>,
-    pair: comgu_core_runtime::HostedZrokPairing,
     tailscale: bool,
+    verified_consent: bool,
 ) -> Result<bool, String> {
-    // All credential strings remain in this one native command invocation;
-    // no subsequent renderer action can request a PIN/client secret.
-    let context = Arc::new(PairingCopyContext {
-        lifecycle,
-        marker,
-        deadline: Instant::now() + Duration::from_secs(120),
-        action,
-        tailscale,
-    });
-    let mut page = 0;
-    let mut notice = String::new();
-    loop {
-        let remaining = context.deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err("The native pairing details window is no longer current.".into());
-        }
-        let description = format!(
-            "Gemini MCP URL: {}\nOAuth client ID: {}\nOAuth client secret: {}\nApproval PIN: {}\n\nChoose a native Copy button for just that field. Other applications and clipboard history may retain copied credentials. Keep them private.\n{notice}",
-            pair.mcp_url, pair.client_id, pair.client_secret, pair.pin
-        );
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        let native_context = Arc::clone(&context);
-        let native_window = window.clone();
-        let url = pair.mcp_url.clone();
-        window
-            .run_on_main_thread(move || {
-                // Retain the owner action even if this native modal outlasts the
-                // async timeout; no newer pairing can replace its credentials.
-                let _action = Arc::clone(&native_context.action);
-                let result = if native_context.current(&url, None) {
-                    show_native_pairing_choice(&native_window, &description, page)
-                        .ok_or("Native pairing details unavailable.")
-                } else {
-                    Err("The pairing or current owner authorization changed before details were shown.")
-                };
-                let _ = sender.send(result);
-            })
-            .map_err(|_| "Native pairing details unavailable.".to_owned())?;
-        let choice = tauri::async_runtime::spawn_blocking(move || {
-            receiver
-                .recv_timeout(remaining)
-                .map_err(|_| "The native pairing details window was not completed.".to_owned())?
-                .map_err(str::to_owned)
+    if window.label() != "home" || !window.is_focused().unwrap_or(false) {
+        return Err("Open pairing from the active local ComGu window.".into());
+    }
+    if !verified_consent {
+        let check = lifecycle.clone();
+        let session = marker.clone();
+        let resumable = tauri::async_runtime::spawn_blocking(move || {
+            pairing_is_resumable(&check, &session, tailscale)
         })
         .await
-        .map_err(|_| "Native pairing details failed.".to_owned())??;
-        match choice {
-            PairMenuChoice::Done => return Ok(true),
-            PairMenuChoice::More => {
-                page = (page + 1).min(2);
-                notice.clear();
+        .map_err(|_| "Pairing status unavailable.".to_owned())??;
+        if resumable {
+            // Do not arm, emit a secret or copy anything. Recheck the same
+            // host and still-resumable pairing just before showing status.
+            return native_owner_dialog(window, "Gemini is already paired",
+                "ComGu can resume the existing OAuth pairing on this verified route. No new PIN or client secret is needed. This is pairing status, not proof of a recent Gemini request.".into(),
+                OwnerDialogKind::Details,
+                move || pairing_is_resumable(&lifecycle, &marker, tailscale).unwrap_or(false)
+            ).await;
+        }
+        let check = lifecycle.clone();
+        let session = marker.clone();
+        if !native_owner_dialog(window.clone(), "View Gemini pairing details",
+            "Show the four fields in a native window for this verified route? If a pairing is already pending, ComGu reuses its original details and deadline. If none is pending, this starts a five-minute pairing window. No clipboard writes occur unless you choose a field.".into(),
+            OwnerDialogKind::Confirm, move || if tailscale { check.hosted_tailscale_current(&session, true) } else { check.hosted_zrok_current(&session, true) }).await? {
+            return Ok(false);
+        }
+    }
+    let mut replacing: Option<comgu_core_runtime::PendingPairTicket> = None;
+    loop {
+        let check = lifecycle.clone();
+        let session = marker.clone();
+        let replace = replacing.take();
+        let issued = tauri::async_runtime::spawn_blocking(move || {
+            // Resolve the exact prior generation before asking to replace it.
+            // A missing raw bundle after a restart must never rotate silently.
+            let prior = if tailscale {
+                check.with_hosted_tailscale(&session, |owner| owner.pending_pair_ticket())?
+            } else {
+                check.with_hosted_zrok(&session, |owner| owner.pending_pair_ticket())?
+            };
+            match native_pair_owner(&check, &session, tailscale, replace.as_ref()) {
+                Ok(bundle) => Ok(Ok(bundle)),
+                Err(_) if replace.is_none() && prior.is_some() => Ok(Err(prior)),
+                Err(error) => Err(error),
             }
-            PairMenuChoice::Copy(field) => {
-                let check = Arc::clone(&context);
-                let url = pair.mcp_url.clone();
-                if !context.current(&url, Some(field)) {
-                    return Err("The pairing or current owner authorization changed.".into());
-                }
-                let label = field.label();
-                notice = match native_copy_value(window.clone(), field.value(&pair), move || {
-                    check.current(&url, Some(field))
+        })
+        .await
+        .map_err(|_| "Native pairing unavailable.".to_owned())??;
+        let old = match issued {
+            Ok((pair, ticket)) => {
+                let native_context = Arc::new(PairingCopyContext {
+                    lifecycle: lifecycle.clone(),
+                    marker: marker.clone(),
+                    ticket: ticket.clone(),
+                    _action: action.clone(),
+                    tailscale,
+                });
+                let (send, recv) = std::sync::mpsc::sync_channel(1);
+                let native_window = window.clone();
+                window
+                    .run_on_main_thread(move || {
+                        let result = if native_context.observe()
+                            != comgu_core_runtime::PendingPairView::Inactive
+                        {
+                            pair_dialog::show(&native_window, Arc::new(pair), native_context)
+                        } else {
+                            Ok(PairDialogResult::Expired)
+                        };
+                        let _ = send.send(result);
+                    })
+                    .map_err(|_| "Native pairing details unavailable.".to_owned())?;
+                match tauri::async_runtime::spawn_blocking(move || {
+                    recv.recv_timeout(Duration::from_secs(305))
                 })
                 .await
+                .map_err(|_| "Native pairing dialog failed.".to_owned())?
+                .map_err(|_| "The native pairing window is no longer available.".to_owned())??
                 {
-                    Ok(()) => format!("Copied {label}."),
-                    Err(_) => {
-                        "Clipboard copy could not be confirmed; the clipboard may have changed."
-                            .to_owned()
+                    PairDialogResult::Done => return Ok(true),
+                    PairDialogResult::Expired => {
+                        let paired = if tailscale {
+                            lifecycle.with_hosted_tailscale(&marker, |owner| {
+                                owner
+                                    .connection_details()
+                                    .map(|info| info.paired || info.resumable)
+                            })
+                        } else {
+                            lifecycle.with_hosted_zrok(&marker, |owner| {
+                                owner
+                                    .connection_details()
+                                    .map(|info| info.paired || info.resumable)
+                            })
+                        };
+                        if paired.unwrap_or(false) {
+                            return Ok(true);
+                        }
+                        return Err("Pairing details closed because this PIN expired or is no longer current. Open pairing again if needed.".into());
                     }
-                };
-                // Keep showing the same native one-time credentials so the
-                // owner can copy another field without re-arming OAuth.
-                page = 0;
+                    PairDialogResult::Replace => ticket,
+                }
             }
+            Err(Some(ticket)) => ticket,
+            Err(None) => return Err("No current five-minute pairing window.".into()),
+        };
+        let check = lifecycle.clone();
+        let session = marker.clone();
+        if !native_owner_dialog(window.clone(), "Replace current Gemini pairing?",
+            "This invalidates the currently pending client ID, secret and PIN immediately. Replace them only if you are ready to update Gemini. Cancel preserves the existing details and expiry.".into(),
+            OwnerDialogKind::Confirm, move || if tailscale { check.hosted_tailscale_current(&session, true) } else { check.hosted_zrok_current(&session, true) }).await? {
+            return Ok(false);
         }
+        // The store recomputes the full witness under its mutation lock:
+        // replacement is refused after authorize, expiry, revoke or a newer arm.
+        replacing = Some(old);
     }
 }
 
@@ -1435,20 +1475,29 @@ pub async fn folder_list(
                 })
             })
             .collect();
-        // Report only local readiness and the enable bit (never an issuer,
-        // API key, executable path, route token, proof value or saved JSON).
+        // Report local readiness and enable bits. OpenAI needs its validated
+        // non-secret tunnel IDs for owner repair, never an API key, executable
+        // path, route token, proof value or saved JSON.
         let provider = |name: &str, enabled: bool| {
             serde_json::json!({"enabled": enabled, "saved_ready": settings.saved_provider_ready(name)})
         };
         let mut openai = provider("openai_tunnel", settings.connections.openai_tunnel);
         openai["desktop_saved"] = serde_json::json!(settings.openai_desktop_saved());
         openai["desktop_invalid"] = serde_json::json!(settings.openai_desktop_invalid());
+        let (core_id, desktop_id) = settings.openai_setup_ids();
+        let credential_state = settings.openai_credential_state();
+        openai["core_id"] = serde_json::json!(core_id);
+        openai["desktop_id"] = serde_json::json!(desktop_id);
+        openai["credential_state"] = serde_json::json!(credential_state);
+        openai["can_forget_credentials"] = serde_json::json!(
+            credential_state != "missing" && settings.openai_setup_available(&profile)
+        );
         let hosted_zrok = lifecycle.hosted_zrok_session().ok().and_then(|(marker, owner)| {
             let status = owner.status();
             // No saved URL, proof path/response, PIN or OAuth client returned.
             // Recheck the in-process incarnation after the status snapshot.
             lifecycle.hosted_zrok_current(&marker, false).then(|| {
-                serde_json::json!({"available":status.available, "busy":status.busy, "retry_wait":status.retry_wait, "saved_ready":status.saved_ready,
+                serde_json::json!({"available":status.available, "busy":status.busy, "retry_wait":status.retry_wait, "saved_ready":status.saved_ready,"saved_route":status.saved_route,"startup_approved":status.startup_approved,
                     "proof_ready":status.proof_ready, "paired":status.paired, "resumable":status.resumable})
             })
         });
@@ -1494,6 +1543,7 @@ pub async fn folder_list(
         Ok(serde_json::json!({
             "roots":roots, "disabled":settings.disabled_permissions,
             "gemini_edit_backend_supported": cfg!(any(windows, target_os = "linux")),
+            "gemini_folder_add_available": cfg!(windows),
             "gemini_desktop_enabled":settings.gemini_desktop_enabled,
             "gemini_desktop_available":owner.desktop_available,
             "hosted_zrok":hosted_zrok,
@@ -1517,6 +1567,8 @@ pub async fn folder_list(
 #[derive(Clone, Copy)]
 enum PickerKind {
     Folder,
+    #[cfg(windows)]
+    GeminiReadFolder,
     OpenAiExecutable,
     CloudflaredExecutable,
 }
@@ -1527,6 +1579,8 @@ fn show_native_picker(
 ) -> Result<Option<PathBuf>, String> {
     let (title, accept) = match kind {
         PickerKind::Folder => ("Share folder with ChatGPT", "Share"),
+        #[cfg(windows)]
+        PickerKind::GeminiReadFolder => ("Approve a folder for Gemini (read and search)", "Share"),
         PickerKind::OpenAiExecutable => {
             ("Select trusted OpenAI tunnel-client executable", "Select")
         }
@@ -1562,7 +1616,7 @@ fn show_native_picker(
         let _ = accept;
         let picker = rfd::FileDialog::new().set_parent(window).set_title(title);
         Ok(match kind {
-            PickerKind::Folder => picker.pick_folder(),
+            PickerKind::Folder | PickerKind::GeminiReadFolder => picker.pick_folder(),
             PickerKind::OpenAiExecutable | PickerKind::CloudflaredExecutable => {
                 picker.add_filter("Executable", &["exe"]).pick_file()
             }
@@ -1803,6 +1857,32 @@ pub async fn show_cloudflared_origin(
             && check_access.status()==comgu_core_runtime::CloudflaredState::Ready).await
 }
 
+// Omission is the legacy, non-publishing action. Only an explicit true
+// can select the publishing edit, still dependent on native owner consent.
+fn openai_setup_edit(
+    connect_now: Option<bool>,
+    tunnel_id: String,
+    desktop_tunnel_id: Option<String>,
+    api_key: String,
+    binary: PathBuf,
+) -> SettingsEdit {
+    if connect_now == Some(true) {
+        SettingsEdit::ConfigureAndEnableOpenAiCore {
+            tunnel_id,
+            desktop_tunnel_id,
+            api_key,
+            binary,
+        }
+    } else {
+        SettingsEdit::ConfigureOpenAiCore {
+            tunnel_id,
+            desktop_tunnel_id,
+            api_key,
+            binary,
+        }
+    }
+}
+
 // The key is write-only. The frontend cannot provide an executable path;
 // installed builds resolve their pinned bundle natively; a retained custom helper
 // or development build continues to require the explicit native file picker.
@@ -1814,6 +1894,7 @@ pub async fn configure_openai_core(
     tunnel_id: String,
     desktop_tunnel_id: Option<String>,
     api_key: String,
+    connect_now: Option<bool>,
 ) -> Result<bool, String> {
     let lifecycle = lifecycle.inner().clone();
     let state = state.inner().clone();
@@ -1834,20 +1915,10 @@ pub async fn configure_openai_core(
     Settings::validate_openai_desktop_id(&tunnel_id, desktop_tunnel_id.as_deref())
         .map_err(|e| e.to_string())?;
     let binary = if let Some(verified) = bundled {
-        let check_lifecycle = lifecycle.clone();
-        let check_state = state.clone();
-        let check_owner = Arc::clone(&owner);
-        if !native_owner_dialog(window, "Use the verified ComGu OpenAI tunnel helper?",
-            "Save these tunnel credentials for the verified OpenAI helper included in this installation? The provider stays disabled. This does not start a tunnel, publish a service, or contact OpenAI.".to_owned(),
-            OwnerDialogKind::Confirm,
-            move || check_lifecycle.owner_current(&check_state, &check_owner),
-        ).await? {
-            return Ok(false);
-        }
         verified
     } else {
         let Some(selected) = native_picker(
-            window,
+            window.clone(),
             lifecycle.clone(),
             state.clone(),
             Arc::clone(&owner),
@@ -1860,21 +1931,80 @@ pub async fn configure_openai_core(
         };
         selected
     };
+    let publish = connect_now == Some(true);
+    let description = if publish {
+        format!(
+            "Save these credentials in protected local storage and enable the selected OpenAI tunnel routes?\nCore: {tunnel_id}\nDesktop: {}\nThis will contact OpenAI, publish the authorized routes and restart Core, interrupting active jobs. Connection status will require verified control-plane evidence.",
+            desktop_tunnel_id.as_deref().unwrap_or("Not configured")
+        )
+    } else {
+        "Save these tunnel credentials in protected local storage? The provider stays disabled. No tunnel or service will start, and OpenAI will not be contacted.".to_owned()
+    };
+    let check_lifecycle = lifecycle.clone();
+    let check_state = state.clone();
+    let check_owner = Arc::clone(&owner);
+    if !native_owner_dialog(
+        window,
+        if publish {
+            "Save and connect OpenAI?"
+        } else {
+            "Save OpenAI credentials?"
+        },
+        description,
+        OwnerDialogKind::Confirm,
+        move || check_lifecycle.owner_current(&check_state, &check_owner),
+    )
+    .await?
+    {
+        return Ok(false);
+    }
     tauri::async_runtime::spawn_blocking(move || {
+        let _action = action;
+        let edit = openai_setup_edit(connect_now, tunnel_id, desktop_tunnel_id, api_key, binary);
+        if publish {
+            lifecycle.apply_for_owner(&state, edit, Some(&owner))?;
+        } else {
+            lifecycle.save_disabled_provider(&state, edit, Some(&owner))?;
+        }
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "Could not save provider setup.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn forget_openai_credentials(
+    window: tauri::WebviewWindow,
+    state: State<'_, ActivityState>,
+    lifecycle: State<'_, Lifecycle>,
+) -> Result<bool, String> {
+    let lifecycle = lifecycle.inner().clone();
+    let state = state.inner().clone();
+    let action = lifecycle.begin_picker_action()?;
+    let owner = Arc::new(lifecycle.owner_identity(&state)?);
+    let check_lifecycle = lifecycle.clone();
+    let check_state = state.clone();
+    let check_owner = Arc::clone(&owner);
+    if !native_owner_dialog(
+        window,
+        "Forget the local OpenAI API key?",
+        "Remove the saved local API key while OpenAI is disabled? Tunnel IDs and other providers are retained. This does not revoke your key at OpenAI.".into(),
+        OwnerDialogKind::Confirm,
+        move || check_lifecycle.owner_current(&check_state, &check_owner),
+    ).await? {
+        return Ok(false);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _action = action;
         lifecycle.save_disabled_provider(
             &state,
-            SettingsEdit::ConfigureOpenAiCore {
-                tunnel_id,
-                desktop_tunnel_id,
-                api_key,
-                binary,
-            },
+            SettingsEdit::ForgetOpenAiCredential,
             Some(&owner),
         )?;
         Ok(true)
     })
     .await
-    .map_err(|_| "Could not save provider setup.".to_owned())?
+    .map_err(|_| "Could not forget provider credentials.".to_owned())?
 }
 
 // Save a local observation target through the same owner/profile lease.
@@ -2065,17 +2195,7 @@ pub async fn arm_hosted_tailscale_pairing(
     let lifecycle = lifecycle.inner().clone();
     let action = Arc::new(lifecycle.begin_hosted_zrok_action()?);
     let (marker, _) = lifecycle.hosted_tailscale_session()?;
-    let check = lifecycle.clone();
-    let session = Arc::clone(&marker);
-    if !native_owner_dialog(window.clone(),"Create Gemini Tailscale OAuth pairing","Create a new five-minute pairing window for the currently proven Tailscale route? Credentials are revealed once in this native dialog, not sent to the renderer.".into(),OwnerDialogKind::Confirm,move||check.hosted_tailscale_current(&session,true)).await? {return Ok(false);}
-    let worker = lifecycle.clone();
-    let session = Arc::clone(&marker);
-    let pairing = tauri::async_runtime::spawn_blocking(move || {
-        worker.with_hosted_tailscale(&session, |owner| owner.arm_pairing())
-    })
-    .await
-    .map_err(|_| "Tailscale pairing unavailable.".to_owned())??;
-    native_pairing_copy_details(window, lifecycle, marker, action, pairing, true).await
+    present_pairing(window, lifecycle, marker, action, true, false).await
 }
 
 #[tauri::command]
@@ -2087,28 +2207,35 @@ pub async fn connect_hosted_zrok(
     resume_on_startup: Option<bool>,
 ) -> Result<bool, String> {
     let lifecycle = lifecycle.inner().clone();
-    let _action = lifecycle.begin_hosted_zrok_action()?;
+    if window.label() != "home" || !window.is_focused().unwrap_or(false) {
+        return Err("Verify from the active local ComGu window.".into());
+    }
+    let action = Arc::new(lifecycle.begin_hosted_zrok_action()?);
     let (marker, owner) = lifecycle.hosted_zrok_session()?;
-    let validate_issuer = issuer.clone();
-    let validate_root = selected_root.clone();
-    let folder_scope = tauri::async_runtime::spawn_blocking(move || {
-        owner
-            .confirmation_scope(&validate_issuer, &validate_root)
-            .map_err(hosted_zrok_error)
-    })
-    .await
-    .map_err(|_| "Could not validate reserved route.".to_owned())??;
-    let resume_on_startup = resume_on_startup.unwrap_or(false);
+    let saved = issuer.is_empty() && selected_root.is_empty();
+    let (issuer, selected_root, folder_scope, prior_auto) =
+        tauri::async_runtime::spawn_blocking(move || {
+            let (issuer, root) = owner
+                .resolve_request(&issuer, &selected_root)
+                .map_err(hosted_zrok_error)?;
+            let scope = owner
+                .confirmation_scope(&issuer, &root)
+                .map_err(hosted_zrok_error)?;
+            Ok::<_, String>((issuer, root, scope, owner.status().startup_approved))
+        })
+        .await
+        .map_err(|_| "Could not validate reserved route.".to_owned())??;
+    let resume_on_startup = resume_on_startup.unwrap_or(saved && prior_auto);
     let persistence = if resume_on_startup {
         "Also permit fresh verification after each ComGu start for this exact share, primary folder and unchanged grants. If the share is temporarily unreachable ComGu may retry with backoff, then at most hourly, with up to 30 days of retry delays per Core launch. Only successful proof reopens OAuth for existing authorized clients. Stop revokes this permission."
     } else {
         "This verification is for this Core run only. ComGu will not automatically reopen the route next time."
     };
     let description = format!(
-        "Reserved issuer: {issuer}\nPrimary Gemini folder: /{selected_root}\nAll Gemini-enabled folders and their existing grants: {folder_scope}\nSeparately approved desktop permissions remain unchanged.\n\nPermit one anonymous HTTPS proof of this existing share on this Core? ComGu will start its gated local OAuth listener at 127.0.0.1:43829. This does not create, change or release the hosted share, use provider credentials, or authorize a Gemini account. OAuth pairing is a separate action.\n\n{persistence}"
+        "Reserved issuer: {issuer}\nPrimary Gemini folder: /{selected_root}\nAll Gemini-enabled folders and their existing grants: {folder_scope}\nSeparately approved desktop permissions remain unchanged.\n\nPermit one anonymous HTTPS proof of this existing share on this Core? ComGu will start its gated local OAuth listener at 127.0.0.1:43829. This does not create, change or release the hosted share, use provider credentials, or authorize a Gemini account. After verification, show one native set of pairing details for an unpaired route; an already paired account with unchanged grants is not re-paired. Verifying a public address does not authorize new Gemini access or a change of folder permissions.\n\n{persistence}"
     );
     if !hosted_zrok_dialog(
-        window,
+        window.clone(),
         lifecycle.clone(),
         Arc::clone(&marker),
         "Verify existing zrok2 Reserved Name",
@@ -2120,20 +2247,28 @@ pub async fn connect_hosted_zrok(
     {
         return Ok(false);
     }
-    tauri::async_runtime::spawn_blocking(move || {
-        let closing = Arc::clone(&lifecycle.close_state);
-        lifecycle.with_hosted_zrok(&marker, move |owner| {
+    let worker = lifecycle.clone();
+    let session = marker.clone();
+    let connection = tauri::async_runtime::spawn_blocking(move || {
+        let closing = Arc::clone(&worker.close_state);
+        worker.with_hosted_zrok(&session, move |owner| {
             owner.connect_with_startup_proof(
                 &issuer,
                 &selected_root,
                 resume_on_startup,
                 move || closing.load(Ordering::Acquire) == OPEN,
             )
-        })?;
-        Ok(true)
+        })
     })
     .await
-    .map_err(|_| "Hosted route verification could not complete.".to_owned())?
+    .map_err(|_| "Hosted route verification could not complete.".to_owned())??;
+    if !connection.paired && !connection.resumable {
+        // A cancelled detail dialog is not a failed route verification.
+        present_pairing(window, lifecycle, marker, action, false, true)
+            .await
+            .map_err(|e| format!("Route verified. {e}"))?;
+    }
+    Ok(true)
 }
 
 #[tauri::command]
@@ -2197,22 +2332,7 @@ pub async fn arm_hosted_zrok_pairing(
     let lifecycle = lifecycle.inner().clone();
     let action = Arc::new(lifecycle.begin_hosted_zrok_action()?);
     let (marker, _) = lifecycle.hosted_zrok_session()?;
-    if !hosted_zrok_dialog(window.clone(), lifecycle.clone(), Arc::clone(&marker),
-        "Create Gemini OAuth pairing",
-        "Create a local five-minute pairing window for the currently verified route? Credentials will be revealed once in a native dialog. This is not external zrok account authentication.".into(),
-        OwnerDialogKind::Confirm, true).await? {
-        return Ok(false);
-    }
-    let worker_lifecycle = lifecycle.clone();
-    let worker_marker = Arc::clone(&marker);
-    let pairing = tauri::async_runtime::spawn_blocking(move || {
-        worker_lifecycle.with_hosted_zrok(&worker_marker, |owner| owner.arm_pairing())
-    })
-    .await
-    .map_err(|_| "Gemini pairing credentials unavailable.".to_owned())??;
-    // Only this native one-time dialog owns the newly armed credentials.
-    // Individual clipboard writes require explicit native field buttons.
-    native_pairing_copy_details(window, lifecycle, marker, action, pairing, false).await
+    present_pairing(window, lifecycle, marker, action, false, false).await
 }
 
 #[tauri::command]
@@ -2574,9 +2694,74 @@ pub async fn folder_add(
     .map_err(|_| "Could not add folder.".to_owned())?
 }
 
+// v4's distinct native Gemini-only picker. Selecting a directory is the
+// explicit owner consent to read/find; broader grants remain separate actions.
+// Nothing in renderer parameters can supply a filesystem path or access mode.
+#[cfg(windows)]
+#[tauri::command]
+pub async fn folder_add_gemini(
+    window: tauri::WebviewWindow,
+    state: State<'_, ActivityState>,
+    lifecycle: State<'_, Lifecycle>,
+) -> Result<bool, String> {
+    if window.label() != "home"
+        || !window.is_focused().unwrap_or(false)
+        || !window
+            .url()
+            .is_ok_and(|url| crate::origin::is_packaged_document(url.as_str()))
+    {
+        return Err("Use the local ComGu window to approve a folder.".into());
+    }
+    let lifecycle = lifecycle.inner().clone();
+    let state = state.inner().clone();
+    let action = Arc::new(lifecycle.begin_picker_action()?);
+    let owner = Arc::new(lifecycle.owner_identity(&state)?);
+    let Some(path) = native_picker(
+        window,
+        lifecycle.clone(),
+        state.clone(),
+        Arc::clone(&owner),
+        Arc::clone(&action),
+        PickerKind::GeminiReadFolder,
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        lifecycle.apply_for_owner(&state, SettingsEdit::AddGeminiReadOnly(path), Some(&owner))?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "Could not add Gemini folder.".to_owned())?
+}
+
 #[cfg(test)]
 mod close_tests {
     use super::*;
+
+    #[test]
+    fn older_setup_callers_and_explicit_save_never_select_publication() {
+        let edit = |connect_now| {
+            openai_setup_edit(
+                connect_now,
+                String::new(),
+                None,
+                String::new(),
+                PathBuf::new(),
+            )
+        };
+        for intent in [None, Some(false)] {
+            assert!(matches!(
+                edit(intent),
+                SettingsEdit::ConfigureOpenAiCore { .. }
+            ));
+        }
+        assert!(matches!(
+            edit(Some(true)),
+            SettingsEdit::ConfigureAndEnableOpenAiCore { .. }
+        ));
+    }
 
     #[test]
     fn close_times_out_without_taking_a_contested_slot_or_relaunching() {
@@ -2778,16 +2963,10 @@ mod close_tests {
             client_secret: "fixture-secret".into(),
             pin: "fixture-pin".into(),
         };
-        let mut values = Vec::new();
-        for page in 0..=2 {
-            let buttons = pairing_menu_buttons(page);
-            assert!(matches!(buttons[2].1, PairMenuChoice::Done));
-            for (_, choice) in buttons {
-                if let PairMenuChoice::Copy(field) = choice {
-                    values.push(field.value(&fixture));
-                }
-            }
-        }
+        let values: Vec<_> = PAIR_FIELDS
+            .iter()
+            .map(|(_, field)| field.value(&fixture))
+            .collect();
         assert_eq!(
             values,
             ["fixture-url", "fixture-id", "fixture-secret", "fixture-pin"]

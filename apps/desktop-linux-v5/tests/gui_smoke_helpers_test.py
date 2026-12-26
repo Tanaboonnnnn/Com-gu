@@ -34,7 +34,7 @@ class GuiSmokeHelperTests(unittest.TestCase):
             self.assertTrue(valid_capture(image_path))
 
     def test_capture_crops_actual_root_pixels_and_refuses_clipping(self):
-        info = """xwininfo: Window id: 0x200001 "ComGu 5"
+        info = """xwininfo: Window id: 0x200001 "ComGu"
   Absolute upper-left X:  50
   Absolute upper-left Y:  80
   Relative upper-left X:  0
@@ -120,7 +120,7 @@ class GuiSmokeHelperTests(unittest.TestCase):
                 return SimpleNamespace(characterCount=len(self.text), getText=lambda start, end: self.text[start:end])
 
         heading = Node("Job detail", "heading")
-        frame = Node("ComGu 5", "frame", children=(heading,))
+        frame = Node("ComGu", "frame", children=(heading,))
         unrelated = Node("Other window", "frame", children=(Node("Job detail", "heading"),))
         root = Node("Desktop", "desktop", children=(frame, unrelated))
         atspi = SimpleNamespace(ROLE_FRAME="frame", STATE_SHOWING="showing", STATE_VISIBLE="visible",
