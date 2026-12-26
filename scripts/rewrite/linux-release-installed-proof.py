@@ -57,7 +57,7 @@ def cli_json(cli, profile, command):
 
 def route_identity(profile):
     # Synthetic credentials are compared only in memory/private fixture
-    # outputs. Gemini scope may intentionally rotate in 5.0.2; GPT
+    # outputs. Gemini scope may intentionally rotate in 5.0.3; GPT
     # Core/Desktop credentials and owner token must remain stable.
     path = profile / "mcp-routes.json"
     file_digest(path)

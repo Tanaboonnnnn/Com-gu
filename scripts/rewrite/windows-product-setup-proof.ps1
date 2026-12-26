@@ -1213,26 +1213,26 @@ function Invoke-ProofStatus {
 function Invoke-PriorReleaseSetup {
     param([string]$Sid, [int]$SessionId, [string]$MsiExec)
     $script:Phase = 'upgrade_prior_artifact'
-    $priorPath = Join-Path $script:StagingDirectory 'ComGu5-5.0.1.msi'
+    $priorPath = Join-Path $script:StagingDirectory 'ComGu5-5.0.2.msi'
     $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
     if (-not (Test-Path -LiteralPath $curl -PathType Leaf)) {
         Set-Outcome 'NOT_RUN' 'pinned_prior_download_tool_unavailable' 0
         return $false
     }
-    & $curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error --max-redirs 5 --max-time 90 --max-filesize 6189056 --output $priorPath 'https://github.com/Tanaboonnnnn/Com-gu/releases/download/comgu5-5.0.1/ComGu5.msi'
+    & $curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error --max-redirs 5 --max-time 90 --max-filesize 6520832 --output $priorPath 'https://github.com/Tanaboonnnnn/Com-gu/releases/download/comgu5-5.0.2/ComGu5.msi'
     if ($LASTEXITCODE -ne 0) {
         Set-Outcome 'NOT_RUN' 'pinned_prior_artifact_unavailable' 0
         return $false
     }
     $priorItem = Get-Item -LiteralPath $priorPath -Force
     if ($priorItem.PSIsContainer -or ($priorItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-        $priorItem.Length -ne 6189056 -or
+        $priorItem.Length -ne 6520832 -or
         (Get-FileHash -Algorithm SHA256 -LiteralPath $priorPath).Hash.ToLowerInvariant() -cne
-            'f8bba02234bb0be2f2f8ab48c442c6fd20ca0ddf67fc732e84cdad1620daee4a') {
+            'ae2f377d2cd2eacf60c236197aaa47c72ff85221084f509664b52dd699a28981') {
         Set-Outcome 'FAIL' 'prior_artifact_identity_mismatch' 1
         return $false
     }
-    $script:Facts.prior_msi_sha256 = 'f8bba02234bb0be2f2f8ab48c442c6fd20ca0ddf67fc732e84cdad1620daee4a'
+    $script:Facts.prior_msi_sha256 = 'ae2f377d2cd2eacf60c236197aaa47c72ff85221084f509664b52dd699a28981'
     if ((Test-Path -LiteralPath $script:InstallDirectory) -or (Test-Path -LiteralPath $script:StateDirectory)) {
         Set-Outcome 'NOT_RUN' 'upgrade_disposable_user_not_fresh' 0
         return $false
@@ -1260,7 +1260,7 @@ function Invoke-PriorReleaseSetup {
         return $false
     }
     $script:Phase = 'upgrade_prior_setup'
-    # Published 5.0.1 hosts Core in the installed Desktop executable. It
+    # Published 5.0.2 hosts Core in the installed Desktop executable. It
     # shows a transient native Setup consent window, then the actual Home.
     $priorCore = [ComGu5ProofNative]::StartProcess($script:UserName, $script:Password, $oldDesktop,
         ('"' + $oldDesktop + '"'), $null, $false, $script:InstallDirectory)
@@ -1291,7 +1291,7 @@ function Invoke-PriorReleaseSetup {
     [void][ComGu5ProofNative]::ClickDialogYes($dialog)
     $setupHidden = Wait-WindowHidden $h 10
     $priorHomeWindow = Wait-TopWindow $script:CorePid $null 'ComGu 5' $false 20
-    # Verify the same actual 5.0.1 hosted process, authenticated local
+    # Verify the same actual 5.0.2 hosted process, authenticated local
     # status and committed owner state. No new record is seeded.
     if (-not $setupHidden -or $priorHomeWindow -eq [IntPtr]::Zero -or
         -not [ComGu5ProofNative]::IsWindowVisible($priorHomeWindow) -or

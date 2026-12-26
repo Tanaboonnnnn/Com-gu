@@ -289,7 +289,7 @@ try {
     $phase = 'held_msi_open'
     $msi = Hold-Read (Inspect-Plain (Join-Path $work.FullName 'ComGu5.msi') $false) 65MB $heldInputs
     $phase = 'typed_msi_cab_readback'
-    $model = [ComGuProductMsiReadback]::Collect($msi, $stage.Holds, $stage.Payloads, $productCode, '5.0.2')
+    $model = [ComGuProductMsiReadback]::Collect($msi, $stage.Holds, $stage.Payloads, $productCode, '5.0.3')
 
     $phase = 'fixed_projection_serialization'
     $wire = ConvertTo-Json -InputObject $model -Depth 12 -Compress

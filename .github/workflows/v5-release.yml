@@ -11,7 +11,7 @@ on:
       release_tag:
         description: 'Draft release tag (must not start with v: v* tags trigger the v4 publish workflow)'
         required: false
-        default: 'comgu5-5.0.2'
+        default: 'comgu5-5.0.3'
         type: string
       create_draft_release:
         description: 'Create or update the DRAFT GitHub release with the built artifacts; never publishes'
@@ -50,7 +50,7 @@ jobs:
           set -euo pipefail
           echo "v5-release.yml is registered from this push (workflow_dispatch requires a prior run when the file is not on the default branch)."
           echo "Dispatch the draft build with:"
-          echo "  gh workflow run v5-release.yml --ref rewrite/v5-native -f create_draft_release=true -f release_tag=comgu5-5.0.2"
+          echo "  gh workflow run v5-release.yml --ref rewrite/v5-native -f create_draft_release=true -f release_tag=comgu5-5.0.3"
 
   v5-windows-core-link-only:
     name: Windows x64 — ComGu 5 MSI
@@ -136,7 +136,7 @@ jobs:
           }
           [IO.File]::WriteAllText((Join-Path $out 'SHA256SUMS.windows-x64'), (($sums -join "`n") + "`n"), [Text.Encoding]::ASCII)
           Write-Output ("WINDOWS_RELEASE_ARTIFACT msi_bytes=" + $bytes + " msi_sha256=" + $sha)
-      - name: Verify exact installed MSI fresh Setup and 5.0.1 upgrade (hosted evidence)
+      - name: Verify exact installed MSI fresh Setup and 5.0.2 upgrade (hosted evidence)
         continue-on-error: true
         timeout-minutes: 16
         shell: pwsh -NoLogo -NoProfile -NonInteractive -File "{0}"
@@ -709,19 +709,19 @@ jobs:
             --provider-dir "$provider_dir" \
             --sysroot "$RUNNER_TEMP/comgu-noble-sysroot" \
             --admindir "$RUNNER_TEMP/comgu-noble-dpkg" \
-            --out "$out/comgu5_5.0.2_amd64.deb" \
+            --out "$out/comgu5_5.0.3_amd64.deb" \
             --maintainer "$DEB_MAINTAINER" \
             --scratch "$scratch" \
-            --receipt "$out/comgu5_5.0.2_amd64.receipt.json" \
+            --receipt "$out/comgu5_5.0.3_amd64.receipt.json" \
             --sbom "$out/comgu5-linux-x64.cdx.json"; then
             fail BUILD_DEB_FAILED
           fi
-          /usr/bin/python3.12 -I -B -S - "$out/comgu5_5.0.2_amd64.receipt.json" "$out/comgu5_5.0.2_amd64.deb" <<'DEB_RECEIPT_CHECK'
+          /usr/bin/python3.12 -I -B -S - "$out/comgu5_5.0.3_amd64.receipt.json" "$out/comgu5_5.0.3_amd64.deb" <<'DEB_RECEIPT_CHECK'
           import hashlib, json, sys
           receipt = json.load(open(sys.argv[1], encoding="utf-8"))
           data = open(sys.argv[2], "rb").read()
           assert receipt["format"] == "comgu5-deb-build-receipt-v1"
-          assert receipt["package"] == "comgu5" and receipt["version"] == "5.0.2"
+          assert receipt["package"] == "comgu5" and receipt["version"] == "5.0.3"
           assert receipt["architecture"] == "amd64"
           assert "desktop" in receipt["roles"] and "cua-driver" in receipt["roles"]
           paths = [entry["path"] for entry in receipt["files"]]
@@ -730,12 +730,12 @@ jobs:
           assert receipt["deb"]["sha256"] == hashlib.sha256(data).hexdigest()
           print("DEB_RECEIPT_MATCH bytes=%d sha256=%s" % (len(data), receipt["deb"]["sha256"]))
           DEB_RECEIPT_CHECK
-          (cd "$out" && sha256sum comgu5_5.0.2_amd64.deb > comgu5_5.0.2_amd64.deb.sha256)
+          (cd "$out" && sha256sum comgu5_5.0.3_amd64.deb > comgu5_5.0.3_amd64.deb.sha256)
           /usr/bin/python3.12 -I -B -S scripts/rewrite/package-v5-cli.py linux "$RUNNER_TEMP/comgu-linux-roles-build/target/release/comgu-v5-cli-foundation" "$out"
-          (cd "$out" && sha256sum comgu5_5.0.2_amd64.deb ComGu-CLI-linux-x64.tar.gz comgu5-linux-x64.cdx.json comgu5_5.0.2_amd64.receipt.json > SHA256SUMS.linux-x64)
+          (cd "$out" && sha256sum comgu5_5.0.3_amd64.deb ComGu-CLI-linux-x64.tar.gz comgu5-linux-x64.cdx.json comgu5_5.0.3_amd64.receipt.json > SHA256SUMS.linux-x64)
           (cd "$out" && sha256sum --check --strict SHA256SUMS.linux-x64)
-          printf 'LINUX_RELEASE_ARTIFACT deb_bytes=%s deb_sha256=%s\n' "$(stat -c '%s' "$out/comgu5_5.0.2_amd64.deb")" "$(sha256sum "$out/comgu5_5.0.2_amd64.deb" | cut -d' ' -f1)"
-      - name: Verify exact installed DEB fresh start and 5.0.1 upgrade (hosted evidence)
+          printf 'LINUX_RELEASE_ARTIFACT deb_bytes=%s deb_sha256=%s\n' "$(stat -c '%s' "$out/comgu5_5.0.3_amd64.deb")" "$(sha256sum "$out/comgu5_5.0.3_amd64.deb" | cut -d' ' -f1)"
+      - name: Verify exact installed DEB fresh start and 5.0.2 upgrade (hosted evidence)
         # Preserve the existing draft packaging gate. An unavailable fixture
         # is reported as NOT_RUN; an exercised failure remains visible in the
         # step log/result and must not be represented as a passing install.
@@ -814,8 +814,8 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
-          assets=("$RUNNER_TEMP/dist/ComGu5.msi" "$RUNNER_TEMP/dist/comgu5_5.0.2_amd64.deb" "$RUNNER_TEMP/dist/SHA256SUMS.txt" "$RUNNER_TEMP/dist/comgu5-windows-x64.cdx.json" "$RUNNER_TEMP/dist/comgu5-linux-x64.cdx.json" "$RUNNER_TEMP/dist/comgu5_5.0.2_amd64.receipt.json" "$RUNNER_TEMP/dist/ComGu-CLI-windows-x64.zip" "$RUNNER_TEMP/dist/ComGu-CLI-linux-x64.tar.gz")
-          title='ComGu 5.0.2 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb'
+          assets=("$RUNNER_TEMP/dist/ComGu5.msi" "$RUNNER_TEMP/dist/comgu5_5.0.3_amd64.deb" "$RUNNER_TEMP/dist/SHA256SUMS.txt" "$RUNNER_TEMP/dist/comgu5-windows-x64.cdx.json" "$RUNNER_TEMP/dist/comgu5-linux-x64.cdx.json" "$RUNNER_TEMP/dist/comgu5_5.0.3_amd64.receipt.json" "$RUNNER_TEMP/dist/ComGu-CLI-windows-x64.zip" "$RUNNER_TEMP/dist/ComGu-CLI-linux-x64.tar.gz")
+          title='ComGu 5.0.3 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb'
           if git ls-remote --exit-code --tags origin "refs/tags/$RELEASE_TAG" >/dev/null 2>&1; then
             echo "Refusing: tag $RELEASE_TAG already exists on origin; draft releases must not reuse a published tag." >&2
             exit 1
@@ -848,4 +848,4 @@ jobs:
           set -euo pipefail
           echo "DRAFT_RELEASE_SKIPPED: create_draft_release=false; artifacts are in run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID and artifact comgu5-release-bundle."
           echo "Manual draft step (never publish):"
-          echo "  gh release create $RELEASE_TAG --draft --target $GITHUB_SHA --title 'ComGu 5.0.2 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb' --notes-file $RUNNER_TEMP/dist/release-body.md $RUNNER_TEMP/dist/ComGu5.msi $RUNNER_TEMP/dist/comgu5_5.0.2_amd64.deb $RUNNER_TEMP/dist/SHA256SUMS.txt $RUNNER_TEMP/dist/comgu5-windows-x64.cdx.json $RUNNER_TEMP/dist/comgu5-linux-x64.cdx.json $RUNNER_TEMP/dist/comgu5_5.0.2_amd64.receipt.json $RUNNER_TEMP/dist/ComGu-CLI-windows-x64.zip $RUNNER_TEMP/dist/ComGu-CLI-linux-x64.tar.gz"
+          echo "  gh release create $RELEASE_TAG --draft --target $GITHUB_SHA --title 'ComGu 5.0.3 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb' --notes-file $RUNNER_TEMP/dist/release-body.md $RUNNER_TEMP/dist/ComGu5.msi $RUNNER_TEMP/dist/comgu5_5.0.3_amd64.deb $RUNNER_TEMP/dist/SHA256SUMS.txt $RUNNER_TEMP/dist/comgu5-windows-x64.cdx.json $RUNNER_TEMP/dist/comgu5-linux-x64.cdx.json $RUNNER_TEMP/dist/comgu5_5.0.3_amd64.receipt.json $RUNNER_TEMP/dist/ComGu-CLI-windows-x64.zip $RUNNER_TEMP/dist/ComGu-CLI-linux-x64.tar.gz"

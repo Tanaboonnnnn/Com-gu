@@ -216,7 +216,7 @@ class ControlChecks(unittest.TestCase):
                 build_deb.parse_control_fields(bad)
 
     def test_product_version_matches_desktop_manifests(self):
-        self.assertEqual(build_deb.product_version(REPO), "5.0.2")
+        self.assertEqual(build_deb.product_version(REPO), "5.0.3")
 
 
 class LayoutChecks(unittest.TestCase):
@@ -266,7 +266,7 @@ class LayoutChecks(unittest.TestCase):
     def test_role_contract_matches_recipe_layout(self):
         build_deb.validate_role_contract(CONTRACT)
         self.assertEqual(CONTRACT["package"]["depends"], MERGED)
-        self.assertEqual(CONTRACT["package"]["controlVersion"], "5.0.2")
+        self.assertEqual(CONTRACT["package"]["controlVersion"], "5.0.3")
         self.assertEqual(CONTRACT["package"]["publicMaintainer"], "REQUIRED_BUILD_INPUT")
         self.assertEqual(CONTRACT["effects"]["packageBuild"], "NOT_RUN")
         self.assertEqual(CONTRACT["effects"]["install"], "NOT_RUN")
@@ -683,8 +683,8 @@ class UpgradeChecks(unittest.TestCase):
         self.assertEqual(build_deb.ARCHITECTURE, "amd64")
         self.assertGreater(build_deb.compare_versions("5.0.1", "5.0.0"), 0)
         self.assertEqual(build_deb.compare_versions("5.0.0", "5.0.1"), -1)
-        self.assertGreater(build_deb.compare_versions("5.0.2", "5.0.1"), 0)
-        self.assertEqual(build_deb.compare_versions("5.0.1", "5.0.2"), -1)
+        self.assertGreater(build_deb.compare_versions("5.0.3", "5.0.1"), 0)
+        self.assertEqual(build_deb.compare_versions("5.0.1", "5.0.3"), -1)
         for field in ("Replaces", "Breaks", "Conflicts", "Provides", "Pre-Depends"):
             self.assertNotIn(field + ":", CONTROL_TEMPLATE)
         paths = [path for _, path, _ in build_deb.ROLE_FILES]

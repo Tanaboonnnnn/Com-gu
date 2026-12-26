@@ -198,7 +198,7 @@ function Assert-CoreManifest {
     $root = $document.DocumentElement
     Assert-ManifestElement $root $v1 'assembly' @{ manifestVersion = '1.0' } 2
     Assert-ManifestElement ($root.ChildNodes.Item(0)) $v1 'assemblyIdentity' @{
-        type = 'win32'; name = 'ComGu.Native.Core'; version = '5.0.2.0'; processorArchitecture = 'amd64'
+        type = 'win32'; name = 'ComGu.Native.Core'; version = '5.0.3.0'; processorArchitecture = 'amd64'
     } 0
     $trust = $root.ChildNodes.Item(1)
     Assert-ManifestElement $trust $v3 'trustInfo' @{} 1

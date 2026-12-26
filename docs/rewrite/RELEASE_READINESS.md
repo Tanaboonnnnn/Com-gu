@@ -1,6 +1,10 @@
 # Release readiness
 
-## ComGu 5.0.2 (development candidate)
+## ComGu 5.0.3 (development candidate; NOT release evidence)
+Based on the immutable released 5.0.2 commit `4613d6cd0d416c8e005baef2646ceef3b89897eb`.
+The 5.0.3 candidate requires CI against **its own final tree**, the existing Windows and Ubuntu installed-owner probes, and fresh/5.0.2-upgrade package proofs. These checks have **NOT_RUN** against this integration checkpoint. Live third-party accounts are **NOT_RUN**; neither this record nor the following historical evidence approves a release.
+
+## ComGu 5.0.2 (historical pre-publication record)
 
 The user-approved UX and native fixes were verified at `fba9031` in the
 previous PR: [CI](https://github.com/Tanaboonnnnn/Com-gu/actions/runs/51820357538)

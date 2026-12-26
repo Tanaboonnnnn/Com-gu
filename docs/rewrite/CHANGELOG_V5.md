@@ -1,6 +1,11 @@
 # ComGu 5 (native) changelog
 
-## Unreleased — 5.0.2
+## Unreleased — 5.0.3
+- Restore the familiar desktop layout, per-workspace controls and expandable Activity details with bounded, redacted native execution receipts and non-draining live terminal output where available. No raw replay or fabricated output for old history.
+- Protect saved OpenAI and zrok provider credentials with current-user DPAPI on Windows or the Linux desktop credential store. Refuse insecure fallback; preserve scope and explicit owner grants.
+- Restore owner-verified route convenience and package pinned platform-specific OpenAI tunnel helper files, manifest and upstream notices. A fixture or successful build is not evidence of live account interoperability.
+
+## [5.0.2]
 
 - Consolidate Home tool permissions and compact workspace selection; keep Connections, Activity and Status, with explicit Updates checking on Status.
 - Restore typed native copy actions and clarify Core and Desktop tunnel labels. Retry Windows occupied local-control pipe connections only before a request is sent.

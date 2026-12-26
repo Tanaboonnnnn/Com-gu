@@ -159,7 +159,7 @@ selected Core rows of
 Desktop descriptor projection and size budgets, and the `tools/list` size and
 latency report. The pinned capture was recorded from v4.1.7, so the
 wire-projection test configures the server version as `4.1.7`; the product
-default is `5.0.2` and a separate test asserts it never reports the v4
+default is `5.0.3` and a separate test asserts it never reports the v4
 release version.
 
 Measured on local Windows x64 (gnu toolchain, debug build, loopback): Core

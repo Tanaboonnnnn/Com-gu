@@ -45,7 +45,7 @@ def smoke_archive(name, data):
         else:
             env["PATH"] = os.defpath
         for args, code, stdout, stderr in (
-            (["version"], 0, b"5.0.2\n", b""),
+            (["version"], 0, b"5.0.3\n", b""),
             (["status", "--json"], 1, b"", b"Usage: --profile <path>\n"),
         ):
             result = subprocess.run([exe, *args], cwd=scratch, env=env, stdin=subprocess.DEVNULL,
@@ -90,7 +90,7 @@ def package(platform, binary, out):
     packed = archive.read_bytes()
     for filename, content in [(archive.name, packed), (name, data)]:
         bom.setdefault("components", []).append({
-            "type": "file", "name": filename, "version": "5.0.2",
+            "type": "file", "name": filename, "version": "5.0.3",
             "hashes": [{"alg": "SHA-256", "content": hashlib.sha256(content).hexdigest()}],
         })
     bom["metadata"]["component"]["properties"].extend([
