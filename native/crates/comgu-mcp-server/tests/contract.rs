@@ -564,10 +564,15 @@ fn generic_command_routes_do_not_emulate_v4_fixed_project_tasks() {
         ("job_logs", json!({"job_id": job_id, "cursor": 0})),
         ("cancel_job", json!({"job_id": job_id})),
     ];
-    for path in [server.core_path(), server.gemini_path()] {
+    // Core has a generic command grant; the raw Gemini route is intentionally
+    // NOT an authenticated Gemini command scope, even with all toggles on.
+    for (path, command_allowed) in [(server.core_path(), true), (server.gemini_path(), false)] {
         let listing = post_json(server.port(), &host, &path, &list_body(false));
         let names = tool_names(&listing);
-        assert!(names.iter().any(|name| name == "exec_command"));
+        assert_eq!(
+            names.iter().any(|name| name == "exec_command"),
+            command_allowed
+        );
         for (name, arguments) in &legacy {
             assert!(
                 !names.iter().any(|listed| listed.as_str() == *name),
@@ -580,6 +585,26 @@ fn generic_command_routes_do_not_emulate_v4_fixed_project_tasks() {
             assert_eq!(server.backend.call_count(), 0, "{name} reached backend");
         }
     }
+    let args = json!({"cmd": "fixture"});
+    let raw = post_json(
+        server.port(),
+        &host,
+        &server.gemini_path(),
+        &call_body(json!(5), "exec_command", args.clone()),
+    );
+    assert_eq!(raw.sse_json()["error"]["code"], -32602);
+    assert_eq!(server.backend.call_count(), 0);
+    let core = post_json(
+        server.port(),
+        &host,
+        &server.core_path(),
+        &call_body(json!(6), "exec_command", args),
+    );
+    assert_eq!(
+        core.sse_json()["result"]["content"][0]["text"],
+        "synthetic:exec_command:none"
+    );
+    assert_eq!(server.backend.call_count(), 1);
 }
 
 #[test]

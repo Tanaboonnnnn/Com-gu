@@ -209,6 +209,36 @@ fn authenticated_command_scope_preserves_job_lifetime_across_refresh_but_never_r
             "{names:?}"
         );
         assert_eq!(names.contains(&"observe"), desktop_enabled);
+        // Unlike the raw route above, this OAuth fixture has an actual
+        // in-process Gemini command scope. A generic command grant must
+        // still not expose or emulate fixed project receipts/tasks.
+        let job_id = "00000000-0000-4000-8000-000000000001";
+        let legacy = [
+            (
+                "run_project_task",
+                json!({"task":"test","workspace":"project","request_id":"fixed-qa-01"}),
+            ),
+            ("job_status", json!({"job_id": job_id})),
+            ("job_logs", json!({"job_id": job_id, "cursor": 0})),
+            ("cancel_job", json!({"job_id": job_id})),
+        ];
+        for (name, args) in legacy {
+            assert!(!names.contains(&name), "{name}");
+            let denied = client.mcp(None, &call_body(json!(10), name, args.clone()), &[]);
+            assert_eq!(denied.status, 401);
+            let response = client.mcp(
+                Some(&tokens.access),
+                &call_body(json!(11), name, args),
+                &[],
+            );
+            assert_eq!(response.status, 200);
+            let rpc = response.rpc();
+            assert_eq!(rpc["error"]["code"], -32602, "{name}: {rpc}");
+            assert!(
+                recorded.lock().unwrap().is_empty(),
+                "{name} reached native command backend"
+            );
+        }
         let exec = listing["result"]["tools"]
             .as_array()
             .unwrap()
