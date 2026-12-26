@@ -3628,12 +3628,37 @@ mod tests {
             fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
         }
         let program = normalize_canonical(fs::canonicalize(program).unwrap()).unwrap();
-        assert!(crate::provider_bundle::for_launch(&profile, &program).is_ok());
+        let _lease = crate::provider_bundle::for_launch(&profile, &program).unwrap();
+        let scope =
+            crate::provider_bundle::LaunchScope::new(&profile, std::sync::Arc::default(), None);
+        let explicit = crate::provider_bundle::LaunchScope::new(
+            &profile,
+            std::sync::Arc::new(vec![workspace.clone()]),
+            None,
+        );
+        let saved_but_no_longer_enabled = crate::provider_bundle::LaunchScope::new(
+            &profile,
+            std::sync::Arc::default(),
+            Some(std::sync::Arc::new(OpenAiTunnelSettings::default())),
+        );
+        assert!(
+            saved_but_no_longer_enabled
+                .immediately_before_spawn(&program, || false)
+                .is_err()
+        );
+        assert!(scope.immediately_before_spawn(&program, || false).is_ok());
+        assert!(scope.immediately_before_spawn(&program, || true).is_err());
+        assert!(
+            explicit
+                .immediately_before_spawn(&program, || false)
+                .is_err()
+        );
         Settings::edit(&profile, SettingsEdit::Add(workspace)).unwrap();
         assert!(!crate::provider_bundle::scope_admits(
             &Settings::load(&profile).unwrap(),
             &program
         ));
+        assert!(scope.immediately_before_spawn(&program, || false).is_err());
         assert!(crate::provider_bundle::for_launch(&profile, &program).is_err());
     }
 

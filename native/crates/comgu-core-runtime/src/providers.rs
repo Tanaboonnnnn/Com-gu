@@ -436,6 +436,7 @@ impl OpenAiProvider {
         server: &RunningServer,
         state: &Arc<Mutex<ConnectionsState>>,
         log: &BoundedLog,
+        launch_scope: crate::provider_bundle::LaunchScope,
     ) -> Option<Self> {
         let Some(target) = lane.target(config.surface, server) else {
             update_openai(
@@ -478,14 +479,19 @@ impl OpenAiProvider {
             }
         };
         let start_timeout = Duration::from_millis(config.startup_timeout_ms.max(1));
-        let (guard, client) =
-            match start_openai_child(profile, &plan, &config.extra_env, start_timeout, None) {
-                Ok(pair) => pair,
-                Err(reason) => {
-                    update_openai(lane, state, ConnectionStatus::refused(reason), log);
-                    return None;
-                }
-            };
+        let (guard, client) = match start_openai_child(
+            &launch_scope,
+            &plan,
+            &config.extra_env,
+            start_timeout,
+            None,
+        ) {
+            Ok(pair) => pair,
+            Err(reason) => {
+                update_openai(lane, state, ConnectionStatus::refused(reason), log);
+                return None;
+            }
+        };
         update_openai(lane, state, AWAITING_OPENAI_POLL, log);
         let (sender, receiver) = std::sync::mpsc::channel::<()>();
         let interval = Duration::from_millis(config.watch_interval_ms.max(1));
@@ -517,6 +523,7 @@ impl OpenAiProvider {
                     thread_state,
                     thread_log,
                     thread_health_file,
+                    launch_scope,
                 );
             });
         match spawned {
@@ -615,7 +622,7 @@ fn exit_evidence(guard: &mut ChildGuard, health: &mut OpenAiHealth) -> ExitEvide
 }
 
 fn start_openai_child(
-    profile: &Path,
+    scope: &crate::provider_bundle::LaunchScope,
     plan: &OpenAiLaunchPlan,
     extra_env: &[(String, String)],
     timeout: Duration,
@@ -626,7 +633,11 @@ fn start_openai_child(
     {
         return Err("openai tunnel reconnect cancelled");
     }
-    let helper_lease = crate::provider_bundle::for_launch(profile, Path::new(plan.program()))?;
+    let program = Path::new(plan.program());
+    let helper_lease = crate::provider_bundle::for_launch(&scope.profile, program)?;
+    scope.immediately_before_spawn(program, || {
+        stop.is_some_and(|s| !matches!(s.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)))
+    })?;
     let process = OpenAiProcess::spawn_with_env(plan, extra_env)
         .map_err(|_| "openai tunnel client could not start")?;
     let mut guard = ChildGuard {
@@ -830,6 +841,7 @@ fn watch_openai(
     state: Arc<Mutex<ConnectionsState>>,
     log: BoundedLog,
     health_file: PathBuf,
+    launch_scope: crate::provider_bundle::LaunchScope,
 ) {
     let mut generation_floor = 0;
     let mut retry_available = true;
@@ -877,13 +889,7 @@ fn watch_openai(
             break;
         }
         generation_floor = now_ms();
-        match start_openai_child(
-            health_file.parent().expect("profile-owned health file"),
-            &plan,
-            &extra_env,
-            start_timeout,
-            Some(&stop),
-        ) {
+        match start_openai_child(&launch_scope, &plan, &extra_env, start_timeout, Some(&stop)) {
             Ok((child, client)) => {
                 guard = child;
                 health_client = client;

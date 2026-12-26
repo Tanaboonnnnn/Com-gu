@@ -96,18 +96,73 @@ pub fn installed_openai_setup_helper(saved: Option<&str>) -> Result<Option<PathB
     Ok(Some(path))
 }
 
+fn overlaps(root: &Path, program: &Path) -> bool {
+    is_contained(root, program)
+        || (is_packaged_path(program)
+            && program.parent().is_some_and(|dir| is_contained(dir, root)))
+}
+
 pub(crate) fn scope_admits(settings: &Settings, program: &Path) -> bool {
     let Ok(canonical) = normalized(program) else {
         return false;
     };
     same(program, &canonical)
-        && !settings.approved_roots.iter().any(|root| {
-            is_contained(&root.path, &canonical)
-                || (is_packaged_path(&canonical)
-                    && canonical
-                        .parent()
-                        .is_some_and(|dir| is_contained(dir, &root.path)))
-        })
+        && !settings
+            .approved_roots
+            .iter()
+            .any(|r| overlaps(&r.path, &canonical))
+}
+
+/// The immutable startup roots also include trusted headless programmatic
+/// roots. Disk roots and the saved provider authorization are fresh reads,
+/// not snapshots; a disabled or replaced credential cannot authorize a later
+/// supervised spawn. Explicit programmatic fixture providers have no saved
+/// owner credential to compare, but they do not bypass the folder exclusions.
+pub(crate) struct LaunchScope {
+    pub(crate) profile: PathBuf,
+    runtime_roots: std::sync::Arc<Vec<PathBuf>>,
+    saved: Option<std::sync::Arc<crate::settings::OpenAiTunnelSettings>>,
+}
+
+impl LaunchScope {
+    pub(crate) fn new(
+        profile: &Path,
+        runtime_roots: std::sync::Arc<Vec<PathBuf>>,
+        saved: Option<std::sync::Arc<crate::settings::OpenAiTunnelSettings>>,
+    ) -> Self {
+        Self {
+            profile: profile.to_owned(),
+            runtime_roots,
+            saved,
+        }
+    }
+
+    pub(crate) fn immediately_before_spawn(
+        &self,
+        program: &Path,
+        cancelled: impl FnOnce() -> bool,
+    ) -> Result<(), &'static str> {
+        let settings = Settings::load(&self.profile)
+            .map_err(|_| "openai helper workspace scope unavailable")?;
+        if !scope_admits(&settings, program)
+            || self
+                .runtime_roots
+                .iter()
+                .any(|root| normalized(root).map_or(true, |r| overlaps(&r, program)))
+        {
+            return Err(OVERLAP);
+        }
+        if let Some(old) = &self.saved
+            && (!settings.connections.openai_tunnel
+                || &settings.connection_settings.openai_tunnel != old.as_ref())
+        {
+            return Err("openai saved authorization changed");
+        }
+        if cancelled() {
+            return Err("openai tunnel reconnect cancelled");
+        }
+        Ok(())
+    }
 }
 
 // For the installed bundle, hold all members until the child is stopped.

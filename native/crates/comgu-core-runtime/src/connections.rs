@@ -487,6 +487,7 @@ pub struct ConnectionConfig {
     pub openai_desktop: Option<OpenAiConfig>,
     pub gateway: Option<GeminiGatewayConfig>,
     retained_gateway: bool,
+    retained_openai: [Option<Arc<OpenAiTunnelSettings>>; 2],
     pub enablement: ConnectionEnablement,
     refusals: ConnectionRefusals,
 }
@@ -520,6 +521,7 @@ impl ConnectionConfig {
 
     #[must_use]
     pub fn with_openai(mut self, config: OpenAiConfig) -> Self {
+        self.retained_openai[0] = None;
         self.openai = Some(config);
         self
     }
@@ -528,6 +530,7 @@ impl ConnectionConfig {
     /// The saved settings/UI integration must supply its own admitted ID.
     #[must_use]
     pub fn with_openai_desktop(mut self, config: OpenAiConfig) -> Self {
+        self.retained_openai[1] = None;
         self.openai_desktop = Some(config);
         self
     }
@@ -597,6 +600,11 @@ impl ConnectionConfig {
                         }
                     }
                     config = config.with_openai(openai);
+                    let retained = Arc::new(stored.openai_tunnel.clone());
+                    if config.openai_desktop.is_some() {
+                        config.retained_openai[1] = Some(Arc::clone(&retained));
+                    }
+                    config.retained_openai[0] = Some(retained);
                 }
                 Err(reason) => {
                     config.refusals.openai_tunnel = Some(reason);
@@ -633,6 +641,18 @@ impl ConnectionConfig {
             fallback.retained_gateway
         };
         Self {
+            retained_openai: [
+                if self.openai.is_some() {
+                    self.retained_openai[0].clone()
+                } else {
+                    fallback.retained_openai[0].clone()
+                },
+                if self.openai_desktop.is_some() {
+                    self.retained_openai[1].clone()
+                } else {
+                    fallback.retained_openai[1].clone()
+                },
+            ],
             tailscale: self.tailscale.or(fallback.tailscale),
             zrok: self.zrok.or(fallback.zrok),
             openai: self.openai.or(fallback.openai),
@@ -1023,6 +1043,12 @@ impl ConnectionManager {
     ) -> Self {
         let state = Arc::new(Mutex::new(ConnectionsState::all_not_configured()));
         let enablement = config.enablement;
+        let [core_snapshot, desktop_snapshot] = config.retained_openai;
+        let additional: Vec<_> = owner
+            .into_iter()
+            .flat_map(|(_, roots)| roots.iter().map(|(_, path)| path.clone()))
+            .collect();
+        let workspace_inputs = Arc::new(additional);
         let refusals = config.refusals;
         // An observed loss of a retained Tailscale route retires this
         // lifetime, even if the daemon recovers before the next MCP call.
@@ -1123,9 +1149,19 @@ impl ConnectionManager {
             }
         });
         let openai = match config.openai {
-            Some(config) => {
-                OpenAiProvider::start(OpenAiLane::Core, config, profile, server, &state, log)
-            }
+            Some(config) => OpenAiProvider::start(
+                OpenAiLane::Core,
+                config,
+                profile,
+                server,
+                &state,
+                log,
+                crate::provider_bundle::LaunchScope::new(
+                    profile,
+                    Arc::clone(&workspace_inputs),
+                    core_snapshot,
+                ),
+            ),
             None => {
                 if enablement.openai_tunnel {
                     let status = ConnectionStatus::refused(
@@ -1160,9 +1196,19 @@ impl ConnectionManager {
                 }
                 None
             }
-            (Some(config), None) => {
-                OpenAiProvider::start(OpenAiLane::Desktop, config, profile, server, &state, log)
-            }
+            (Some(config), None) => OpenAiProvider::start(
+                OpenAiLane::Desktop,
+                config,
+                profile,
+                server,
+                &state,
+                log,
+                crate::provider_bundle::LaunchScope::new(
+                    profile,
+                    workspace_inputs,
+                    desktop_snapshot,
+                ),
+            ),
             (None, _) => None,
         };
         let zrok_startup_cleanup_unconfirmed = zrok.is_none()
