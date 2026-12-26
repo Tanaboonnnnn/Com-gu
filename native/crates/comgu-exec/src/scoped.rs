@@ -393,7 +393,17 @@ impl ScopedExecOwner {
             data["exit_code"] = json!(code);
         }
         if let Some(detail) = job.outcome_detail {
-            data["detail"] = json!(detail);
+            // Durable/Activity receipts must never retain echoed stdin. The
+            // same authorized caller can still poll its existing in-memory
+            // terminal for its own bounded, screened result. No observer or
+            // profile-file path can access this view; recheck below.
+            let caller_detail =
+                if !job.state.is_active() && detail.ends_with("; output: [redacted]") {
+                    self.manager.scoped_caller_detail(job_id)
+                } else {
+                    None
+                };
+            data["detail"] = json!(caller_detail.unwrap_or(detail));
         }
         self.check(&request_current)?;
         Ok(ScopedExecReply {

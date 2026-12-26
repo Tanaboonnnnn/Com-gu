@@ -30,6 +30,11 @@ impl ActivityFilter {
     pub fn capture_unavailable(&self) -> bool {
         self.unavailable
     }
+    /// Check the actual profile credential matcher even when a PTY field
+    /// still contains a control sequence that must never be displayed.
+    pub fn matches_configured(&self, raw: &str) -> bool {
+        (self.matches)(raw)
+    }
     pub fn display<'a>(&self, raw: &'a str) -> Cow<'a, str> {
         if (self.matches)(raw) {
             Cow::Borrowed(REDACTED)

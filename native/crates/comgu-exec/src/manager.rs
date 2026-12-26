@@ -180,6 +180,81 @@ struct JobSlot {
     summary: HeadTailBuffer,
 }
 
+// Head/tail reservoirs are bounded by the caller. ConPTY emits a small
+// vocabulary of presentation controls around completely ordinary text. Drop
+// those controls rather than persisting/emitting them or suppressing a whole
+// harmless receipt. Unknown/incomplete sequences, OSC links and clipboard
+// operations are never interpreted or returned.
+fn terminal_text<'a>(
+    raw: &'a str,
+    filter: &comgu_jobs::presentation::ActivityFilter,
+) -> Option<std::borrow::Cow<'a, str>> {
+    use std::borrow::Cow;
+    if !raw.contains('\x1b') {
+        return Some(Cow::Borrowed(raw));
+    }
+    if filter.matches_configured(raw) {
+        return None;
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some((before, tail)) = rest.split_once('\x1b') {
+        out.push_str(before);
+        if let Some(csi) = tail.strip_prefix('[') {
+            let bytes = csi.as_bytes();
+            let end = bytes
+                .iter()
+                .take(65)
+                .position(|b| (0x40..=0x7e).contains(b))?;
+            let args = &bytes[..end];
+            let allowed = match bytes[end] {
+                b'm' | b'H' | b'f' | b'J' | b'K' | b'A' | b'B' | b'C' | b'D' | b'G' | b'X'
+                | b'd' => args
+                    .iter()
+                    .all(|b| b.is_ascii_digit() || *b == b';' || *b == b':'),
+                b'h' | b'l' => [
+                    b"?25".as_slice(),
+                    b"?12",
+                    b"?7",
+                    b"?1",
+                    b"?1049",
+                    b"?2004",
+                    b"?9001",
+                ]
+                .contains(&args),
+                _ => false,
+            };
+            if !allowed {
+                return None;
+            }
+            rest = csi.get(end + 1..)?;
+        } else if let Some(title) = tail
+            .strip_prefix("]0;")
+            .or_else(|| tail.strip_prefix("]2;"))
+        {
+            let end = title
+                .as_bytes()
+                .iter()
+                .take(1025)
+                .position(|b| *b == 7 || *b == 27)?;
+            let label = title.get(..end)?;
+            if label.chars().any(char::is_control)
+                || filter.display(label) == comgu_jobs::presentation::REDACTED
+            {
+                return None;
+            }
+            let stop = title.get(end..)?;
+            rest = stop
+                .strip_prefix('\x07')
+                .or_else(|| stop.strip_prefix("\x1b\\"))?;
+        } else {
+            return None;
+        }
+    }
+    out.push_str(rest);
+    Some(Cow::Owned(out))
+}
+
 fn safe_summary(
     filter: &comgu_jobs::presentation::ActivityFilter,
     buffer: &HeadTailBuffer,
@@ -198,7 +273,12 @@ fn safe_summary(
         );
     }
     let bytes = buffer.to_bytes_with_omission_marker();
-    let text = String::from_utf8_lossy(&bytes);
+    let raw = String::from_utf8_lossy(&bytes);
+    let Some(text) = terminal_text(&raw, filter) else {
+        return comgu_jobs::presentation::REDACTED.into();
+    };
+    // Recheck after normalization: a sensitive value split by color changes
+    // must be recognized as the same value.
     if filter.display(&text) == comgu_jobs::presentation::REDACTED {
         return comgu_jobs::presentation::REDACTED.into();
     }
@@ -794,6 +874,29 @@ impl ExecManager {
 
     pub(crate) fn scoped_job_id(&self, session_id: u32) -> Option<String> {
         self.lookup(i64::from(session_id))?.scoped_job_id.clone()
+    }
+
+    /// Only for an already-authorized caller's live scoped job receipt. This
+    /// view never leaves the existing in-memory session, is never used for
+    /// Activity/persistence, and is unavailable after eviction, restart or
+    /// loss of the owner. Retains the same bounds and credential screening.
+    pub(crate) fn scoped_caller_detail(&self, job_id: &str) -> Option<String> {
+        let session = self.scoped_session_id(job_id)?;
+        let entry = self.lookup(i64::from(session))?;
+        if entry.scoped_job_id.as_deref() != Some(job_id) {
+            return None;
+        }
+        let state = entry.shared.state.lock().ok()?;
+        if !state.scoped_recorded || !matches!(state.status, ExecStatus::Exited(_)) {
+            return None;
+        }
+        let summary = safe_summary(
+            &entry.shared.activity_filter,
+            state.scoped_summary.as_ref()?,
+            false,
+            false,
+        );
+        Some(completion_detail(state.status, &summary))
     }
 
     pub(crate) fn scoped_completion(
@@ -1447,6 +1550,18 @@ pub(crate) fn job_completion(
     cancel_requested: bool,
     summary: &str,
 ) -> JobCompletion {
+    let detail = completion_detail(status, summary);
+    if cancel_requested {
+        return JobCompletion::cancelled(detail);
+    }
+    match status {
+        ExecStatus::Exited(Some(0)) => JobCompletion::succeeded(detail),
+        ExecStatus::Exited(Some(code)) => JobCompletion::failed(format!("exit:{code}"), detail),
+        _ => JobCompletion::failed("exit:unknown", detail),
+    }
+}
+
+fn completion_detail(status: ExecStatus, summary: &str) -> String {
     let code_text = match status {
         ExecStatus::Exited(Some(code)) => format!("exit code: {code}"),
         ExecStatus::Exited(None) | ExecStatus::Unknown => "exit code: unknown".to_owned(),
@@ -1462,14 +1577,7 @@ pub(crate) fn job_completion(
         }
         detail.truncate(end);
     }
-    if cancel_requested {
-        return JobCompletion::cancelled(detail);
-    }
-    match status {
-        ExecStatus::Exited(Some(0)) => JobCompletion::succeeded(detail),
-        ExecStatus::Exited(Some(code)) => JobCompletion::failed(format!("exit:{code}"), detail),
-        _ => JobCompletion::failed("exit:unknown", detail),
-    }
+    detail
 }
 
 /// The job store rejects control characters in outcome text, so terminal
@@ -1593,6 +1701,27 @@ mod tests {
         assert!(txt.contains("bytes omitted"));
         assert!(!txt.contains("one-secret"));
         assert_eq!(safe_summary(&filter, &bounded, true, false), "[redacted]");
+    }
+
+    #[test]
+    fn terminal_decorations_never_emit_controls_or_disclose_split_credentials() {
+        let filter = comgu_jobs::presentation::ActivityFilter::new(|t| t.contains("example-value"));
+        for (raw, want) in [
+            (
+                "\x1b[?25l\x1b[2J\x1b[m\x1b[Hordinary\r\n\x1b[?25h",
+                "ordinary \n",
+            ),
+            ("\x1b]0;Console\x07text", "text"),
+            ("\x1b]2;Console\x1b\\text", "text"),
+            ("example-\x1b[32mvalue", "[redacted]"),
+            ("\x1b]0;password=synthetic\x07text", "[redacted]"),
+            ("\x1b]52;c;data\x07text", "[redacted]"),
+            ("partial\x1b[", "[redacted]"),
+        ] {
+            let mut b = HeadTailBuffer::new(4096);
+            b.push(raw.as_bytes());
+            assert_eq!(safe_summary(&filter, &b, false, false), want);
+        }
     }
 
     #[test]
