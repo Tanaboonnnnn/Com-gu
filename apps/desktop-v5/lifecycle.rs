@@ -789,7 +789,11 @@ impl ActivityField {
         let exec = detail.execution.as_ref()?;
         let text = match self {
             Self::Command if !detail.command_truncated => Some(exec.command.as_str()),
-            Self::CombinedOutput if exec.output_truncated != Some(true) => {
+            Self::CombinedOutput
+                if exec.output_truncated != Some(true)
+                    && exec.output_source
+                        == crate::activity::wire::ActivityOutputSource::RecordedSummary =>
+            {
                 exec.combined_output.as_deref()
             }
             _ => None,

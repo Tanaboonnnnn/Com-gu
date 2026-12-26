@@ -279,6 +279,10 @@ pub struct JobRuntime {
 }
 
 impl JobRuntime {
+    pub fn with_activity_filter(mut self, filter: crate::presentation::ActivityFilter) -> Self {
+        self.activity_outputs.1 = filter;
+        self
+    }
     pub fn activity_outputs(&self) -> crate::activity::OutputRegistry {
         self.activity_outputs.clone()
     }

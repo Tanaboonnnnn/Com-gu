@@ -196,8 +196,9 @@ impl ScopedExecOwner {
             }))
             .map_err(|_| "job request unavailable".to_owned())
         };
-        let safe_cmd = comgu_jobs::presentation::display(&command);
-        let safe_cwd = comgu_jobs::presentation::display(&workdir.display);
+        let filter = self.jobs.activity_outputs().filter();
+        let safe_cmd = filter.display(&command);
+        let safe_cwd = filter.display(&workdir.display);
         let payload = make_payload(&safe_cmd, &safe_cwd)?;
         let legacy_payload = if safe_cmd != command.as_str() || safe_cwd != workdir.display.as_str()
         {

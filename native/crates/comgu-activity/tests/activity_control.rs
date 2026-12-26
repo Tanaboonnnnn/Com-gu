@@ -490,3 +490,47 @@ fn observers_are_weak_runtime_scoped_and_never_invent_rows_or_read_again_after_s
     drop(source);
     assert!(registry.snapshot(&job.id).is_none());
 }
+
+#[test]
+fn capped_historical_command_and_unlabelled_profile_secret_are_not_displayed() {
+    let profile = Scratch::new();
+    let mut store = JobStore::open(&profile.0, Mode::CreateNew).unwrap();
+    let kind = "scoped_exec_command";
+    let capped = "p".repeat(1024);
+    let payload =
+        serde_json::to_vec(&serde_json::json!({"command":capped,"cwd":"public"})).unwrap();
+    let job = submit(&mut store, "old", kind, &payload, 100);
+    let detail = comgu_activity::detail(&profile.0, &job.id).unwrap();
+    assert!(detail.command_truncated);
+    assert_eq!(detail.command, "[redacted]");
+    assert_eq!(detail.execution.unwrap().command, "[redacted]");
+    let job = submit(
+        &mut store,
+        "current",
+        kind,
+        br#"{"command":"echo plain-value","cwd":"here"}"#,
+        101,
+    );
+    let cfg = comgu_jobs::presentation::ActivityFilter::new(|s| s.contains("plain-value"));
+    let reg = comgu_jobs::activity::OutputRegistry::default().with_filter(cfg);
+    let Reply::ActivityDetail(detail) = comgu_activity::handle_with_outputs(
+        &profile.0,
+        &Request::activity_detail(&job.id),
+        Some(&reg),
+    ) else {
+        panic!()
+    };
+    assert_eq!(detail.command, "[redacted]");
+    let Reply::ActivityList(rows) = comgu_activity::handle_with_outputs(
+        &profile.0,
+        &Request::new(Method::ActivityList),
+        Some(&reg),
+    ) else {
+        panic!()
+    };
+    assert!(
+        rows.running
+            .iter()
+            .all(|r| !r.preview.contains("plain-value") && !r.preview.contains("pppppp"))
+    );
+}

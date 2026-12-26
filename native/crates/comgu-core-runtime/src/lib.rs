@@ -518,7 +518,30 @@ impl CoreRuntime {
         roots_config.extend(config.roots.iter().cloned());
         let mut from_disk = settings.connection_config();
         from_disk.refuse_unmigrated(blocked_openai, blocked_zrok);
+        // History must not unlock a vault merely to redact it. If a saved
+        // provider's credential is locked, not admitted, or shadowed by a
+        // different runtime config, we cannot safely compare its plaintext.
+        // Withhold the projection, not authorized tool use or job execution.
+        let hidden_provider = blocked_openai
+            || blocked_zrok
+            || (settings
+                .connection_settings
+                .openai_tunnel
+                .protected_api_key
+                .is_some()
+                && (from_disk.openai.is_none() || config.connections.openai.is_some()))
+            || (settings
+                .connection_settings
+                .zrok2
+                .protected_account_token
+                .is_some()
+                && (from_disk.zrok.is_none() || config.connections.zrok.is_some()));
         let connections = config.connections.merged_with(from_disk);
+        let activity_filter = if hidden_provider {
+            comgu_jobs::presentation::ActivityFilter::new(|_| true)
+        } else {
+            activity_filter(&settings, &connections, &tokens, &control_token)
+        };
         let capabilities = settings.restrict(config.capabilities);
         let runtime_settings = Arc::new(RuntimeSettings {
             roots: roots_config.clone(),
@@ -551,7 +574,7 @@ impl CoreRuntime {
         let (jobs, recovery) =
             JobRuntime::open(&config.profile, mode, config.runtime.clone(), handlers)
                 .map_err(|_| RuntimeError::JobStore)?;
-        let jobs = Arc::new(jobs);
+        let jobs = Arc::new(jobs.with_activity_filter(activity_filter));
         health.jobs_open.store(true, Ordering::Release);
 
         let roots = Arc::new(ApprovedRoots::new());
@@ -1051,6 +1074,47 @@ fn validate_profile(profile: &Path) -> Result<(), RuntimeError> {
         }
     }
     Ok(())
+}
+
+fn activity_filter(
+    settings: &Settings,
+    connections: &ConnectionConfig,
+    routes: &RouteTokens,
+    control: &ControlToken,
+) -> comgu_jobs::presentation::ActivityFilter {
+    let mut literals = vec![
+        control.as_str().to_owned(),
+        routes.core().to_owned(),
+        routes.desktop().to_owned(),
+        routes.gemini().to_owned(),
+    ];
+    for secret in [
+        settings.connection_settings.openai_tunnel.api_key.as_ref(),
+        settings.connection_settings.zrok2.account_token.as_ref(),
+        connections.zrok.as_ref().map(|z| &z.account_token),
+        connections.zrok.as_ref().map(|z| &z.proof_response),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !secret.is_empty() {
+            literals.push(secret.clone());
+        }
+    }
+    let keys = [
+        connections.openai.as_ref(),
+        connections.openai_desktop.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|o| o.api_key.clone())
+    .collect::<Vec<_>>();
+    comgu_jobs::presentation::ActivityFilter::new(move |text| {
+        literals
+            .iter()
+            .any(|s| !s.is_empty() && text.contains(s.as_str()))
+            || keys.iter().any(|k| k.appears_in(text))
+    })
 }
 
 fn load_control_token(profile: &Path) -> Result<ControlToken, RuntimeError> {

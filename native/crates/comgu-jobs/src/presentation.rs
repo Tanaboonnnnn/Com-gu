@@ -2,6 +2,28 @@
 //! command or supply input to a replay. Do not display serialized job payloads.
 use std::borrow::Cow;
 
+/// Profile-local predicate supplied by the Core after it loads its actual
+/// credentials. No globals, persistence, formatting or renderer access.
+#[derive(Clone)]
+pub struct ActivityFilter(std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>);
+impl Default for ActivityFilter {
+    fn default() -> Self {
+        Self::new(|_| false)
+    }
+}
+impl ActivityFilter {
+    pub fn new(known: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(known))
+    }
+    pub fn display<'a>(&self, raw: &'a str) -> Cow<'a, str> {
+        if (self.0)(raw) {
+            Cow::Borrowed(REDACTED)
+        } else {
+            display(raw)
+        }
+    }
+}
+
 pub const REDACTED: &str = "[redacted]";
 
 /// Suppress the entire field, including adjacent values and multiline bodies,
@@ -50,6 +72,9 @@ pub fn sensitive(raw: &str) -> bool {
                 .next()
                 .is_some_and(|authority| authority.contains('@'))
         })
+        // Gemini issues 43 base64url characters for opaque OAuth tokens;
+        // do not rely on a label (or a mixture of letters and numbers).
+        || raw.split(|c:char|!c.is_ascii_alphanumeric() && !matches!(c,'-'|'_')).any(|word|word.len()>=43)
         || raw.contains('\u{1b}')
         || raw.contains('\0')
         || raw
