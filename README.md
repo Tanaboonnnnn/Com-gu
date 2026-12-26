@@ -25,8 +25,8 @@ ComGu 5.0.3 ยังไม่เผยแพร่ ตารางนี้แ�
 
 | Platform | Asset | Notes |
 | --- | --- | --- |
-| **Windows x64** | `ComGu5.msi` | Per-user MSI (`InstallScope="perUser"`, `InstallPrivileges="limited"`) ติดตั้ง `ComGu5Desktop.exe` (แอปเดียวที่ host Core ไว้ในตัว) และ `comgu-cua-driver.exe` (CUA sidecar) ไว้ที่ `%LOCALAPPDATA%\ComGu5NativeProgram` พร้อม OpenAI tunnel helper และไฟล์กำกับ 4 ไฟล์ใน `provider\`; `MajorUpgrade` แทนที่ ComGu 5 รุ่นเก่าที่ใช้ UpgradeCode เดียวกัน; มี Start Menu shortcut และ standard install dialogs; ไม่มี service หรือ elevation |
-| **Ubuntu 24.04 amd64** | `comgu5_5.0.3_amd64.deb` | Package `comgu5` 5.0.3: `/usr/bin/comgu5-desktop` (แอปเดียวที่ host Core ไว้ในตัว), `/usr/bin/comgu-cua-driver` (CUA sidecar), helper และไฟล์กำกับ 4 ไฟล์ใน `/usr/lib/comgu5/provider/`, desktop entry และ copyright; `Depends` รวมไลบรารีของ native roles และ `libsecret-tools` สำหรับคลัง credentials บน Ubuntu |
+| **Windows x64** | `ComGu5.msi` | Per-user MSI (`InstallScope="perUser"`, `InstallPrivileges="limited"`) ติดตั้ง `ComGu5Desktop.exe` (แอปเดียวที่ host Core ไว้ในตัว) และ `comgu-cua-driver.exe` (CUA sidecar) ไว้ที่ `%LOCALAPPDATA%\ComGu5NativeProgram` พร้อม ไฟล์ OpenAI provider รวม 4 ไฟล์ (โปรแกรม 2 ตัว, manifest และ notices)ใน `provider\`; `MajorUpgrade` แทนที่ ComGu 5 รุ่นเก่าที่ใช้ UpgradeCode เดียวกัน; มี Start Menu shortcut และ standard install dialogs; ไม่มี service หรือ elevation |
+| **Ubuntu 24.04 amd64** | `comgu5_5.0.3_amd64.deb` | Package `comgu5` 5.0.3: `/usr/bin/comgu5-desktop` (แอปเดียวที่ host Core ไว้ในตัว), `/usr/bin/comgu-cua-driver` (CUA sidecar), ไฟล์ OpenAI provider รวม 4 ไฟล์ (โปรแกรม 2 ตัว, manifest และ notices)ใน `/usr/lib/comgu5/provider/`, desktop entry และ copyright; `Depends` รวมไลบรารีของ native roles และ `libsecret-tools` สำหรับคลัง credentials บน Ubuntu |
 | **Checksums** | `SHA256SUMS.txt` | SHA-256 ของทุก asset ใน release เดียวกัน — ตรวจก่อนรัน |
 | **SBOM (Windows)** | `comgu5-windows-x64.cdx.json` | CycloneDX-style SBOM พร้อม MSI identity และ MSI authoring source hashes |
 | **SBOM (Linux)** | `comgu5-linux-x64.cdx.json` | CycloneDX-style SBOM พร้อม `.deb` identity และ packaging metadata |
