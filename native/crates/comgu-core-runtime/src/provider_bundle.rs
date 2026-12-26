@@ -102,15 +102,29 @@ fn overlaps(root: &Path, program: &Path) -> bool {
             && program.parent().is_some_and(|dir| is_contained(dir, root)))
 }
 
+pub(crate) fn validate_scope(settings: &Settings, program: &Path) -> Result<(), &'static str> {
+    let canonical = normalized(program).map_err(|_| {
+        if is_packaged_path(program) {
+            INVALID
+        } else {
+            "openai tunnel client could not start"
+        }
+    })?;
+    if !same(program, &canonical) {
+        return Err("openai helper path changed; disable or reconfigure the provider");
+    }
+    if settings
+        .approved_roots
+        .iter()
+        .any(|r| overlaps(&r.path, &canonical))
+    {
+        return Err(OVERLAP);
+    }
+    Ok(())
+}
+
 pub(crate) fn scope_admits(settings: &Settings, program: &Path) -> bool {
-    let Ok(canonical) = normalized(program) else {
-        return false;
-    };
-    same(program, &canonical)
-        && !settings
-            .approved_roots
-            .iter()
-            .any(|r| overlaps(&r.path, &canonical))
+    validate_scope(settings, program).is_ok()
 }
 
 /// The immutable startup roots also include trusted headless programmatic
@@ -144,11 +158,11 @@ impl LaunchScope {
     ) -> Result<(), &'static str> {
         let settings = Settings::load(&self.profile)
             .map_err(|_| "openai helper workspace scope unavailable")?;
-        if !scope_admits(&settings, program)
-            || self
-                .runtime_roots
-                .iter()
-                .any(|root| normalized(root).map_or(true, |r| overlaps(&r, program)))
+        validate_scope(&settings, program)?;
+        if self
+            .runtime_roots
+            .iter()
+            .any(|root| normalized(root).map_or(true, |r| overlaps(&r, program)))
         {
             return Err(OVERLAP);
         }
@@ -304,9 +318,7 @@ pub(crate) fn for_launch(profile: &Path, program: &Path) -> Result<ProviderLease
     // saved pathname merely because it was outside the roots at setup time.
     let settings =
         Settings::load(profile).map_err(|_| "openai helper workspace scope unavailable")?;
-    if !scope_admits(&settings, program) {
-        return Err(OVERLAP);
-    }
+    validate_scope(&settings, program)?;
     if is_packaged_path(program) {
         return package_lease(program);
     }

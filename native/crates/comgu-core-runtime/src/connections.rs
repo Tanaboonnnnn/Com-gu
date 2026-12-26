@@ -587,9 +587,8 @@ impl ConnectionConfig {
                 .as_deref()
                 .filter(|id| !id.is_empty());
             let admitted = openai_from_settings(&stored.openai_tunnel).and_then(|config| {
-                crate::provider_bundle::scope_admits(settings, Path::new(config.binary.path()))
-                    .then_some(config)
-                    .ok_or("openai helper overlaps an approved workspace or its path changed")
+                crate::provider_bundle::validate_scope(settings, Path::new(config.binary.path()))?;
+                Ok(config)
             });
             match admitted {
                 Ok(openai) => {
@@ -914,6 +913,13 @@ fn openai_key_present(stored: &OpenAiTunnelSettings) -> bool {
             .is_some_and(|k| !k.is_empty() && !k.bytes().any(|b| b.is_ascii_control()))
 }
 fn openai_from_settings(stored: &OpenAiTunnelSettings) -> Result<OpenAiConfig, &'static str> {
+    // An absent credential is actionable before probing the helper path. The
+    // endpoint still validates first when configured credentials must unlock.
+    // Keep the wholly empty configuration and missing tunnel-ID diagnoses.
+    if stored.tunnel_id.is_some() && stored.api_key.is_none() && stored.protected_api_key.is_none()
+    {
+        return Err("openai api key is not configured");
+    }
     let (binary, tunnel_id, surface) = openai_endpoint(stored)?;
     let unlocked = stored
         .protected_api_key
