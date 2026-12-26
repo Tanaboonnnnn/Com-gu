@@ -135,7 +135,8 @@ mod tests {
             "Authorization: Bearer abc",
             "key=sk-demo",
             "https://u:p@host/path",
-            "before\n-----BEGIN PRIVATE KEY-----",
+            // Synthetic header only. Never include a real key in a regression fixture.
+            concat!("before\n-----BEGIN ", "PRIVATE KEY", "-----"),
             "AAEEFF012345678901234567890123456789xyz",
         ] {
             assert_eq!(display(raw), REDACTED);

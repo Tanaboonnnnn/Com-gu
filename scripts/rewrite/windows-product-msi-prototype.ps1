@@ -193,7 +193,7 @@ try {
     [void](Hold-Read $pwsh 32MB $heldInputs)
 
     $pin = [ordered]@{
-        'scripts/rewrite/windows-product-desktop-link-only.ps1' = '22a071c0861c102f014ffa4e54a60542183e9173529e73ade43aaa35a38c5823'
+        'scripts/rewrite/windows-product-desktop-link-only.ps1' = 'a3902a9ba17bb53ec3fbdd8f71a0501efe4672e0dcd08823691b5c6c758955a5'
         'scripts/rewrite/stage-openai-provider.py' = 'afce5b8463e95f393d6063292f0cbb9462299822075585a49b86cf7721a4916a'
         'scripts/rewrite/openai-provider-v0012.json' = 'd9799be565c0117aa21cfa41ff427b14b37ed40fefb9d8e48fef8635a0b0dce5'
         'native/packaging/windows-v5/stage_product_payloads.psm1' = '90377675294b27a4370a0cd39f8f5357aceaf873701c11c7a4aa0b977c8c99cb'

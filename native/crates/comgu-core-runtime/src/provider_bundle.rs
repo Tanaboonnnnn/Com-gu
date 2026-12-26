@@ -287,7 +287,13 @@ fn verify_bytes(source: &mut impl Read, size: u64, hash: &str) -> Result<(), &'s
         count += n as u64;
         digest.update(&buf[..n]);
     }
-    if count != size || format!("{:x}", digest.finalize()) != hash {
+    let mut encoded = [0_u8; 64];
+    let hex = b"0123456789abcdef";
+    for (&byte, pair) in digest.finalize().iter().zip(encoded.chunks_exact_mut(2)) {
+        pair[0] = hex[(byte >> 4) as usize];
+        pair[1] = hex[(byte & 0x0f) as usize];
+    }
+    if count != size || encoded.as_slice() != hash.as_bytes() {
         return Err(INVALID);
     }
     Ok(())
