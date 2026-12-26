@@ -2656,7 +2656,12 @@ impl Settings {
                     .map_err(|_| SettingsError::InvalidRoot)?;
                 let root =
                     validate_root(&alias, folder.to_str().ok_or(SettingsError::InvalidRoot)?)?;
-                if root.path.starts_with(profile) || profile.starts_with(&root.path) {
+                // The profile argument may use a short or differently-cased
+                // Windows spelling; compare canonical paths component-wise.
+                let profile = normalize_canonical(
+                    fs::canonicalize(profile).map_err(|_| SettingsError::Unsafe)?,
+                )?;
+                if is_contained(&profile, &root.path) || is_contained(&root.path, &profile) {
                     return Err(SettingsError::InvalidRoot);
                 }
                 roots.push(
