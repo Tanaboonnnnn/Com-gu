@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -18,7 +18,7 @@ function callAs<T>(conversationId: string | null, transportKey: string | null, f
 }
 
 async function fixture(confirm = vi.fn(async () => true)) {
-  const dir = await mkdtemp(path.join(tmpdir(), 'comgu-gpt-jobs-'));
+  const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'comgu-gpt-jobs-')));
   const repo = path.join(dir, 'repo');
   await mkdir(repo);
   await writeFile(path.join(repo, 'package.json'), '{}');

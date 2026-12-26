@@ -17,6 +17,7 @@ import { unifiedExecManager } from './codex/manager.js';
 import { initSecretsPath } from './secrets.js';
 import { flushDurable, initDurableStore } from './durable.js';
 import { configureComputerClipboard, stopComputerHelper } from './computer/index.js';
+import { setGptJobConfirm } from './gpt-job-tools.js';
 import { runShutdownSequence } from './shutdown.js';
 import { windowLayoutForWorkArea } from './window-layout.js';
 import {
@@ -55,6 +56,19 @@ const desktopRuntime = createComGuRuntime(ACTIVE_RUNTIME_PROFILE, {
 configureComputerClipboard({
   readText: () => clipboard.readText(),
   writeText: (text) => clipboard.writeText(text)
+});
+setGptJobConfirm(async (request, signal) => {
+  const answer = await dialog.showMessageBox({
+    type: 'warning',
+    title: 'ComGu',
+    buttons: ['Deny', 'Allow this task'],
+    defaultId: 0,
+    cancelId: 0,
+    message: 'Allow this project task to run in the ComGu Windows sandbox?',
+    detail: `${request.root}: ${request.task}\nThis runs the project's existing script only inside the approved Windows sandbox.`,
+    ...(signal ? { signal } : {})
+  });
+  return answer.response === 1;
 });
 
 let window: BrowserWindow | null = null;

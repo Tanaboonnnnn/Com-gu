@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -18,12 +18,12 @@ let extensions: ReturnType<typeof createGeminiUnifiedTools>;
 let driver: DesktopDriver;
 
 beforeEach(async () => {
-  dir = await mkdtemp(path.join(tmpdir(), 'comgu-parity-'));
+  dir = await realpath(await mkdtemp(path.join(tmpdir(), 'comgu-parity-')));
   const root = { name: 'repo', path: path.join(dir, 'repo') };
   await mkdir(root.path);
   await writeFile(path.join(root.path, 'note.txt'), 'hello\n');
   initConfigPath(dir);
-  await saveConfig({ ...defaultConfig(), roots: [root], readOnly: false });
+  await saveConfig({ ...defaultConfig(), roots: [root], readOnly: false, capabilities: { ...defaultConfig().capabilities, screen: true, control: true, clipboardRead: true, clipboardWrite: true } });
   const window = { id: 7, identity: '123:638090000000000000:456', state: 'foreground', title: 'Demo', process: 'app', x: 0, y: 0, width: 100, height: 100 };
   const screen = { x: 0, y: 0, width: 100, height: 100 };
   driver = {

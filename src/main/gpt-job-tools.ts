@@ -39,29 +39,24 @@ export interface GptJobTools {
   close(): Promise<void>;
 }
 
+type ConfirmHandler = (request: { root: string; task: Task }, signal?: AbortSignal) => Promise<boolean>;
+
 interface Options {
   journal: string;
-  confirm?: (request: { root: string; task: Task }, signal?: AbortSignal) => Promise<boolean>;
+  confirm?: ConfirmHandler;
   runner?: typeof runGeminiProjectTask;
 }
 
-async function nativeConfirm(request: { root: string; task: Task }, signal?: AbortSignal): Promise<boolean> {
-  const { dialog } = await import('electron');
-  const answer = await dialog.showMessageBox({
-    type: 'warning',
-    title: 'ComGu',
-    buttons: ['Deny', 'Allow this task'],
-    defaultId: 0,
-    cancelId: 0,
-    message: 'Allow this project task to run in the ComGu Windows sandbox?',
-    detail: `${request.root}: ${request.task}\nThis runs the project's existing script only inside the approved Windows sandbox.`,
-    ...(signal ? { signal } : {})
-  });
-  return answer.response === 1;
+let confirmHandler: ConfirmHandler | null = null;
+
+/** The desktop entry installs the native approval dialog; the CLI profile leaves it unset and denies. */
+export function setGptJobConfirm(handler: ConfirmHandler | null): void {
+  confirmHandler = handler;
 }
 
 export function createGptJobTools(options: Options): GptJobTools {
-  const confirm = options.confirm ?? nativeConfirm;
+  const confirm: ConfirmHandler = options.confirm ?? (async (request, signal) =>
+    confirmHandler ? confirmHandler(request, signal) : false);
   const runner = options.runner ?? runGeminiProjectTask;
   let registry: ReturnType<typeof createJobRegistry> | undefined;
   let closed = false;
