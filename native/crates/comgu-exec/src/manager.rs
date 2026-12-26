@@ -236,10 +236,10 @@ fn terminal_text<'a>(
                 return None;
             }
             rest = csi.get(end + 1..)?;
-        } else if let Some(title) = tail
-            .strip_prefix("]0;")
-            .or_else(|| tail.strip_prefix("]2;"))
-        {
+        } else {
+            let title = tail
+                .strip_prefix("]0;")
+                .or_else(|| tail.strip_prefix("]2;"))?;
             let end = title
                 .as_bytes()
                 .iter()
@@ -255,8 +255,6 @@ fn terminal_text<'a>(
             rest = stop
                 .strip_prefix('\x07')
                 .or_else(|| stop.strip_prefix("\x1b\\"))?;
-        } else {
-            return None;
         }
     }
     out.push_str(rest);

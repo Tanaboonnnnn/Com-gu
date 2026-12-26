@@ -62,6 +62,9 @@ fn main() -> std::process::ExitCode {
             .and_then(|path| activity::admit_profile(&path).ok()),
         None => None,
     };
+    // Keep established profile startup unchanged. An unadmitted first profile
+    // still requires native qualification; defer only its initial attempt.
+    let wait_for_first_focus = hosted && profile.is_none();
     let state = activity::ActivityState::new(profile);
     let target = state.clone();
     let lifecycle = lifecycle::Lifecycle::new(hosted, move |approval| {
@@ -131,7 +134,7 @@ fn main() -> std::process::ExitCode {
                 return Err(io::Error::other("Local Home cache unavailable").into());
             }
 
-            WebviewWindowBuilder::new(app, "home", WebviewUrl::App("index.html".into()))
+            let home = WebviewWindowBuilder::new(app, "home", WebviewUrl::App("index.html".into()))
                 .title(title)
                 .use_https_scheme(true)
                 // Do not override managed WebView2 settings.
@@ -153,7 +156,23 @@ fn main() -> std::process::ExitCode {
                 })?;
 
             desktop_session::install(app.handle());
-            setup_lifecycle.launch_initial();
+            if wait_for_first_focus {
+                // The native host independently revalidates its current foreground,
+                // ordinary console and installed owner. Window construction alone
+                // is not a foreground observation. Register first so that initial
+                // focus cannot slip between the observation and listener.
+                let focus_lifecycle = setup_lifecycle.clone();
+                home.on_window_event(move |event| {
+                    if matches!(event, tauri::WindowEvent::Focused(true)) {
+                        focus_lifecycle.launch_initial_on_focus();
+                    }
+                });
+                if home.is_focused().unwrap_or(false) {
+                    setup_lifecycle.launch_initial_on_focus();
+                }
+            } else {
+                setup_lifecycle.launch_initial();
+            }
             Ok(())
         })
         .build(tauri::generate_context!());

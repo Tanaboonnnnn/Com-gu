@@ -25,6 +25,11 @@ pub(crate) struct Lifecycle {
         Arc<dyn Fn(Option<comgu_core_runtime::CloudflaredStartApproval>) -> CoreHost + Send + Sync>,
     >,
     close_state: Arc<AtomicU8>,
+    // Initial window events may arrive more than once. An explicit Start
+    // also consumes this one-shot so Stop cannot be undone by a later focus.
+    initial_started: Arc<AtomicBool>,
+    #[cfg(target_os = "windows")]
+    initial_focus_queued: Arc<AtomicBool>,
     // Serializes native consent/dialogs and one explicit hosted zrok action.
     // The ordinary Core slot is not held while waiting for user input.
     hosted_zrok_action: Arc<AtomicBool>,
@@ -32,6 +37,12 @@ pub(crate) struct Lifecycle {
     picker_action: Arc<AtomicBool>,
     candidate_eligibility: Arc<Mutex<Option<CandidateEligibility>>>,
     activity_views: Arc<Mutex<ActivityViews>>,
+}
+
+fn claim_initial_start(started: &AtomicBool) -> bool {
+    started
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
 }
 
 impl Lifecycle {
@@ -46,6 +57,9 @@ impl Lifecycle {
             slot: Arc::default(),
             launch: hosted.then(|| Arc::new(launch) as _),
             close_state: Arc::new(AtomicU8::new(OPEN)),
+            initial_started: Arc::new(AtomicBool::new(false)),
+            #[cfg(target_os = "windows")]
+            initial_focus_queued: Arc::new(AtomicBool::new(false)),
             hosted_zrok_action: Arc::new(AtomicBool::new(false)),
             gemini_desktop_action: Arc::new(AtomicBool::new(false)),
             picker_action: Arc::new(AtomicBool::new(false)),
@@ -66,12 +80,42 @@ impl Lifecycle {
         }
     }
 
+    fn launch_initial_in_slot(&self, slot: &mut Option<CoreHost>) {
+        if let Some(launch) = &self.launch
+            && self.is_open()
+            && claim_initial_start(&self.initial_started)
+        {
+            slot.get_or_insert_with(|| launch(None));
+        }
+    }
+
     pub fn launch_initial(&self) {
-        if let Some(launch) = &self.launch {
-            let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
-            if self.is_open() {
-                slot.get_or_insert_with(|| launch(None));
-            }
+        if self.initial_started.load(Ordering::Acquire) || self.launch.is_none() {
+            return;
+        }
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        self.launch_initial_in_slot(&mut slot);
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn launch_initial_on_focus(&self) {
+        // A native focus callback must never block behind a concurrent
+        // owner Start or settings change waiting for user consent.
+        if self.initial_started.load(Ordering::Acquire) || !self.is_open() {
+            return;
+        }
+        if let Ok(mut slot) = self.slot.try_lock() {
+            self.launch_initial_in_slot(&mut slot);
+        } else if claim_initial_start(&self.initial_focus_queued) {
+            // A concurrent status read must not discard the sole real focus
+            // event. Queue at most one nonblocking fallback. The shared start
+            // path rechecks close/explicit Start under the slot; the native
+            // owner worker still requires its own *current* actual foreground
+            // before Setup, so an earlier focus cannot authorize anything.
+            let lifecycle = self.clone();
+            drop(tauri::async_runtime::spawn_blocking(move || {
+                lifecycle.launch_initial();
+            }));
         }
     }
 
@@ -121,6 +165,7 @@ impl Lifecycle {
             if slot.as_ref().is_some_and(|host| !host.finished()) {
                 return Err("Core is already active.".into());
             }
+            self.initial_started.store(true, Ordering::Release);
             let host = slot.insert(launch(None));
             if !host.wait_ready() {
                 return Err("Core startup could not be confirmed. Check Status.".into());
@@ -2747,5 +2792,20 @@ mod close_tests {
             values,
             ["fixture-url", "fixture-id", "fixture-secret", "fixture-pin"]
         );
+    }
+}
+
+#[cfg(test)]
+mod initial_start_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_start_and_repeated_focus_cannot_claim_a_second_initial_start() {
+        let initial = AtomicBool::new(false);
+        assert!(claim_initial_start(&initial));
+        assert!(!claim_initial_start(&initial));
+        let manual_first = AtomicBool::new(false);
+        manual_first.store(true, Ordering::Release);
+        assert!(!claim_initial_start(&manual_first));
     }
 }

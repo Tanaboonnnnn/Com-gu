@@ -170,10 +170,10 @@ mod platform {
         }
         // A second result (even a locked one), unexpected line or partial
         // output is ambiguous. Do not choose a convenient item.
-        if let Some(last) = lines.next() {
-            if !last.starts_with("schema = ") || lines.next().is_some() {
-                return Err(ERR);
-            }
+        if let Some(last) = lines.next()
+            && (!last.starts_with("schema = ") || lines.next().is_some())
+        {
+            return Err(ERR);
         }
         let key = Zeroizing::new(STANDARD.decode(encoded).map_err(|_| ERR)?);
         if key.len() != 32 {
