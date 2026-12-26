@@ -64,7 +64,8 @@ fn list_orders_running_first_then_history_newest_finished() {
     assert_eq!(list.running[0].state, JobState::Running);
     assert_eq!(list.running[0].preview, "sleep 5");
     assert_eq!(list.running[1].state, JobState::Queued);
-    assert_eq!(list.running[1].preview, "echo queued");
+    // An unrecognized job kind may store non-display internal metadata.
+    assert_eq!(list.running[1].preview, "");
     let history: Vec<&str> = list.history.iter().map(|job| job.id.as_str()).collect();
     assert_eq!(history, ["job-5", "job-4", "job-1"]);
     assert_eq!(list.history[0].state, JobState::Cancelled);

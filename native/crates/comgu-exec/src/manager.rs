@@ -1554,6 +1554,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn transcript_snapshot_does_not_drain_or_publish_partial_sensitive_lines() {
+        let mut buf = HeadTailBuffer::new(4096);
+        buf.push(b"line one\nsecond incomplete");
+        assert_eq!(safe_summary(&buf, false, true), "line one\n");
+        assert_eq!(safe_summary(&buf, false, true), "line one\n");
+        buf.push(b" Authorization: Bearer clipped\n");
+        assert_eq!(safe_summary(&buf, false, false), "[redacted]");
+        let mut bounded = HeadTailBuffer::new(16);
+        bounded.push(b"one-secret-echo-may-span-the-middle");
+        let txt = safe_summary(&bounded, false, false);
+        assert!(txt.contains("bytes omitted"));
+        assert!(!txt.contains("one-secret"));
+        assert_eq!(safe_summary(&bounded, true, false), "[redacted]");
+    }
+
+    #[test]
     fn yield_clamps_match_the_v4_windows() {
         assert_eq!(clamp_exec_yield(None), 10_000);
         assert_eq!(clamp_exec_yield(Some(0)), 250);

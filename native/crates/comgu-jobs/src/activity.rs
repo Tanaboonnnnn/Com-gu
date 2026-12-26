@@ -234,7 +234,7 @@ impl ActivityReader {
                     CASE WHEN json_valid(CAST(payload AS TEXT)) THEN \
                         CASE WHEN json_type(CAST(payload AS TEXT),'$.command')='text' THEN \
                             CAST(json_extract(CAST(payload AS TEXT),'$.command') AS BLOB) ELSE X'' END \
-                    ELSE X'' END ELSE payload END, 1, ?1) FROM main.jobs WHERE state = ?2 \
+                    ELSE X'' END WHEN kind='exec' THEN payload ELSE X'' END, 1, ?1) FROM main.jobs WHERE state = ?2 \
                  ORDER BY created_at DESC, seq DESC LIMIT ?3",
             )
             .map_err(|_| JobError::WrongFormat)?;

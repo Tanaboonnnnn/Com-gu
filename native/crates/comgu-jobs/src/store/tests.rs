@@ -228,6 +228,23 @@ fn idempotency_dedupe_conflict_and_stable_ids_across_reopen() {
     let mut store = JobStore::open(&profile.0, Mode::CreateNew).unwrap();
     let spec = request("key-1", "work", EffectClass::SideEffecting).with_payload(b"one".to_vec());
     let first = store.submit(&spec, 100).unwrap();
+    assert_eq!(
+        store.existing_receipt(&spec).unwrap(),
+        Some(first.job.clone())
+    );
+    assert!(
+        store
+            .existing_receipt(&spec.clone().with_payload(b"different".to_vec()))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .existing_receipt(&request("unseen", "work", EffectClass::SideEffecting))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(store.list(10).unwrap().len(), 1);
     assert!(first.created);
     assert_eq!(first.job.id, "job-1");
     let duplicate = store.submit(&spec, 200).unwrap();
