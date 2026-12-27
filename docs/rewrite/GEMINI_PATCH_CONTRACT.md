@@ -1,5 +1,12 @@
 # Gemini files_patch_v1: v4 contract and native dispatch boundary
 
+> **Superseded (2026-12-27):** `files_patch_v1` and the Gemini-only edit
+> backend were removed. Gemini now uses the shared Core `apply_patch` tool and
+> the same folder/permission grants as ChatGPT; see
+> `docs/rewrite/GEMINI_PARITY.md`. This document remains as the historical
+> record of the v4 contract.
+
+
 Status: **Windows-only production composition candidate, contingent on native root qualification and current owner grant. Linux mutation remains unavailable.**
 Reference: v4.1.7, commit `11bcbf23d30b2332483e78bbcd29b3be6cebdbb6`,
 `src/main/mcp/workspace-edit.ts`, `src/main/text-match.ts`,

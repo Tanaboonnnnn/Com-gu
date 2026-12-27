@@ -16,7 +16,6 @@ const CLOSE_FAILED: u8 = 3;
 // retain a bounded close deadline rather than dropping an owned host.
 const CLOSE_COORDINATION_WAIT: Duration =
     Duration::from_secs(2 * crate::core_host::SHUTDOWN_WAIT.as_secs() + 5);
-const CANDIDATE_ELIGIBILITY_TTL: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
 pub(crate) struct Lifecycle {
@@ -33,9 +32,7 @@ pub(crate) struct Lifecycle {
     // Serializes native consent/dialogs and one explicit hosted zrok action.
     // The ordinary Core slot is not held while waiting for user input.
     hosted_zrok_action: Arc<AtomicBool>,
-    gemini_desktop_action: Arc<AtomicBool>,
     picker_action: Arc<AtomicBool>,
-    candidate_eligibility: Arc<Mutex<Option<CandidateEligibility>>>,
     activity_views: Arc<Mutex<ActivityViews>>,
     checks_active: Arc<AtomicBool>,
 }
@@ -62,9 +59,7 @@ impl Lifecycle {
             #[cfg(target_os = "windows")]
             initial_focus_queued: Arc::new(AtomicBool::new(false)),
             hosted_zrok_action: Arc::new(AtomicBool::new(false)),
-            gemini_desktop_action: Arc::new(AtomicBool::new(false)),
             picker_action: Arc::new(AtomicBool::new(false)),
-            candidate_eligibility: Arc::default(),
             activity_views: Arc::default(),
             checks_active: Arc::default(),
         }
@@ -129,7 +124,6 @@ impl Lifecycle {
     pub(crate) fn can_hide_to_tray(&self) -> bool {
         self.controls().0
             && !self.hosted_zrok_action.load(Ordering::Acquire)
-            && !self.gemini_desktop_action.load(Ordering::Acquire)
             && !self.picker_action.load(Ordering::Acquire)
     }
 
@@ -226,9 +220,7 @@ impl Lifecycle {
 }
 
 use crate::activity::ActivityState;
-use comgu_core_runtime::{
-    ApprovedRoot, HostedZrokOwner, HostedZrokOwnerError, Settings, SettingsEdit,
-};
+use comgu_core_runtime::{HostedZrokOwner, HostedZrokOwnerError, Settings, SettingsEdit};
 use tauri::State;
 
 // A native confirmation belongs to the exact admitted profile and Core
@@ -245,75 +237,7 @@ impl OwnerIdentity {
     }
 }
 
-// UI hints only: no held handles, secrets or native authority are cached.
-// A candidate can be changed only through ShareQualified, which repeats
-// actual qualification under the settings mutation claim. Already-enabled
-// Edit roots are checked live, so saved-but-unavailable status is accurate.
-struct CandidateEligibility {
-    marker: Arc<()>,
-    roots: Vec<ApprovedRoot>,
-    allowed: Vec<bool>,
-    equivalent: Vec<bool>,
-    expires: Instant,
-}
-
-impl CandidateEligibility {
-    fn valid_for(&self, owner: &OwnerIdentity, roots: &[ApprovedRoot], now: Instant) -> bool {
-        Arc::ptr_eq(&self.marker, &owner.marker) && self.roots == roots && now < self.expires
-    }
-}
-
 impl Lifecycle {
-    fn candidate_eligibility(
-        &self,
-        owner: &OwnerIdentity,
-        settings: &Settings,
-    ) -> std::collections::BTreeMap<String, (bool, bool)> {
-        let ceiling = comgu_core_runtime::desktop_capabilities();
-        let Ok(mut cache) = self.candidate_eligibility.try_lock() else {
-            return Default::default(); // concurrent lookup: fail closed, no extra handles
-        };
-        if !cfg!(any(windows, target_os = "linux")) || settings.read_only {
-            *cache = None;
-            return Default::default();
-        }
-        let roots = settings.approved_roots.clone();
-        if !cache
-            .as_ref()
-            .is_some_and(|entry| entry.valid_for(owner, &roots, Instant::now()))
-        {
-            let allowed = roots
-                .iter()
-                .map(|root| {
-                    root.gemini != "edit" && settings.gemini_edit_available(&root.alias, ceiling)
-                })
-                .collect();
-            // A positive hint cannot issue the native one-use receipt.
-            let equivalent = roots
-                .iter()
-                .map(|root| settings.gemini_equivalent_available(&root.alias, ceiling))
-                .collect();
-            *cache = Some(CandidateEligibility {
-                marker: Arc::clone(&owner.marker),
-                roots,
-                allowed,
-                equivalent,
-                expires: Instant::now() + CANDIDATE_ELIGIBILITY_TTL,
-            });
-        }
-        cache
-            .as_ref()
-            .into_iter()
-            .flat_map(|entry| {
-                entry
-                    .roots
-                    .iter()
-                    .zip(entry.allowed.iter().zip(&entry.equivalent))
-            })
-            .map(|(root, (allowed, equivalent))| (root.alias.clone(), (*allowed, *equivalent)))
-            .collect()
-    }
-
     fn begin_picker_action(&self) -> Result<OwnerAction, String> {
         self.require_open()?;
         if self.picker_action.swap(true, Ordering::AcqRel) {
@@ -426,25 +350,6 @@ impl Lifecycle {
         {
             return Err("OpenAI native publication consent missing.".into());
         }
-        if matches!(&edit, SettingsEdit::GeminiDesktopEnabled(true))
-            && (expected.is_none() || !host.desktop_backend_available())
-        {
-            return Err("Gemini Desktop backend unavailable or native consent missing.".into());
-        }
-        if matches!(&edit, SettingsEdit::AddGeminiReadOnly(_)) && expected.is_none() {
-            return Err("Gemini folder picker native owner selection missing.".into());
-        }
-        if matches!(&edit, SettingsEdit::GeminiCommand { enabled: true, .. }) && expected.is_none()
-        {
-            return Err("Gemini project command native owner consent missing.".into());
-        }
-        if let SettingsEdit::GeminiShared { desktop, .. } = &edit
-            && (expected.is_none() || (*desktop && !host.desktop_backend_available()))
-        {
-            return Err(
-                "Gemini shared permission native consent or Desktop backend unavailable.".into(),
-            );
-        }
         self.require_open()?;
         if matches!(&edit, SettingsEdit::ConfigureCloudflared { .. }) {
             let admitted = selection
@@ -519,14 +424,6 @@ impl Lifecycle {
         }
         self.require_open()?;
         Settings::edit(&profile, edit).map_err(|e| e.to_string())
-    }
-
-    fn begin_gemini_desktop_action(&self) -> Result<OwnerAction, String> {
-        self.require_open()?;
-        if self.gemini_desktop_action.swap(true, Ordering::AcqRel) {
-            return Err("Gemini permission action already in progress.".into());
-        }
-        Ok(OwnerAction(Arc::clone(&self.gemini_desktop_action)))
     }
 
     fn begin_hosted_zrok_action(&self) -> Result<OwnerAction, String> {
@@ -643,7 +540,7 @@ const CORE_COPY_DESCRIPTION: &str = "Read, search, view images and edit files in
 const DESKTOP_COPY_NAME: &str = "ComGu Desktop";
 const DESKTOP_COPY_DESCRIPTION: &str = "View and control the active desktop using screenshots, window inspection, foreground mouse and keyboard actions, and clipboard access. Only tools and actions permitted by the current separate ComGu Desktop grants are available.";
 const GEMINI_COPY_NAME: &str = "ComGu Gemini";
-const GEMINI_COPY_DESCRIPTION: &str = "One authenticated Gemini MCP connector for owner-approved workspace files and separately enabled project commands or Desktop automation. Use only the tools available under the current Gemini OAuth pairing and local ComGu permissions.";
+const GEMINI_COPY_DESCRIPTION: &str = "One authenticated Gemini MCP connector with the same approved files, patches, terminal and desktop tools as ComGu Core and Desktop. Use only the tools available under the current Gemini OAuth pairing and local ComGu permissions.";
 
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1509,22 +1406,12 @@ pub async fn folder_list(
         }
         let settings = Settings::load(&profile).map_err(|e| e.to_string())?;
         let setup = settings.setup_availability(&profile);
-        let host_ceiling = comgu_core_runtime::desktop_capabilities();
-        let candidates = lifecycle.candidate_eligibility(&owner, &settings);
         let roots: Vec<_> = settings
             .approved_roots
             .iter()
             .map(|r| {
                 serde_json::json!({
-                    "alias":r.alias, "path":r.path, "chatgpt":r.chatgpt, "gemini":r.gemini,
-                    "gemini_edit_available": if r.gemini == "edit" {
-                        settings.gemini_edit_available(&r.alias, host_ceiling)
-                    } else { candidates.get(&r.alias).is_some_and(|hint| hint.0) },
-                    "gemini_command": r.gemini_command,
-                    "gemini_command_available": settings.gemini_command_available(&r.alias, host_ceiling),
-                    "gemini_command_active": r.gemini_command && settings.gemini_command_active_for(&r.alias, host_ceiling),
-                    "gemini_equivalent_available": candidates.get(&r.alias).is_some_and(|hint| hint.1),
-                    "gemini_equivalent_active": settings.gemini_equivalent_active_for(&r.alias, host_ceiling)
+                    "alias":r.alias, "path":r.path, "chatgpt":r.chatgpt
                 })
             })
             .collect();
@@ -1609,10 +1496,6 @@ pub async fn folder_list(
         }
         Ok(serde_json::json!({
             "roots":roots, "disabled":settings.disabled_permissions,
-            "gemini_edit_backend_supported": cfg!(any(windows, target_os = "linux")),
-            "gemini_folder_add_available": cfg!(windows),
-            "gemini_desktop_enabled":settings.gemini_desktop_enabled,
-            "gemini_desktop_available":owner.desktop_available,
             "hosted_zrok":hosted_zrok,
             "hosted_tailscale":hosted_tailscale,
             "manual_origin":manual_origin,
@@ -1634,8 +1517,6 @@ pub async fn folder_list(
 #[derive(Clone, Copy)]
 enum PickerKind {
     Folder,
-    #[cfg(windows)]
-    GeminiReadFolder,
     OpenAiExecutable,
     CloudflaredExecutable,
 }
@@ -1645,9 +1526,7 @@ fn show_native_picker(
     kind: PickerKind,
 ) -> Result<Option<PathBuf>, String> {
     let (title, accept) = match kind {
-        PickerKind::Folder => ("Share folder with ChatGPT", "Share"),
-        #[cfg(windows)]
-        PickerKind::GeminiReadFolder => ("Approve a folder for Gemini (read and search)", "Share"),
+        PickerKind::Folder => ("Share folder with ChatGPT and Gemini", "Share"),
         PickerKind::OpenAiExecutable => {
             ("Select trusted OpenAI tunnel-client executable", "Select")
         }
@@ -1683,7 +1562,7 @@ fn show_native_picker(
         let _ = accept;
         let picker = rfd::FileDialog::new().set_parent(window).set_title(title);
         Ok(match kind {
-            PickerKind::Folder | PickerKind::GeminiReadFolder => picker.pick_folder(),
+            PickerKind::Folder => picker.pick_folder(),
             PickerKind::OpenAiExecutable | PickerKind::CloudflaredExecutable => {
                 picker.add_filter("Executable", &["exe"]).pick_file()
             }
@@ -2513,272 +2392,16 @@ pub async fn set_read_only(
         .await
 }
 
-// A renderer boolean expresses intent only. Enabling requires fresh native
-// consent from the owner of the same live Core and profile. Disabling does
-// not require another elevated-risk confirmation; it revokes the grant.
-#[tauri::command]
-pub async fn set_gemini_desktop(
-    window: tauri::WebviewWindow,
-    state: State<'_, ActivityState>,
-    lifecycle: State<'_, Lifecycle>,
-    enabled: bool,
-) -> Result<bool, String> {
-    let lifecycle = lifecycle.inner().clone();
-    let state = state.inner().clone();
-    let _action = lifecycle.begin_gemini_desktop_action()?;
-    let owner = Arc::new(lifecycle.owner_identity(&state)?);
-    if enabled {
-        if !owner.desktop_available {
-            return Err("Gemini Desktop backend unavailable.".into());
-        }
-        let check_lifecycle = lifecycle.clone();
-        let check_state = state.clone();
-        let check_owner = Arc::clone(&owner);
-        if !native_owner_dialog(window, "Allow Gemini Full Desktop? / อนุญาต Gemini ควบคุมเดสก์ท็อป?",
-            "Allow an authorized Gemini OAuth client to view and control the entire active desktop, including switching windows, foreground mouse/keyboard and reading or writing the clipboard, within the current local permissions? No background input. This is a separate grant, not a ChatGPT permission. It can expose private on-screen or clipboard data and change other apps. Changing it restarts Core and may require pairing Gemini again. You can revoke it in ComGu at any time.\n\nอนุญาตให้ Gemini ที่ผ่าน OAuth ดูและควบคุมเดสก์ท็อปทั้งหมด รวมถึงสลับหน้าต่าง ใช้เมาส์หรือแป้นพิมพ์บนหน้าต่างเบื้องหน้า และอ่านหรือเขียนคลิปบอร์ด ภายใต้สิทธิ์ในเครื่องปัจจุบันหรือไม่? ไม่อนุญาตการควบคุมเบื้องหลัง เป็นสิทธิ์แยกจาก ChatGPT อาจเห็นข้อมูลส่วนตัวบนหน้าจอหรือคลิปบอร์ดและเปลี่ยนแปลงแอปอื่นได้ การเปลี่ยนสิทธิ์จะรีสตาร์ต Core และอาจต้องจับคู่ Gemini ใหม่ สามารถถอนสิทธิ์ใน ComGu ได้ทุกเมื่อ".into(),
-            OwnerDialogKind::Confirm, move || check_lifecycle.owner_current(&check_state, &check_owner)).await? {
-            return Ok(false);
-        }
-    }
-    tauri::async_runtime::spawn_blocking(move || {
-        lifecycle.apply_for_owner(
-            &state,
-            SettingsEdit::GeminiDesktopEnabled(enabled),
-            Some(&owner),
-        )?;
-        Ok(true)
-    })
-    .await
-    .map_err(|_| "Gemini Desktop permission update failed.".to_owned())?
-}
-
-// Like Full Desktop, project commands are independently owner-approved;
-// the renderer supplies only an alias and requested boolean. The selected
-// root, host ceiling, and owner incarnation are resolved locally.
-#[tauri::command]
-pub async fn set_gemini_command(
-    window: tauri::WebviewWindow,
-    state: State<'_, ActivityState>,
-    lifecycle: State<'_, Lifecycle>,
-    alias: String,
-    enabled: bool,
-) -> Result<bool, String> {
-    let lifecycle = lifecycle.inner().clone();
-    let state = state.inner().clone();
-    // Share the native Gemini-consent action guard with Full Desktop.
-    let _action = lifecycle.begin_gemini_desktop_action()?;
-    let owner = Arc::new(lifecycle.owner_identity(&state)?);
-    let host_ceiling = comgu_core_runtime::desktop_capabilities();
-    let selection = if enabled {
-        let check_owner = Arc::clone(&owner);
-        let check_alias = alias.clone();
-        let selection = tauri::async_runtime::spawn_blocking(move || {
-            let settings = Settings::load(&check_owner.profile)
-                .map_err(|_| "ComGu settings refused.".to_owned())?;
-            settings
-                .gemini_command_selection(&check_alias, host_ceiling)
-                .ok_or_else(|| {
-                    "Gemini project workspace or command backend unavailable.".to_owned()
-                })
-        })
-        .await
-        .map_err(|_| "Could not check the selected workspace.".to_owned())??;
-
-        let check_lifecycle = lifecycle.clone();
-        let check_state = state.clone();
-        let check_owner = Arc::clone(&owner);
-        let description = format!(
-            "Workspace: /{alias} ({})\n\nAllow an authorized Gemini OAuth client to read, write and execute commands within the existing ChatGPT Core confinement for this selected workspace? This is an independent grant, not inherited from Edit. Windows does not confine all reads or network access; Linux does not separately confine GUI or IPC. Commands may modify data or have other side effects. Changing this restarts Core and may require pairing Gemini again. You can revoke this grant at any time.\n\nอนุญาตให้ Gemini ที่ผ่าน OAuth อ่าน เขียน และรันคำสั่งภายใต้การจำกัดสิทธิ์เดิมของ ChatGPT Core สำหรับโฟลเดอร์ที่เลือกนี้หรือไม่? เป็นสิทธิ์แยก ไม่ได้รับจากสิทธิ์แก้ไขโดยอัตโนมัติ Windows ไม่จำกัดการอ่านหรือเครือข่ายทั้งหมด ส่วน Linux ไม่จำกัด GUI หรือ IPC แยกต่างหาก คำสั่งอาจเปลี่ยนแปลงข้อมูลหรือมีผลข้างเคียง การเปลี่ยนสิทธิ์จะรีสตาร์ต Core และอาจต้องจับคู่ Gemini ใหม่ สามารถถอนสิทธิ์ได้ทุกเมื่อ",
-            selection.path().display()
-        );
-        if !native_owner_dialog(
-            window,
-            "Allow Gemini project commands? / อนุญาตคำสั่งโปรเจกต์ Gemini?",
-            description,
-            OwnerDialogKind::Confirm,
-            move || check_lifecycle.owner_current(&check_state, &check_owner),
-        )
-        .await?
-        {
-            return Ok(false);
-        }
-        Some(selection)
-    } else {
-        None
-    };
-    // Re-check the same owner. Settings::edit compares the opaque native
-    // receipt (including the selected physical workspace and material grant)
-    // against actual persisted settings under its mutation claim, not just
-    // the original alias. Revoke carries no receipt and cannot widen rights.
-    tauri::async_runtime::spawn_blocking(move || {
-        lifecycle.apply_for_owner(
-            &state,
-            SettingsEdit::GeminiCommand {
-                alias,
-                enabled,
-                host_ceiling,
-                selection,
-            },
-            Some(&owner),
-        )?;
-        Ok(true)
-    })
-    .await
-    .map_err(|_| "Gemini project command permission update failed.".to_owned())?
-}
-
 #[tauri::command]
 pub async fn folder_share(
     state: State<'_, ActivityState>,
     lifecycle: State<'_, Lifecycle>,
     alias: String,
     chatgpt: bool,
-    gemini: String,
 ) -> Result<(), String> {
     lifecycle
-        .save(
-            &state,
-            // Requalify any new edit promotion under the Settings mutation
-            // claim, against the actual persisted root. UI eligibility is
-            // only an indication, never authority for writing.
-            SettingsEdit::ShareQualified {
-                alias,
-                chatgpt,
-                gemini,
-                host_ceiling: comgu_core_runtime::desktop_capabilities(),
-            },
-        )
+        .save(&state, SettingsEdit::Share { alias, chatgpt })
         .await
-}
-
-// This IPC supplies only intent for an already-approved local workspace.
-// The exact scope, physical root, owner, and permission snapshot are resolved
-// natively. Neither selecting Gemini/Both nor a renderer dialog is authority.
-#[tauri::command]
-pub async fn folder_share_equivalent(
-    window: tauri::WebviewWindow,
-    state: State<'_, ActivityState>,
-    lifecycle: State<'_, Lifecycle>,
-    alias: String,
-    chatgpt: bool,
-) -> Result<bool, String> {
-    let lifecycle = lifecycle.inner().clone();
-    let state = state.inner().clone();
-    let _action = lifecycle.begin_gemini_desktop_action()?;
-    let owner = Arc::new(lifecycle.owner_identity(&state)?);
-    let mut host_ceiling = comgu_core_runtime::desktop_capabilities();
-    if !owner.desktop_available {
-        // Do not represent unavailable native Desktop actions as part of
-        // this approval. An independently saved Desktop grant is untouched.
-        host_ceiling.screen = false;
-        host_ceiling.control = false;
-        host_ceiling.clipboard_read = false;
-        host_ceiling.clipboard_write = false;
-    }
-    let check_owner = Arc::clone(&owner);
-    let check_alias = alias.clone();
-    let selection = tauri::async_runtime::spawn_blocking(move || {
-        let settings = Settings::load(&check_owner.profile)
-            .map_err(|_| "ComGu settings refused.".to_owned())?;
-        settings
-            .gemini_shared_selection(&check_alias, host_ceiling)
-            .ok_or_else(|| {
-                "Gemini shared workspace or native Core capabilities unavailable.".to_owned()
-            })
-    })
-    .await
-    .map_err(|_| "Could not check the selected workspace.".to_owned())??;
-    let caps = selection.capabilities();
-    let labels = |items: &[(&str, bool)]| {
-        items
-            .iter()
-            .filter_map(|(label, enabled)| enabled.then_some(*label))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let core = labels(&[
-        ("browse / ดูรายการ", caps.browse),
-        ("search / ค้นหา", caps.search),
-        ("read files/images / อ่านไฟล์และภาพ", caps.read),
-        ("metadata / ข้อมูลไฟล์", caps.metadata),
-        ("create / สร้าง", caps.create),
-        ("edit / แก้ไข", caps.edit),
-        ("move / ย้าย", caps.move_file),
-        ("delete / ลบ", caps.delete_file),
-        ("terminal commands / รันคำสั่ง", caps.command),
-    ]);
-    let desktop = owner.desktop_available
-        && (caps.screen || caps.control || caps.clipboard_read || caps.clipboard_write);
-    let gui = if desktop {
-        format!(
-            "Separate global Full Desktop grant (NOT limited to this folder): {}. Foreground only; may expose private screen/clipboard contents or modify other apps.
-สิทธิ์เดสก์ท็อปแยกต่างหาก ครอบคลุมทั้งหน้าจอ ไม่จำกัดเฉพาะโฟลเดอร์นี้ อาจเห็นข้อมูลส่วนตัวหรือแก้ไขแอปอื่นได้ ไม่อนุญาตการควบคุมเบื้องหลัง",
-            labels(&[
-                ("view screen / ดูหน้าจอ", caps.screen),
-                ("select windows and control foreground / เลือกและควบคุมหน้าต่างเบื้องหน้า", caps.control),
-                ("read clipboard / อ่านคลิปบอร์ด", caps.clipboard_read),
-                ("write clipboard / เขียนคลิปบอร์ด", caps.clipboard_write),
-            ])
-        )
-    } else {
-        "No additional Full Desktop grant (existing independent choice unchanged).
-ไม่เพิ่มสิทธิ์เดสก์ท็อป คงสิทธิ์ที่อนุญาตไว้แยกต่างหาก"
-            .to_owned()
-    };
-    let command_warning = if caps.command {
-        "
-Terminal confinement is the existing ChatGPT Core policy; Windows does not confine all reads/network, Linux does not separately confine GUI/IPC. Commands can change data.
-การจำกัดคำสั่งเหมือน ChatGPT Core: Windows ไม่จำกัดการอ่านหรือเครือข่ายทั้งหมด Linux ไม่จำกัด GUI/IPC แยกต่างหาก คำสั่งอาจเปลี่ยนข้อมูล"
-    } else {
-        ""
-    };
-    let description = format!(
-        "Approved workspace: /{alias} ({})
-ChatGPT sharing after save: {}
-
-Allow the authorized Gemini OAuth client the listed current ChatGPT Core capabilities on this workspace?
-{core}{command_warning}
-
-{gui}
-
-Unavailable/disabled permissions are not granted; native scope and platform enforcement still apply to every tool call. Changes restart Core and may require pairing Gemini again. You can revoke these permissions in ComGu.
-อนุญาตให้ Gemini ที่ผ่าน OAuth ใช้สิทธิ์ Core ตามรายการในโฟลเดอร์นี้? ไม่อนุญาตสิทธิ์ที่ปิดหรือไม่พร้อม การเปลี่ยนสิทธิ์จะรีสตาร์ต Core และอาจต้องจับคู่ Gemini ใหม่ สามารถถอนสิทธิ์ได้ใน ComGu",
-        selection.path().display(),
-        if chatgpt { "enabled / เปิด" } else { "disabled / ปิด" },
-    );
-    let check_lifecycle = lifecycle.clone();
-    let check_state = state.clone();
-    let check_owner = Arc::clone(&owner);
-    if !native_owner_dialog(
-        window,
-        "Allow Gemini shared Core permissions? / อนุญาตสิทธิ์ร่วม Core ของ Gemini?",
-        description,
-        OwnerDialogKind::Confirm,
-        move || check_lifecycle.owner_current(&check_state, &check_owner),
-    )
-    .await?
-    {
-        return Ok(false);
-    }
-    // The opaque receipt is compared under Settings::edit's existing
-    // mutation claim, and the original owner incarnation is checked under
-    // the lifecycle slot before any state changes or restart.
-    tauri::async_runtime::spawn_blocking(move || {
-        lifecycle.apply_for_owner(
-            &state,
-            SettingsEdit::GeminiShared {
-                alias,
-                chatgpt,
-                host_ceiling,
-                selection,
-                desktop,
-            },
-            Some(&owner),
-        )?;
-        Ok(true)
-    })
-    .await
-    .map_err(|_| "Gemini shared permission update failed.".to_owned())?
 }
 
 #[tauri::command]
@@ -2833,48 +2456,6 @@ pub async fn folder_add(
     })
     .await
     .map_err(|_| "Could not add folder.".to_owned())?
-}
-
-// v4's distinct native Gemini-only picker. Selecting a directory is the
-// explicit owner consent to read/find; broader grants remain separate actions.
-// Nothing in renderer parameters can supply a filesystem path or access mode.
-#[cfg(windows)]
-#[tauri::command]
-pub async fn folder_add_gemini(
-    window: tauri::WebviewWindow,
-    state: State<'_, ActivityState>,
-    lifecycle: State<'_, Lifecycle>,
-) -> Result<bool, String> {
-    if window.label() != "home"
-        || !window.is_focused().unwrap_or(false)
-        || !window
-            .url()
-            .is_ok_and(|url| crate::origin::is_packaged_document(url.as_str()))
-    {
-        return Err("Use the local ComGu window to approve a folder.".into());
-    }
-    let lifecycle = lifecycle.inner().clone();
-    let state = state.inner().clone();
-    let action = Arc::new(lifecycle.begin_picker_action()?);
-    let owner = Arc::new(lifecycle.owner_identity(&state)?);
-    let Some(path) = native_picker(
-        window,
-        lifecycle.clone(),
-        state.clone(),
-        Arc::clone(&owner),
-        Arc::clone(&action),
-        PickerKind::GeminiReadFolder,
-    )
-    .await?
-    else {
-        return Ok(false);
-    };
-    tauri::async_runtime::spawn_blocking(move || {
-        lifecycle.apply_for_owner(&state, SettingsEdit::AddGeminiReadOnly(path), Some(&owner))?;
-        Ok(true)
-    })
-    .await
-    .map_err(|_| "Could not add Gemini folder.".to_owned())?
 }
 
 #[cfg(test)]
@@ -2937,38 +2518,6 @@ mod close_tests {
     }
 
     #[test]
-    fn gemini_desktop_owner_consent_refuses_client_only_and_changed_incarnation() {
-        let state = ActivityState::new(Some(PathBuf::from("fixture-comgu5")));
-        let lifecycle = Lifecycle::new(false, |_| {
-            panic!("client-only Desktop must not launch Core")
-        });
-        assert!(lifecycle.owner_identity(&state).is_err());
-        let active = lifecycle.begin_gemini_desktop_action().unwrap();
-        assert!(lifecycle.begin_gemini_desktop_action().is_err());
-        drop(active);
-        let expected = OwnerIdentity {
-            profile: PathBuf::from("fixture-comgu5"),
-            marker: Arc::new(()),
-            desktop_available: true,
-        };
-        assert!(expected.matches(&expected.profile, &expected.marker));
-        assert!(!expected.matches(&expected.profile, &Arc::new(())));
-        assert!(!expected.matches(&PathBuf::from("other-comgu5"), &expected.marker));
-        assert!(!lifecycle.owner_current(&state, &expected));
-        assert!(
-            lifecycle
-                .apply_for_owner(
-                    &state,
-                    SettingsEdit::GeminiDesktopEnabled(true),
-                    Some(&expected)
-                )
-                .is_err()
-        );
-        assert!(lifecycle.close_with_timeout(Duration::ZERO));
-        assert!(lifecycle.begin_gemini_desktop_action().is_err());
-    }
-
-    #[test]
     fn close_waits_for_inflight_slot_and_busy_never_grants_controls() {
         let lifecycle = Lifecycle::new(true, |_| panic!("closing Desktop must not launch Core"));
         let worker = lifecycle.clone();
@@ -2987,48 +2536,6 @@ mod close_tests {
         assert!(lifecycle.close_with_timeout(Duration::from_secs(2)));
         handle.join().unwrap();
         assert_eq!(lifecycle.controls_with_busy(), (false, false, false));
-    }
-
-    #[test]
-    fn edit_candidate_hint_expires_and_is_bound_to_exact_owner_and_roots() {
-        let owner = OwnerIdentity {
-            profile: PathBuf::from("fixture-comgu5"),
-            marker: Arc::new(()),
-            desktop_available: false,
-        };
-        let root = ApprovedRoot {
-            alias: "project".into(),
-            path: PathBuf::from("fixture-root"),
-            chatgpt: true,
-            gemini: "read".into(),
-            gemini_command: false,
-            gemini_command_identity: None,
-            gemini_full_grant: None,
-        };
-        let now = Instant::now();
-        let entry = CandidateEligibility {
-            marker: Arc::clone(&owner.marker),
-            roots: vec![root.clone()],
-            allowed: vec![true],
-            equivalent: vec![true],
-            expires: now + CANDIDATE_ELIGIBILITY_TTL,
-        };
-        assert!(entry.valid_for(&owner, std::slice::from_ref(&root), now));
-        assert!(!entry.valid_for(
-            &owner,
-            std::slice::from_ref(&root),
-            now + CANDIDATE_ELIGIBILITY_TTL
-        ));
-        let different = ApprovedRoot {
-            path: PathBuf::from("replacement"),
-            ..root.clone()
-        };
-        assert!(!entry.valid_for(&owner, &[different], now));
-        let new_owner = OwnerIdentity {
-            marker: Arc::new(()),
-            ..owner
-        };
-        assert!(!entry.valid_for(&new_owner, &[root], now));
     }
 
     #[test]

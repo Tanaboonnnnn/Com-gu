@@ -471,7 +471,13 @@ fn gemini_combined_path_serves_core_tools_and_desktop_seam() {
     let listed = server.post(&gemini, &list_body(false));
     assert_eq!(
         tool_names(&listed),
-        ["read", "view_image", "apply_patch", "observe", "computer"]
+        [
+            "read",
+            "view_image",
+            "apply_patch",
+            "exec_command",
+            "write_stdin"
+        ]
     );
 
     // Core tools on the combined path reach the real File engine.
@@ -506,9 +512,9 @@ fn gemini_combined_path_serves_core_tools_and_desktop_seam() {
         b"updated\nbeta\ngamma\n"
     );
 
-    // This plain raw fixture has no explicitly owner-approved authenticated
-    // command service. Command capability bits alone must not register or
-    // dispatch terminal tools over a Gemini path token.
+    // Command tools share the Core grant and dispatch to the same backend;
+    // this fixture has no process engine wired, so they refuse with the
+    // fixed unavailable message rather than an unknown-tool error.
     for (id, tool, arguments) in [
         (
             json!(8),
@@ -520,12 +526,17 @@ fn gemini_combined_path_serves_core_tools_and_desktop_seam() {
         let response = server.post(&gemini, &call_body(id, tool, arguments));
         assert_eq!(response.status, 200);
         let rpc = response.sse_json();
-        assert_eq!(rpc["error"]["code"], -32602, "{tool}: {rpc}");
-        assert_eq!(rpc["error"]["message"], format!("Tool {tool} not found"));
+        assert_eq!(rpc["result"]["isError"], true, "{tool}: {rpc}");
+        assert_eq!(
+            rpc["result"]["content"][0]["text"],
+            format!(
+                "TOOL_UNAVAILABLE: {tool} is not available in this native Core build: no process engine is wired."
+            )
+        );
     }
 
-    // Desktop tools are listed but return TOOL_UNAVAILABLE until the CUA
-    // adapter is wired.
+    // No desktop backend is wired in this fixture, so the combined surface
+    // lists no Desktop tools and refuses them as unknown tools.
     for (id, tool, arguments) in [
         (json!(2), "observe", json!({ "what": "windows" })),
         (
@@ -536,13 +547,8 @@ fn gemini_combined_path_serves_core_tools_and_desktop_seam() {
     ] {
         let response = server.post(&gemini, &call_body(id, tool, arguments));
         let rpc = response.sse_json();
-        assert_eq!(rpc["result"]["isError"], true, "{tool}: {rpc}");
-        assert_eq!(
-            rpc["result"]["content"][0]["text"],
-            format!(
-                "TOOL_UNAVAILABLE: {tool} is not available in this native build: no desktop driver is wired."
-            )
-        );
+        assert_eq!(rpc["error"]["code"], -32602, "{tool}: {rpc}");
+        assert_eq!(rpc["error"]["message"], format!("Tool {tool} not found"));
     }
 
     // session and agents stay unknown on the combined path too.

@@ -23,7 +23,6 @@ fn retired_chatgpt_core_refuses_old_access_before_drain_and_restores_only_on_res
         SettingsEdit::Share {
             alias: "project".into(),
             chatgpt: true,
-            gemini: "read".into(),
         },
     )
     .unwrap();
@@ -99,23 +98,46 @@ fn retired_chatgpt_core_refuses_old_access_before_drain_and_restores_only_on_res
     }
     assert!(!scratch.path.join("project/denied.txt").exists());
     assert_eq!(std::fs::read(&file).unwrap(), b"ordinary private fixture\n");
-    // Gemini read grant is independent of the retired ChatGPT command scope.
+    // Gemini shares the same Core authority as ChatGPT: the retired grant
+    // refuses it too, and only a restart re-admits the new owner epoch.
     let port = runtime.mcp_port().unwrap();
     let gemini = url_path(runtime.gemini_url().unwrap(), port);
-    let approved = post_json(
+    let refused = post_json(
         port,
         gemini,
-        &call_body(json!(2), "read", json!({"paths":["a.txt"]})),
+        &call_body(json!(2), "read", json!({"paths":["/project/a.txt"]})),
     )
     .rpc();
-    assert!(approved.to_string().contains("ordinary private fixture"));
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    assert_eq!(
+        refused["result"]["content"][0]["text"],
+        comgu_files::OWNER_AUTHORITY_REVOKED
+    );
+    assert!(!refused.to_string().contains("ordinary private fixture"));
     let tokens = runtime.route_tokens().clone();
     runtime.shutdown();
     let lease = ProfileLease::try_acquire(&profile).unwrap();
     let next = CoreRuntime::start(CoreRuntimeConfig::new(&profile), lease).unwrap();
     assert_eq!(tokens.core(), next.route_tokens().core());
-    assert_eq!(tokens.gemini(), next.route_tokens().gemini());
+    assert_eq!(tokens.desktop(), next.route_tokens().desktop());
+    // The Gemini route token is derived from the shared grant, so the new
+    // owner epoch rotates it while Core/Desktop route identities stay.
+    assert_ne!(tokens.gemini(), next.route_tokens().gemini());
     assert!(read(&next).to_string().contains("ordinary private fixture"));
+    let port = next.mcp_port().unwrap();
+    let old_gemini = post_json(
+        port,
+        &format!("/mcp/gemini/{}", tokens.gemini()),
+        &call_body(json!(3), "read", json!({"paths":["/project/a.txt"]})),
+    );
+    assert_eq!(old_gemini.status, 404);
+    let approved = post_json(
+        port,
+        url_path(next.gemini_url().unwrap(), port),
+        &call_body(json!(4), "read", json!({"paths":["/project/a.txt"]})),
+    )
+    .rpc();
+    assert!(approved.to_string().contains("ordinary private fixture"));
     next.shutdown();
 }
 

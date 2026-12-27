@@ -119,10 +119,10 @@ confirmation refused; tokens never appear in logs or state plaintext.
 - A live Gemini/Google OAuth client, real Google callback, or real account.
 - Real Tailscale Serve/Funnel or zrok2 reservation/route proof against the
   public internet; only loopback Host/Origin/proof simulation.
-- Desktop extended tools through the gateway: the Core runtime proxy forwards
-  to the Core MCP server's Gemini combined surface, but the Desktop tools
-  (`observe`/`computer`) still use the default `UnavailableDesktopBackend`
-  seam until a desktop backend is wired.
+- Real Desktop input/screenshot through the gateway on a live account: the
+  proxy forwards to the Gemini combined surface, which uses the same shared
+  Desktop backend and permissions as ChatGPT; only synthetic native tests
+  cover it.
 - Windows ACL verification on a second user account; macOS/Linux local runs
   (covered only by the hosted probe).
 - v4 profile import or migration (cut by owner decision; v5 is a clean

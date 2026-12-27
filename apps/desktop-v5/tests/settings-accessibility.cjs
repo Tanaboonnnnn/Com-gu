@@ -22,14 +22,14 @@ async function setup(t, firstRun = false, stopped = false, options = {}) {
   const dom = new JSDOM(asset('index.html'), { runScripts: 'outside-only', pretendToBeVisual: true });
   t.after(async () => { await settle(); dom.window.close(); });
   const w = dom.window, d = w.document, calls = [];
-  const root = { alias: 'demo', path: '/demo', chatgpt: true, gemini: 'off', ...options.root };
+  const root = { alias: 'demo', path: '/demo', chatgpt: true, ...options.root };
   const roots = firstRun ? [] : [root];
   let owned = !stopped, revision = 0, resolveAdd;
   const responses = {
     core_status: () => ({ owned, can_start: !owned, core: stopped ? 'not_connected' : 'running', admitted: true, profile: 'fixture' }),
     tools_state: () => ({ surfaces: [{ surface: 'core', capabilities: {} }] }),
     settings_summary: () => ({ profile: 'fixture', read_only: options.readOnly ?? false, approved_roots: roots.filter(r => r.chatgpt), connections: {} }),
-    folder_list: () => ({ roots, gemini_edit_backend_supported: false, ...options.editor }),
+    folder_list: () => ({ roots, ...options.editor }),
     connections_state: () => ({ channels: [] }),
     desktop_display_preferences:()=>({locale:"en",theme:"dark"}),
     set_desktop_display_preferences:({locale,theme})=>({locale,theme}),
@@ -39,7 +39,7 @@ async function setup(t, firstRun = false, stopped = false, options = {}) {
     owner_run_checks:()=>({checked_at_ms:1,checks:[]}),
     activity_list: () => ({ running: [], history: [], revision: ++revision }),
     folder_add: () => new Promise(resolve => { resolveAdd = resolve; }),
-    folder_share: ({ gemini }) => { root.gemini = gemini; },
+    folder_share: ({ chatgpt }) => { root.chatgpt = chatgpt; },
     ...options.responses,
   };
   w.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
@@ -90,13 +90,13 @@ test('telemetry polls preserve rename draft/focus, but loss of ownership revokes
   assert.equal(calls.filter(c=>['folder_add','folder_rename','folder_share'].includes(c.command)).length,0);
 });
 
-test('arrow navigation is scoped to the page buttons and leaves Gemini permissions alone', async t => {
+test('arrow navigation is scoped to the page buttons and leaves shared folder controls alone', async t => {
   const { d, w, calls } = await setup(t);
   const press = (el, key, params) => el.dispatchEvent(new w.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...params }));
   const page = () => d.querySelector('[aria-current=page]').dataset.page;
-  const mode = d.querySelector('#folders-body [data-focus=gemini-demo]');
-  assert.deepEqual(Array.from(mode.options, o => o.value), ['off', 'read']);
-  press(mode, 'ArrowRight');
+  const toggle = d.querySelector('#folders-body [data-focus=root-enabled-toggle-demo]');
+  assert.equal(toggle.checked, true);
+  press(toggle, 'ArrowRight');
   press(d.querySelector('[role=switch]'), 'ArrowLeft');
   assert.equal(page(), 'home');
   const nav = d.querySelector('.nav-btn[data-page=home]');
@@ -151,13 +151,13 @@ test('fresh setup points to the actionable Core step before the disabled folder 
   assert.ok(!calls.some(({command}) => command === 'core_start'));
 });
 
-test('owner wizard counts a Gemini-only grant from the authenticated folder editor', async t => {
-  const { d, w } = await setup(t, false, false, { root: { chatgpt: false, gemini: 'read' } });
+test('owner wizard counts shared folders from the authenticated folder editor', async t => {
+  const { d } = await setup(t, false, false, { root: { chatgpt: true } });
   d.querySelector('.nav-btn[data-page=connections]').click();
   await settle();
   assert.equal(d.querySelector('#setup-route'),null);
   assert.match(d.querySelector('#geminiScope').textContent,/demo/);
-  assert.equal(d.querySelector('#wizard [data-step=folder]').classList.contains('is-done'),false);
+  assert.equal(d.querySelector('#wizard [data-step=folder]').classList.contains('is-done'),true);
 });
 
 test('failed rename preserves unsaved alias and focus for the same grant, no automatic retry', async t => {
@@ -379,9 +379,9 @@ test('an interrupted rename cannot restore editable draft after Core ownership i
   assert.equal(calls.filter(c => c.command === 'folder_rename').length, 1);
 });
 
-test('Gemini labels describe the actual read-only ceiling in both locales and retain saved edit mode', async t => {
+test('Gemini connector shows shared parity copy in both locales and the actual surface tools', async t => {
   const { d, w, calls } = await setup(t, false, false, {
-    root: { gemini: 'edit' },
+    root: { chatgpt: true },
     responses: {
       connections_state: () => ({ channels: [{ channel: 'gemini_gateway', state: 'listening',
         detail: 'Fixture listening', request_seen: false }] }),
@@ -390,45 +390,28 @@ test('Gemini labels describe the actual read-only ceiling in both locales and re
           tools: ['read', 'find'].map(name => ({ name, live: true })) }] }),
     },
   });
-  const mode = () => d.querySelector('#folders-body [data-focus=gemini-demo]');
   const nav = async page => {
     d.querySelector('.nav-btn[data-page=' + page + ']').click();
     await settle();
   };
   for (const [lang, words] of [
-    ['en', { saved: /Edit \(saved\)/, limit: /writes are unavailable/, scope: /Read-only files/,
-      desc: /No live edit tool is reported.*Image-file viewing not reported live.*Project command tools not reported live/ }],
-    ['th', { saved: /แก้ไข \(สิทธิ์เดิม\)/, limit: /เขียนไฟล์ผ่าน Gemini ไม่ได้/, scope: /ไฟล์แบบอ่านอย่างเดียว/,
-      desc: /ยังไม่รายงานเครื่องมือแก้ไขที่ใช้งานได้.*ยังไม่รายงานเครื่องมือเปิดไฟล์รูปภาพที่ใช้งานได้.*ยังไม่รายงานเครื่องมือรันคำสั่งในโครงการที่ใช้งานได้/ }],
+    ['en', { desc: /same Core and Desktop tools as ChatGPT/, tag: /Same tools as ChatGPT/ }],
+    ['th', { desc: /เครื่องมือ Core และ Desktop ชุดเดียวกับ ChatGPT/, tag: /เครื่องมือเดียวกับ ChatGPT/ }],
   ]) {
     const locale = d.querySelector('#locale-select');
     locale.value = lang;
     locale.dispatchEvent(new w.Event('change'));await settle();
-    await nav('home');
-    assert.equal(mode().value, 'edit');
-    assert.match(mode().selectedOptions[0].textContent, words.saved);
-    assert.match(d.getElementById(mode().getAttribute('aria-describedby')).textContent, words.limit);
     await nav('connections'); chooseRoute(d,'zrok2');
     const setup = d.querySelector('#setup-body').textContent;
-    assert.match(setup, words.scope);
     assert.match(setup, words.desc);
-    assert.doesNotMatch(setup, /combined Core \+ Desktop|รวม Core \+ Desktop/);
+    assert.match(setup, words.tag);
+    assert.match(d.querySelector('#geminiScope').textContent, /demo/);
     await nav('home');
     d.querySelector('[data-surface=gemini]').click();
     assert.match(d.querySelector('#tools-list').textContent, words.desc);
     assert.deepEqual([...d.querySelectorAll('#tools-list .tool-name')].map(n => n.textContent), ['read', 'find']);
     assert.ok(!calls.some(c => c.command === 'folder_share' || c.command === 'set_permission'));
   }
-
-  await nav('home');
-  mode().value = 'read';
-  mode().dispatchEvent(new w.Event('change'));
-  await settle();
-  assert.equal(mode().value, 'read');
-  assert.deepEqual([...mode().options].map(o => o.value), ['off','read']);
-  const shares = calls.filter(c => c.command === 'folder_share');
-  assert.equal(shares.length, 1);
-  assert.equal(shares[0].args.gemini, 'read');
 });
 
 test('saved routing can be enabled or disabled only with owner confirmation and valid setup', async t => {
@@ -621,110 +604,35 @@ test('Tailscale observer setup hides when owner private storage is unavailable',
   assert.ok(!calls.some(c=>c.command==='configure_tailscale_observer'));
 });
 
-test('only a locally qualified root offers explicit Gemini edit and labels restored tools truthfully', async t => {
-  let toolReported = null, imageReported = false;
-  const options = {
-    root: { gemini: 'read', gemini_edit_available: true },
-    editor: { gemini_edit_backend_supported: true },
+test('shared folder toggle grants and revokes ChatGPT and Gemini together', async t => {
+  let shared = true;
+  const { d, w, calls } = await setup(t, false, false, {
+    root: { chatgpt: true },
     responses: {
-      tools_state: () => ({ surfaces: [
-        { surface: 'core', capabilities: {} },
-        { surface: 'gemini', server_name: 'fixture_gemini',
-          capabilities: { read: true, search: true, edit: Boolean(toolReported) },
-          tools: ['read','find', ...(imageReported ? ['view_image'] : []), ...(toolReported ? [toolReported] : [])].map(name => ({name, live:true})) },
-      ] }),
-      connections_state: () => ({ channels: [{ channel: 'gemini_gateway', state: 'listening',
-        detail: 'Fixture listening', request_seen: false }] }),
+      folder_list: () => ({ roots: [{ alias: 'demo', path: '/demo', chatgpt: shared }] }),
+      folder_share: ({ alias, chatgpt }) => { assert.equal(alias, 'demo'); shared = chatgpt; },
     },
-  };
-  const { d, w, calls, poll } = await setup(t, false, false, options);
-  const mode = () => d.querySelector('#folders-body [data-focus=gemini-demo]');
-  const nav = async page => {
-    d.querySelector('.nav-btn[data-page=' + page + ']').click();
-    await settle();
-  };
-  assert.deepEqual([...mode().options].map(o => o.value), ['off','read','edit']);
-  assert.equal(mode().value, 'read');
-  assert.match(d.getElementById(mode().getAttribute('aria-describedby')).textContent,
-    /recently qualified for explicit scoped text edits/);
-  assert.ok(!calls.some(c => c.command === 'folder_share'));
-
-  // An explicit edit promotion invokes only the existing owner command.
-  mode().value = 'edit';
-  mode().dispatchEvent(new w.Event('change'));
-  await settle();
-  assert.equal(mode().value, 'edit');
+  });
+  const toggle = () => d.querySelector('#folders-body [data-focus=root-enabled-toggle-demo]');
+  assert.equal(toggle().checked, true);
+  assert.equal(toggle().getAttribute('aria-label'), 'ChatGPT & Gemini /demo');
+  assert.equal(d.querySelector('.root-gemini-toggle'), null);
+  assert.equal(d.querySelector('#folders-body select'), null);
+  toggle().click(); await settle();
+  assert.equal(shared, false);
   assert.equal(calls.filter(c => c.command === 'folder_share').length, 1);
-  assert.equal(calls.find(c => c.command === 'folder_share').args.gemini, 'edit');
-  assert.match(d.getElementById(mode().getAttribute('aria-describedby')).textContent, /Saved Edit grant/);
-
-  await nav('connections'); chooseRoute(d,'zrok2');
-  assert.match(d.querySelector('#setup-body').textContent, /not reported live/);
-  assert.doesNotMatch(d.querySelector('#setup-body').textContent, /Scoped edits reported/);
-  // Only the actual Gemini projection (not the ChatGPT tool list) can
-  // establish which edit or image tool is live. Generic patch is now
-  // intentionally scoped to existing-file updates on authorized folders.
-  toolReported = 'generic_unrecognized_patch';
-  await poll();
-  assert.doesNotMatch(d.querySelector('#setup-body').textContent, /Scoped edits reported/);
-  assert.match(d.querySelector('#setup-body').textContent, /No live Gemini edit tool/);
-  imageReported = true;
-  await poll();
-  assert.match(d.querySelector('#setup-body').textContent, /Core reports view_image for approved image files/);
-  toolReported = 'apply_patch';
-  await poll();
-  assert.match(d.querySelector('#setup-body').textContent, /Scoped edits reported/);
-  assert.match(d.querySelector('#setup-body').textContent, /live scoped existing-file edit tools: apply_patch/);
-  assert.doesNotMatch(d.querySelector('#setup-body').textContent, /files_patch_v1/);
-  toolReported = 'files_patch_v1';
-  await poll();
-  assert.match(d.querySelector('#setup-body').textContent, /Scoped edits reported/);
-  assert.match(d.querySelector('#setup-body').textContent, /live scoped existing-file edit tools: files_patch_v1/);
-  assert.match(d.querySelector('#setup-body').textContent, /Each request still requires authorization/);
-  await nav('home');
-  d.querySelector('[data-surface=gemini]').click();
-  assert.deepEqual([...d.querySelectorAll('#tools-list .tool-name')].map(n => n.textContent), ['read','find','view_image','files_patch_v1']);
-
-  const locale = d.querySelector('#locale-select');
-  locale.value = 'th';
-  locale.dispatchEvent(new w.Event('change'));await settle();
-  await nav('home');
-  assert.match(d.getElementById(mode().getAttribute('aria-describedby')).textContent, /บันทึกสิทธิ์แก้ไขแล้ว/);
-  await nav('connections'); chooseRoute(d,'zrok2');
-  assert.match(d.querySelector('#setup-body').textContent, /มีรายงานสิทธิ์แก้ไขแบบจำกัด/);
-  assert.match(d.querySelector('#setup-body').textContent, /Core รายงานเครื่องมือแก้ไขไฟล์เดิมแบบจำกัด: files_patch_v1/);
-  assert.equal(calls.filter(c => c.command === 'folder_share').length, 1);
-
-  // A global read-only update must fail closed even if stale eligibility
-  // and live-tool fields are still present from earlier state.
-  options.readOnly = true;
-  await nav('home'); await poll();
-  assert.equal(mode().value, 'edit');
-  assert.match(mode().selectedOptions[0].textContent, /สิทธิ์เดิม/);
-  await nav('connections'); chooseRoute(d,'zrok2');
-  assert.doesNotMatch(d.querySelector('#setup-body').textContent, /มีรายงานสิทธิ์แก้ไขแบบจำกัด/);
-});
-
-test('unqualified Windows, unsupported platform, and read-only roots never offer a new edit grant', async t => {
-  for (const options of [
-    {root: { gemini: 'read', gemini_edit_available: false }, editor: {gemini_edit_backend_supported:true}},
-    {root: { gemini: 'read', gemini_edit_available: true }, editor: {gemini_edit_backend_supported:false}},
-    {root: { gemini: 'read', gemini_edit_available: true }, editor: {gemini_edit_backend_supported:true}, readOnly:true},
-  ]) {
-    const {d, w, calls} = await setup(t, false, false, options);
-    const mode = d.querySelector('#folders-body [data-focus=gemini-demo]');
-    assert.deepEqual([...mode.options].map(o => o.value), ['off','read']);
-    mode.value = 'edit';
-    mode.dispatchEvent(new w.Event('change'));
-    await settle();
-    assert.ok(!calls.some(c => c.command === 'folder_share'));
-  }
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c => c.command === 'folder_share').args)), { alias: 'demo', chatgpt: false });
+  assert.equal(toggle().checked, false);
+  toggle().click(); await settle();
+  assert.equal(shared, true);
+  assert.equal(toggle().checked, true);
+  assert.equal(calls.filter(c => c.command === 'folder_share').length, 2);
 });
 
 test('hosted zrok2 actions require reported owner support and never receive pairing credentials', async t => {
   const status = {available:true,saved_ready:false,proof_ready:false,paired:false,resumable:false};
-  const roots = [{alias:'gemini-project',path:'/fixture/gemini-project',chatgpt:false,gemini:'read'},
-    {alias:'other',path:'/fixture/other',chatgpt:true,gemini:'off'}];
+  const roots = [{alias:'gemini-project',path:'/fixture/gemini-project',chatgpt:true},
+    {alias:'other',path:'/fixture/other',chatgpt:false}];
   let allow = false;
   const {d,w,calls,poll,revoke} = await setup(t,false,false,{responses:{
     folder_list:()=>({roots,hosted_zrok:status}),
@@ -797,7 +705,7 @@ test('saved zrok address can be verified from Connect Gemini without retyping or
   const hosted={available:true,saved_route:true,startup_approved:false,saved_ready:false,proof_ready:false,
     paired:true,resumable:false,busy:false};
   const {d,calls,poll}=await setup(t,false,false,{responses:{
-    folder_list:()=>({roots:[{alias:'work',path:'/work',gemini:'read'}],hosted_zrok:hosted}),
+    folder_list:()=>({roots:[{alias:'work',path:'/work',chatgpt:true}],hosted_zrok:hosted}),
     connect_hosted_zrok:()=>false, // owner declined the native reproof
   }});
   d.querySelector('nav [data-page=connections]').click();await settle();
@@ -819,7 +727,7 @@ test('saved zrok address can be verified from Connect Gemini without retyping or
 
 test('hosted zrok2 owner UI cannot widen a selected Gemini root or invent readiness when unavailable', async t => {
   const status={available:false,saved_ready:false,proof_ready:false,paired:false,resumable:false};
-  const roots=[{alias:'one',path:'/fixture/one',chatgpt:false,gemini:'read'}];
+  const roots=[{alias:'one',path:'/fixture/one',chatgpt:true}];
   const {d,calls,poll}=await setup(t,false,false,{responses:{
     folder_list:()=>({roots,hosted_zrok:status}),
     stop_hosted_zrok:()=>true,
@@ -834,7 +742,7 @@ test('hosted zrok2 owner UI cannot widen a selected Gemini root or invent readin
   stop.click(); await settle();
   assert.equal(calls.filter(c=>c.command==='stop_hosted_zrok').length,1);
   status.available=true;
-  roots.push({alias:'two',path:'/fixture/two',chatgpt:false,gemini:'edit'});
+  roots.push({alias:'two',path:'/fixture/two',chatgpt:true});
   await poll();
   const primary=d.querySelector('[data-zrok-hosted-setup] select[name=primary]');
   assert.deepEqual([...primary.options].map(o=>o.value), ['one','two']);
@@ -843,7 +751,7 @@ test('hosted zrok2 owner UI cannot widen a selected Gemini root or invent readin
 
 test('hosted route refusal does not open browser, retry proof, or echo arbitrary IPC diagnostics', async t => {
   const status={available:true,saved_ready:false,proof_ready:false,paired:false,resumable:false};
-  const roots=[{alias:'project',path:'/fixture/project',chatgpt:false,gemini:'read'}];
+  const roots=[{alias:'project',path:'/fixture/project',chatgpt:true}];
   let response='The zrok provider showed an interstitial; route remains closed.';
   const {d,w,calls}=await setup(t,false,false,{responses:{
     folder_list:()=>({roots,hosted_zrok:status}),
@@ -871,105 +779,45 @@ test('hosted route refusal does not open browser, retry proof, or echo arbitrary
 });
 
 
-test('Gemini Full Desktop uses explicit separate owner opt-in, exact live tools, and permits revocation without backend', async t => {
-  let saved = false, available = true, consent = false;
-  let names = ['read', 'find', 'observe', 'computer'];
-  let rights = {screen:true,control:true,clipboard_read:true,clipboard_write:true};
-  const options = {responses:{
-    folder_list: () => ({roots:[], gemini_desktop_enabled:saved, gemini_desktop_available:available}),
-    tools_state: () => ({surfaces:[
-      {surface:'core',capabilities:{},tools:[]},
-      {surface:'desktop',capabilities:rights,tools:[{name:'observe',live:true},{name:'computer',live:true}]},
-      {surface:'gemini',capabilities:{read:true,search:true,...rights},tools:names.map(name=>({name,live:true}))},
-    ]}),
-    set_gemini_desktop: ({enabled}) => {
-      if (enabled && !consent) return false;
-      saved = enabled;
-      return true;
-    },
-  }};
-  const {d,w,calls,poll,revoke} = await setup(t,false,false,options);
-  const nav = async page => { d.querySelector('.nav-btn[data-page='+page+']').click(); await settle(); };
-  const toggle = page => d.querySelector('[data-focus=gemini-desktop-'+page+']');
-  const status = page => d.getElementById('gemini-desktop-status-'+page).textContent;
-  assert.equal(toggle('home').getAttribute('aria-checked'),'false');
-  assert.equal(toggle('home').disabled,false);
-  assert.match(status('home'), /Off · no saved Gemini Desktop grant/);
-  assert.equal(d.querySelector('#setup-advanced > summary').getAttribute('aria-label'),'Advanced — method, program, startup');
-  const disclosure=d.getElementById('gemini-desktop-note-home').closest('details');
-  assert.ok(disclosure);assert.equal(disclosure.open,false);
-  assert.equal(disclosure.querySelector('summary').contains(d.getElementById('gemini-desktop-note-home')),false);
-  assert.equal(disclosure.querySelector('summary').contains(d.getElementById('gemini-desktop-status-home')),true);
-  assert.match(d.getElementById('gemini-desktop-note-home').textContent,/entire desktop.*switching windows.*clipboard.*pairing again.*revoke/i);
-  assert.ok(!calls.some(c => c.command === 'set_gemini_desktop'));
-  await nav('home');
+test('Gemini surface reuses the shared Core and Desktop permissions without a separate grant', async t => {
+  const rights = { screen: true, control: true, clipboard_read: true, clipboard_write: false };
+  const { d, calls } = await setup(t, false, false, { responses: {
+    tools_state: () => ({ surfaces: [
+      { surface: 'core', capabilities: { read: true, search: true }, tools: [{ name: 'read', live: true }, { name: 'find', live: true }] },
+      { surface: 'desktop', capabilities: rights, tools: [{ name: 'observe', live: true }, { name: 'computer', live: true }] },
+      { surface: 'gemini', capabilities: { read: true, search: true, ...rights },
+        tools: ['read','find','observe','computer'].map(name => ({ name, live: true })) },
+    ] }),
+  } });
+  assert.equal(d.querySelector('[data-focus^=gemini-desktop-]'), null);
+  assert.equal(d.querySelector('#perms-body .owner-scope'), null);
+  d.querySelector('.nav-btn[data-page=connections]').click(); await settle();
+  assert.equal(d.querySelector('#native-gemini-details .owner-scope'), null);
+  d.querySelector('.nav-btn[data-page=home]').click(); await settle();
   d.querySelector('[data-surface=gemini]').click();
-  assert.doesNotMatch(d.querySelector('#tools-list').textContent,/Core reports authorized Desktop tools/);
-  assert.equal(d.querySelector('[data-focus=tool-control]').getAttribute('aria-pressed'),'false');
-
-  await nav('home'); toggle('home').focus(); toggle('home').click(); await settle();
-  assert.equal(saved,false); // native confirmation refused
-  assert.equal(toggle('home').getAttribute('aria-checked'),'false');
-  assert.equal(d.activeElement,toggle('home'));
-  await nav('connections'); chooseRoute(d,'zrok2');
-  assert.equal(toggle('connections').getAttribute('aria-checked'),'false');
-  consent=true;
-  names=['read','find','screenshot','click']; // generic tools are not Gemini's actual wire contract
-  toggle('connections').click(); await settle();
-  assert.equal(saved,true);
-  assert.equal(toggle('connections').getAttribute('aria-checked'),'true');
-  assert.match(status('connections'), /Saved on · no authorized Desktop tools reported/);
-  assert.doesNotMatch(status('connections'), /Core reports authorized Desktop tools/);
-
-  names=['read','find','observe','computer'];
-  rights={screen:true,control:true,clipboard_read:true,clipboard_write:false};
-  await poll();
-  assert.match(status('connections'), /Core reports authorized Desktop tools: observe \(screen viewing\), computer \(foreground mouse and keyboard\), computer \(clipboard read\)/);
-  assert.doesNotMatch(status('connections'),/clipboard write/);
-  assert.match(status('connections'),/not proof of a live Gemini client connection/);
-  await nav('home');
-  assert.match(d.querySelector('#tools-list').textContent,/Core reports authorized Desktop tools/);
-  assert.equal(d.querySelector('[data-focus=tool-control]').getAttribute('aria-pressed'),'true');
-  assert.equal(d.querySelector('[data-focus=tool-control]').disabled,true);
-  assert.equal(d.querySelector('[data-focus=tool-clipboard_write]').getAttribute('aria-pressed'),'false');
-  const locale=d.querySelector('#locale-select');
-  locale.value='th'; locale.dispatchEvent(new w.Event('change'));await settle();
-  await nav('connections'); chooseRoute(d,'zrok2');
-  assert.match(status('connections'), /Core รายงานเครื่องมือ Desktop ที่อนุญาต/);
-  assert.match(d.getElementById('gemini-desktop-note-connections').textContent,/เดสก์ท็อปทั้งหมด.*สลับหน้าต่าง.*จับคู่ใหม่.*ถอนสิทธิ์/);
-
-  available=false; await poll();
-  assert.equal(toggle('connections').disabled,false); // saved grant can always be revoked
-  assert.doesNotMatch(status('connections'),/Core รายงานเครื่องมือ Desktop ที่อนุญาต/);
-  assert.match(status('connections'),/ยังไม่มีระบบ Desktop/);
-  toggle('connections').click(); await settle();
-  assert.equal(saved,false);
-  assert.equal(toggle('connections').getAttribute('aria-checked'),'false');
-  assert.equal(toggle('connections').disabled,true);
-  assert.deepEqual(calls.filter(c=>c.command==='set_gemini_desktop').map(c=>JSON.stringify(c.args)),
-    ['{"enabled":true}','{"enabled":true}','{"enabled":false}']);
-  assert.ok(!calls.some(c=>['folder_share','set_permission','set_read_only'].includes(c.command)));
-  revoke(); await poll();
-  assert.equal(toggle('connections'),null);
+  assert.deepEqual([...d.querySelectorAll('#tools-list .tool-name')].map(n => n.textContent), ['read','find','observe','computer']);
+  assert.equal(d.querySelector('[data-focus=tool-screen]').getAttribute('aria-pressed'), 'true');
+  assert.equal(d.querySelector('[data-focus=tool-control]').getAttribute('aria-pressed'), 'true');
+  assert.equal(d.querySelector('[data-focus=tool-clipboard_write]').getAttribute('aria-pressed'), 'false');
+  assert.ok(!calls.some(c => ['set_gemini_desktop','set_gemini_command','folder_share_equivalent'].includes(c.command)));
 });
-
 
 test('transient owner folder-list errors keep authenticated summary and last owner grants disabled; confirmed loss clears private roots', async t => {
   let owned=true, ownerBusy=false, fail=null;
-  const roots=[{alias:'gemini-private',path:'/fixture/gemini-private',chatgpt:false,gemini:'read',gemini_edit_available:true}];
+  const roots=[{alias:'gemini-private',path:'/fixture/gemini-private',chatgpt:true}];
   const {d,poll,calls}=await setup(t,false,false,{responses:{
     core_status:()=>({owned,owner_busy:ownerBusy,can_start:false,core:'running',admitted:true,profile:'fixture'}),
     settings_summary:()=>({profile:'fixture',read_only:false,approved_roots:[],connections:{}}),
-    folder_list:()=>{if(fail) throw fail;return {roots,gemini_edit_backend_supported:true,gemini_desktop_enabled:true,gemini_desktop_available:true};},
+    folder_list:()=>{if(fail) throw fail;return {roots};},
   }});
   const folders=()=>d.querySelector('#folders-body');
+  const toggle=()=>folders().querySelector('input[type=checkbox]');
   assert.match(folders().textContent,/gemini-private/);
-  assert.equal(folders().querySelector('select').disabled,false);
+  assert.equal(toggle().disabled,false);
   fail='Core is busy.'; await poll();
   assert.match(folders().textContent,/gemini-private/);
   assert.match(folders().textContent,/last reported folders and grants, with editing disabled/);
-  assert.equal(folders().querySelector('select').disabled,true);
-  assert.equal(d.querySelector('[data-focus=gemini-desktop-home]').disabled,true);
+  assert.equal(toggle().disabled,true);
   assert.ok(![...folders().querySelectorAll('button')].some(b=>!b.disabled));
   d.querySelector('.nav-btn[data-page=connections]').click();d.querySelector('#setup-advanced').open=true; await settle();
   assert.match(d.querySelector('#settings-body').textContent,/fixture/);
@@ -977,20 +825,19 @@ test('transient owner folder-list errors keep authenticated summary and last own
   d.querySelector('.nav-btn[data-page=home]').click(); await settle();
   owned=false;ownerBusy=true;await poll();
   assert.match(folders().textContent,/gemini-private/);
-  assert.equal(folders().querySelector('select').disabled,true);
+  assert.equal(toggle().disabled,true);
   ownerBusy=false;await poll();
   assert.doesNotMatch(folders().textContent,/gemini-private/);
-  assert.equal(folders().querySelector('select'),null);
-  assert.equal(d.querySelector('[data-focus=gemini-desktop-home]'),null);
+  assert.equal(toggle(),null);
   owned=true;fail=null;await poll();
   assert.match(folders().textContent,/gemini-private/);
-  assert.equal(folders().querySelector('select').disabled,false);
-  assert.ok(!calls.some(c=>['folder_share','set_gemini_desktop'].includes(c.command)));
+  assert.equal(toggle().disabled,false);
+  assert.ok(!calls.some(c=>c.command==='folder_share'));
 });
 
 test('poll waits for fresh Core authority and discards delayed owner lists across Stop', async t => {
   let owned=true, core='running', delayCore=false, delayFolder=false, releaseCore, releaseFolder;
-  const privateRoots=[{alias:'gemini-private',path:'/private-fixture',chatgpt:false,gemini:'read'}];
+  const privateRoots=[{alias:'gemini-private',path:'/private-fixture',chatgpt:true}];
   const report=()=>({owned,owner_busy:false,can_start:!owned,core,admitted:true,profile:'fixture'});
   const {d,poll,calls}=await setup(t,false,false,{responses:{
     core_status:()=> delayCore ? new Promise(resolve=>{releaseCore=resolve;}) : report(),
@@ -1014,7 +861,7 @@ test('poll waits for fresh Core authority and discards delayed owner lists acros
   assert.doesNotMatch(folders().textContent,/gemini-private/);
   delayFolder=false;releaseFolder({roots:privateRoots});await settle();
   assert.doesNotMatch(folders().textContent,/gemini-private/);
-  assert.equal(folders().querySelector('select'),null);
+  assert.equal(folders().querySelector('input[type=checkbox]'),null);
   assert.equal(calls.filter(c=>c.command==='core_stop').length,1);
 });
 
@@ -1079,7 +926,7 @@ test('read-only Home revokes an active mixed Desktop group and never enables a d
   assert.equal(calls.filter(c=>c.command==='set_permission').length,1);
 });
 
-test('read-only Tools permit screen and clipboard-read revocation only under actual non-Gemini owner authority', async t => {
+test('read-only Tools permit screen and clipboard-read revocation only under the current owner surface', async t => {
   const {d,w,calls,poll,revoke}=await setup(t,false,false,readOnlyDesktopOptions());
   d.querySelector('.nav-btn[data-page=home]').click();await settle();
   const surface=id=>d.querySelector('[data-surface='+id+']');
@@ -1101,7 +948,9 @@ test('read-only Tools permit screen and clipboard-read revocation only under act
   assert.equal(chip('clipboard_read').disabled,false);
   const prior=chip('clipboard_read');
   surface('gemini').click();
-  assert.ok([...d.querySelectorAll('#caps-list button')].every(button=>button.disabled));
+  assert.equal(chip('screen').disabled,true);
+  assert.equal(chip('clipboard_read').disabled,false);
+  assert.equal(chip('control').disabled,true);
   dispatched(prior); // detached Desktop chip cannot act on Gemini page
   assert.equal(calls.filter(c=>c.command==='set_permission').length,1);
   surface('desktop').click();
@@ -1195,7 +1044,7 @@ for (const [lane, command, failStatus] of [
   test(`owner setting reconciliation keeps power locked during concurrent render: ${lane}`, async t => {
     let holdActivity=false, releaseActivity, statusMode='ready', resolveStatus, rejectStatus;
     const report={owned:true,owner_busy:false,can_start:false,core:'running',admitted:true,profile:'fixture'};
-    const roots=[{alias:'demo',path:'/fixture/demo',chatgpt:true,gemini:'read'}];
+    const roots=[{alias:'demo',path:'/fixture/demo',chatgpt:true}];
     const saved={oai_tunnel:{enabled:false,saved_ready:false},tailscale:{enabled:false,saved_ready:false}};
     const hosted={available:true,saved_ready:false,proof_ready:false,paired:false,resumable:false};
     const {d,w,calls,poll}=await setup(t,false,false,{responses:{
@@ -1271,69 +1120,21 @@ for (const [lane, command, failStatus] of [
   });
 }
 
-test('Gemini project commands are independent owner opt-in, no inheritance from Edit, and revoke under read-only', async t => {
-  const root = { alias:'workspace', path:'/fixture/workspace', chatgpt:true, gemini:'edit',
-    gemini_edit_available:true, gemini_command:false, gemini_command_available:true, gemini_command_active:false };
-  let readOnly=false, allow=false, reported=false, names=['exec_command','write_stdin'];
-  const {d,w,calls,poll,revoke} = await setup(t,false,false,{ responses:{
-    folder_list:()=>({roots:[root],gemini_edit_backend_supported:true}),
-    settings_summary:()=>({profile:'fixture',read_only:readOnly,approved_roots:[root],connections:{}}),
-    tools_state:()=>({surfaces:[{surface:'core',capabilities:{command:true},tools:names.map(name=>({name,live:true}))},
-      {surface:'gemini',capabilities:{read:true,edit:true,command:reported},tools:names.map(name=>({name,live:true}))}]}),
-    set_gemini_command:({alias,enabled})=>{
-      assert.equal(alias,'workspace');
-      if(enabled&&!allow)return false;
-      root.gemini_command=enabled;
-      root.gemini_command_active=enabled;
-      return true;
-    },
+test('Gemini surface lists shared command tools without a separate folder command grant', async t => {
+  const root = { alias:'workspace', path:'/fixture/workspace', chatgpt:true };
+  const {d,calls} = await setup(t,false,false,{ responses:{
+    folder_list:()=>({roots:[root]}),
+    settings_summary:()=>({profile:'fixture',read_only:false,approved_roots:[root],connections:{}}),
+    tools_state:()=>({surfaces:[
+      {surface:'core',capabilities:{command:true},tools:['exec_command','write_stdin'].map(name=>({name,live:true}))},
+      {surface:'gemini',capabilities:{read:true,command:true},tools:['exec_command','write_stdin'].map(name=>({name,live:true}))}]}),
   }});
-  const nav=async page=>{d.querySelector('.nav-btn[data-page='+page+']').click();await settle();};
-  const toggle=()=>d.querySelector('.panel.is-active [data-focus=gemini-command-workspace]');
-  const note=()=>d.getElementById(toggle().getAttribute('aria-describedby')).textContent;
-  assert.equal(toggle().getAttribute('aria-pressed'),'false');
-  assert.equal(toggle().disabled,false);
-  assert.match(note(),/separate.*read.*write.*execute.*Windows.*network.*Linux.*IPC/is);
+  assert.equal(d.querySelector('[data-focus^=gemini-command-]'), null);
+  assert.equal(d.querySelector('.gemini-grant-note'), null);
+  d.querySelector('[data-surface=gemini]').click();
+  assert.deepEqual([...d.querySelectorAll('#tools-list .tool-name')].map(n=>n.textContent), ['exec_command','write_stdin']);
+  assert.equal(d.querySelector('[data-focus=tool-command]').getAttribute('aria-pressed'), 'true');
   assert.ok(!calls.some(c=>c.command==='set_gemini_command'));
-  toggle().focus(); toggle().click(); await settle();
-  assert.equal(root.gemini_command,false);
-  assert.equal(toggle().getAttribute('aria-pressed'),'false');
-  await nav('connections'); chooseRoute(d,'zrok2');
-  assert.doesNotMatch(d.querySelector('#setup-body').textContent,/Core reports project command tools/);
-  allow=true;
-  await nav('home');
-  toggle().click();await settle();
-  assert.equal(root.gemini_command,true);
-  assert.equal(toggle().getAttribute('aria-pressed'),'true');
-  assert.match(note(),/Saved on/);
-  await nav('connections'); chooseRoute(d,'zrok2');
-  // Core tools alone cannot prove live Gemini commands.
-  assert.doesNotMatch(d.querySelector('#setup-body').textContent,/Core reports project command tools/);
-  reported=true;await poll();
-  assert.match(d.querySelector('#setup-body').textContent,/Core reports project command tools: exec_command, write_stdin/);
-  // A persisted opt-in whose physical root no longer qualifies is not a live command grant.
-  root.gemini_command_active=false;await poll();
-  assert.doesNotMatch(d.querySelector('#setup-body').textContent,/Core reports project command tools/);
-  await nav('home');
-  assert.match(note(),/Saved on · not currently qualified.*workspace changed/);
-  assert.equal(toggle().disabled,false);
-  root.gemini_command_active=true;await poll();
-  await nav('connections'); chooseRoute(d,'zrok2');
-  names=['terminal','shell'];await poll();
-  assert.doesNotMatch(d.querySelector('#setup-body').textContent,/Core reports project command tools/);
-  const locale=d.querySelector('#locale-select');locale.value='th';locale.dispatchEvent(new w.Event('change'));await settle();
-  await nav('home');
-  assert.match(note(),/สิทธิ์แยก.*อ่าน.*เขียน.*รัน.*Windows.*เครือข่าย.*Linux.*IPC/s);
-  readOnly=true;root.gemini_command_available=false;root.gemini_command_active=false;await poll();
-  assert.equal(toggle().disabled,false); // retained grant always revocable
-  toggle().click();await settle();
-  assert.equal(root.gemini_command,false);
-  assert.equal(toggle().disabled,true); // cannot enable under read-only
-  toggle().click();await settle();
-  assert.deepEqual(calls.filter(c=>c.command==='set_gemini_command').map(c=>JSON.stringify(c.args)),
-    ['{"alias":"workspace","enabled":true}','{"alias":"workspace","enabled":true}','{"alias":"workspace","enabled":false}']);
-  revoke();await poll();
-  assert.ok(!toggle()||toggle().disabled);
 });
 
 test('manual origin setup submits only native owner intent; details and disable are explicit', async t => {
@@ -1411,56 +1212,37 @@ test('v4 three-tab Home is the single tool inventory and version opens existing 
   assert.ok(!calls.some(c=>c.command==='update_install'));
 });
 
-test('compact sharing only widens through explicit native full grant and preserves custom scope', async t => {
-  const root={alias:'demo',path:'/demo',chatgpt:true,gemini:'off',gemini_command:false,gemini_equivalent_available:true,gemini_equivalent_active:false};
-  let approve=false;
-  const {d,w,calls,poll}=await setup(t,false,false,{responses:{
-    settings_summary:()=>({profile:'fixture',read_only:false,approved_roots:[root],connections:{}}),
-    folder_list:()=>({roots:[{...root}],gemini_edit_backend_supported:true}),
-    folder_share_equivalent:({alias,chatgpt})=>{
-      assert.equal(alias,'demo');
-      if (!approve) return false;
-      root.chatgpt=chatgpt;root.gemini='full';root.gemini_equivalent_active=true;return true;
-    },
-    folder_share:({alias,chatgpt,gemini})=>{
-      assert.equal(alias,'demo');root.chatgpt=chatgpt;root.gemini=gemini;
-      if(gemini==='off')root.gemini_command=false;
-    },
+test('folder controls expose one shared ChatGPT and Gemini toggle with rename and remove', async t => {
+  let shared = false;
+  const {d,w,calls}=await setup(t,false,false,{responses:{
+    folder_list:()=>({roots:[{alias:'demo',path:'/demo',chatgpt:shared}]}),
+    folder_share:({alias,chatgpt})=>{assert.equal(alias,'demo');shared=chatgpt;},
+    folder_rename:()=>true,
+    folder_remove:()=>true,
   }});
-  const gpt=()=>d.querySelector('.root-enabled-toggle'),gem=()=>d.querySelector('.root-gemini-toggle');
-  const picker=()=>({value:gpt().checked?(gem().checked?'both':'gpt'):(gem().checked?'gemini':'off')});
-  const change=async value=>{
-    const wantG=['gpt','both'].includes(value),wantM=['gemini','both'].includes(value);
-    if(wantG!==gpt().checked){gpt().click();await settle();}
-    if(wantM!==gem().checked){gem().click();await settle();}
-  };
-  assert.equal(gpt().checked,true);assert.equal(gem().checked,false);
-
-  await change('both');
-  assert.equal(picker().value,'gpt');
-  assert.equal(calls.filter(c=>c.command==='folder_share_equivalent').length,1);
-  assert.equal(calls.filter(c=>c.command==='folder_share').length,0);
-  approve=true;await change('both');
-  assert.equal(picker().value,'both');assert.match(d.querySelector('#folders-body').textContent,/Same scoped access saved/);
-  assert.equal(d.querySelector('[data-focus=gemini-command-demo]'),null);
-  await change('gemini');
-  assert.equal(calls.filter(c=>c.command==='folder_share').at(-1).args.gemini,'full');
-  await change('off');assert.equal(calls.filter(c=>c.command==='folder_share').at(-1).args.gemini,'off');
-  // A pre-existing custom narrow mode is never silently promoted by
-  // switching the independent GPT sharing bit or polling.
-  root.gemini='read';root.gemini_equivalent_active=false;await poll();
-  const before=calls.filter(c=>c.command==='folder_share_equivalent').length;
-  await change('both');
-  assert.equal(calls.filter(c=>c.command==='folder_share_equivalent').length,before);
-  assert.equal(calls.filter(c=>c.command==='folder_share').at(-1).args.gemini,'read');
-  assert.match(d.querySelector('#folders-body').textContent,/Custom Gemini: Read/);
-  d.querySelector('[data-focus=equivalent-demo]').click();await settle();
-  assert.equal(calls.filter(c=>c.command==='folder_share_equivalent').length,before+1);
+  const toggle=()=>d.querySelector('.root-enabled-toggle');
+  assert.equal(toggle().checked,false);
+  assert.equal(d.querySelector('.root-gemini-toggle'),null);
+  assert.equal(d.querySelector('#folders-body select'),null);
+  toggle().click();await settle();
+  assert.equal(shared,true);
+  assert.equal(calls.filter(c=>c.command==='folder_share').length,1);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.command==='folder_share').args)),{alias:'demo',chatgpt:true});
+  assert.equal(toggle().checked,true);
+  d.querySelector('[data-focus=rename-demo]').click();
+  const input=d.querySelector('[data-focus=rename-input-demo]');
+  input.value='renamed';
+  d.querySelector('[data-focus=rename-demo]').click();await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.command==='folder_rename').args)),{alias:'demo',replacement:'renamed'});
+  d.querySelector('[data-focus=remove-demo]').click();
+  [...d.querySelectorAll('#folders-body .row-actions button')].find(b=>b.textContent==='Stop sharing').click();await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.find(c=>c.command==='folder_remove').args)),{alias:'demo'});
+  assert.ok(!calls.some(c=>['folder_share_equivalent','set_gemini_desktop','set_gemini_command','folder_add_gemini'].includes(c.command)));
 });
 
 test('busy owner status keeps last-known folder but disables all stale owner actions and serializes reads', async t => {
   let status='running', runningReads=0, maxReads=0, delay=false, release;
-  const roots=[{alias:'private-demo',path:'/fixture/private',chatgpt:true,gemini:'read'}];
+  const roots=[{alias:'private-demo',path:'/fixture/private',chatgpt:true}];
   const checked=fn=>async()=>{runningReads++;maxReads=Math.max(maxReads,runningReads);try{return await fn();}finally{runningReads--;}};
   const {d,w,calls,poll}=await setup(t,false,false,{responses:{
     core_status:checked(()=>({owned:status!=='not_connected',can_start:status==='not_connected',owner_busy:status==='busy',core:status,admitted:true,profile:'fixture'})),
@@ -1633,7 +1415,7 @@ test('busy and same-profile confirmed Stop retain only labeled last-known runnin
 
 test('retained hosted and manual route details are last-reported on busy and readiness does not stay green', async t => {
   let core='running';
-  const roots=[{alias:'demo',path:'/fixture/demo',chatgpt:true,gemini:'read'}];
+  const roots=[{alias:'demo',path:'/fixture/demo',chatgpt:true}];
   const {d,w,poll}=await setup(t,false,false,{responses:{
     core_status:()=>({core,profile:'fixture',owned:true,owner_busy:core==='busy',can_start:false,admitted:true}),
     settings_summary:()=>({profile:'fixture',read_only:false,approved_roots:roots,connections:{}}),
@@ -1672,34 +1454,6 @@ test('entering Setup never checks remotely; explicit Version launches one metada
   assert.ok(!calls.some(c=>c.command==='update_install'));
 });
 
-
-test('same-access patch description reflects actual operation capabilities, not saved full mode', async t => {
-  const root={alias:'demo',path:'/fixture/demo',chatgpt:true,gemini:'full',gemini_equivalent_active:true,
-    gemini_equivalent_available:true,gemini_command:true,gemini_command_active:true};
-  let extra=true,readOnly=false,fail=false;
-  const {d,w,poll}=await setup(t,false,false,{responses:{
-    settings_summary:()=>({profile:'fixture',read_only:readOnly,approved_roots:[root],connections:{}}),
-    folder_list:()=>({roots:[root],gemini_edit_backend_supported:true}),
-    tools_state:()=>{
-      if(fail)throw 'Unavailable';
-      return {surfaces:[{surface:'gemini',server_name:'ComGu Gemini',capabilities:{read:true,edit:true,create:extra,move_file:extra,delete_file:extra,command:true},
-        tools:['read','apply_patch','files_patch_v1','exec_command','write_stdin'].map(name=>({name,live:true}))}]};
-    },
-  }});
-  assert.match(d.querySelector('#folders-body').textContent,/Renaming this folder revokes its saved Gemini/);
-  d.querySelector('.nav-btn[data-page=connections]').click();await settle(); chooseRoute(d,'zrok2');
-  const body=()=>d.querySelector('#setup-body').textContent;
-  assert.match(body(),/Core reports apply_patch operations: Create, Edit, Move \/ rename, Delete/);
-  assert.match(body(),/Legacy Edit and files_patch_v1.*existing files only/);
-  assert.doesNotMatch(body(),/No file creation, deletion or rename through these edit tools/);
-  assert.match(body(),/Core reports project command tools: exec_command, write_stdin/);
-  const locale=d.querySelector('#locale-select');locale.value='th';locale.dispatchEvent(new w.Event('change'));await settle();
-  assert.match(body(),/Core รายงานการทำงานของ apply_patch: สร้าง, แก้ไข, ย้าย \/ เปลี่ยนชื่อ, ลบ/);
-  locale.value='en';locale.dispatchEvent(new w.Event('change'));await settle();
-  extra=false;await poll();assert.match(body(),/No file creation, deletion or rename through these edit tools/);
-  extra=true;readOnly=true;await poll();assert.doesNotMatch(body(),/Core reports apply_patch operations/);
-  readOnly=false;fail=true;await poll();assert.doesNotMatch(body(),/Core reports apply_patch operations/);
-});
 
 test('expanded Activity follows its durable ID into History; late output cannot populate another disclosure', async t => {
   let aDone=false, hold=false, resolveA;
@@ -1755,7 +1509,7 @@ test('expanded Activity follows its durable ID into History; late output cannot 
 
 test('multi-folder zrok verifies only the selected primary; scope changes invalidate stale drafts',async t=>{
   const status={available:true,saved_ready:false,proof_ready:false,paired:false,resumable:false,busy:false};
-  const roots=[{alias:'z',path:'/z',gemini:'edit'},{alias:'a',path:'/a',gemini:'read'},{alias:'off',path:'/off',gemini:'off'}];
+  const roots=[{alias:'z',path:'/z',chatgpt:true},{alias:'a',path:'/a',chatgpt:true},{alias:'off',path:'/off',chatgpt:false}];
   const {d,w,calls,poll}=await setup(t,false,false,{responses:{
     folder_list:()=>({roots:[...roots],hosted_zrok:status}),connect_hosted_zrok:()=>true,
   }});
@@ -1767,7 +1521,7 @@ test('multi-folder zrok verifies only the selected primary; scope changes invali
   assert.deepEqual([...old.elements.primary.options].map(o=>o.value),['a','z']);
   old.elements.primary.value='z';old.elements.issuer.value=uri;
   roots.reverse();await poll();assert.equal(draft().querySelector('form'),old);
-  roots.find(r=>r.alias==='a').gemini='off';await poll();
+  roots.find(r=>r.alias==='a').chatgpt=false;await poll();
   assert.ok(!old.isConnected);old.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
   assert.ok(!calls.some(c=>c.command==='connect_hosted_zrok'));
   draft().open=true;await settle();
@@ -1789,7 +1543,7 @@ test('multi-folder zrok verifies only the selected primary; scope changes invali
 
 test('managed Tailscale opens only one native-gated exact issuer, never a caller-selected local port', async t => {
   const status={available:true,busy:false,retained:false,proof_ready:false,paired:false,resumable:false};
-  const roots=[{alias:'project',path:'/project',gemini:'read',chatgpt:false}];
+  const roots=[{alias:'project',path:'/project',chatgpt:true}];
   const {d,w,calls,poll}=await setup(t,false,false,{responses:{
     folder_list:()=>({roots,hosted_tailscale:status}),
     connect_hosted_tailscale:()=>{status.retained=true;status.proof_ready=true;return true;},
@@ -1819,7 +1573,7 @@ test('managed Tailscale opens only one native-gated exact issuer, never a caller
 
 test('Tailscale with historical paired flag and expired refresh may explicitly request native repair',async t=>{
   const status={available:true,busy:false,retained:true,proof_ready:true,paired:true,resumable:true};
-  const roots=[{alias:'project',path:'/project',gemini:'read',chatgpt:false}];
+  const roots=[{alias:'project',path:'/project',chatgpt:true}];
   let outcome='The gateway is not ready for a new local pairing.';
   const {d,calls,poll}=await setup(t,false,false,{responses:{
     folder_list:()=>({roots,hosted_tailscale:status}),
@@ -1845,7 +1599,7 @@ test('Tailscale with historical paired flag and expired refresh may explicitly r
 
 test('Tailscale ambiguous mapping and cleanup failure have separate fixed diagnostics, never auto-retry',async t=>{
   const status={available:true,busy:false,retained:false,proof_ready:false,paired:false,resumable:false};
-  const roots=[{alias:'project',path:'/project',gemini:'read',chatgpt:false}];
+  const roots=[{alias:'project',path:'/project',chatgpt:true}];
   let outcome='Tailscale did not confirm the exact mapping; the session was closed without retrying.';
   const {d,w,calls}=await setup(t,false,false,{responses:{
     folder_list:()=>({roots,hosted_tailscale:status}),
@@ -1866,7 +1620,7 @@ test('Tailscale ambiguous mapping and cleanup failure have separate fixed diagno
 
 test('native cancellation of changed-scope Tailscale regrant sends no ticket or automatic follow-up',async t=>{
   const status={available:true,busy:false,retained:false,proof_ready:false,paired:false,resumable:false};
-  const roots=[{alias:'project',path:'/project',gemini:'full',chatgpt:false}];
+  const roots=[{alias:'project',path:'/project',chatgpt:true}];
   const {d,w,calls,poll}=await setup(t,false,false,{responses:{
     folder_list:()=>({roots,hosted_tailscale:status}),
     connect_hosted_tailscale:()=>false, // the second native approval declines
@@ -1884,19 +1638,18 @@ test('native cancellation of changed-scope Tailscale regrant sends no ticket or 
 });
 
 
-test('Classic Windows folder actions keep the initial Gemini-only selection disjoint from GPT', async t=>{
-  for(const [platform,available,admitted] of [['windows',true,true],['windows',false,true],['linux',true,true],['windows',true,false]]){
-    const {d,calls}=await setup(t,false,false,{editor:{gemini_folder_add_available:available},responses:{
-      core_status:()=>({owned:admitted,can_start:false,core:'running',admitted:true,profile:'fixture',platform}),
-      folder_add_gemini:()=>false, // cancelling the native picker never falls back to GPT
+test('folder add is one shared owner action on every platform', async t=>{
+  for(const platform of ['windows','linux']){
+    const {d,calls}=await setup(t,false,false,{responses:{
+      core_status:()=>({owned:true,can_start:false,core:'running',admitted:true,profile:'fixture',platform}),
+      folder_add:()=>false,
     }});
-    const g=d.querySelector('#home-add-gemini'),normal=d.querySelector('#home-add-folder');
-    assert.equal(normal.textContent.trim(),platform==='windows'?'GPT':'Add');
-    assert.equal(g.hidden,platform!=='windows');
-    assert.equal(g.disabled,platform!=='windows'||!available||!admitted);
-    g.click();await settle();
-    assert.equal(calls.filter(c=>c.command==='folder_add_gemini').length,platform==='windows'&&available&&admitted?1:0);
-    assert.ok(!calls.some(c=>['folder_add','folder_share'].includes(c.command)));
+    const normal=d.querySelector('#home-add-folder');
+    assert.equal(d.querySelector('#home-add-gemini'),null);
+    assert.equal(normal.textContent.trim(),'Add');
+    normal.click();await settle();
+    assert.equal(calls.filter(c=>c.command==='folder_add').length,1);
+    assert.ok(!calls.some(c=>['folder_add_gemini','folder_share'].includes(c.command)));
   }
 });
 

@@ -289,7 +289,11 @@ impl ToolHandler for ApplyPatchHandler {
         Ok(if result.is_error {
             ToolOutcome::error(result.text)
         } else {
-            ToolOutcome::text(result.text)
+            ToolOutcome {
+                content: vec![ToolContent::Text(result.text)],
+                is_error: false,
+                structured_content: Some(serde_json::json!({"status": "updated"})),
+            }
         })
     }
 }

@@ -1,5 +1,5 @@
-//! Dedicated ChatGPT Desktop route uses only configured native CUA backend
-//! and live desktop grants. Gemini remains an independent file-only scope.
+//! Dedicated ChatGPT Desktop route and the combined Gemini route use the
+//! same configured native CUA backend and live desktop grants.
 
 #![cfg(unix)]
 #![forbid(unsafe_code)]
@@ -27,7 +27,7 @@ impl DesktopBackend for CountingDesktop {
 }
 
 #[test]
-fn dedicated_chatgpt_desktop_route_uses_configured_backend_only() {
+fn dedicated_chatgpt_desktop_route_and_gemini_share_the_configured_backend() {
     let scratch = Scratch::new("gemini-desktop-scope");
     let profile = scratch.profile();
     let project = scratch.dir("project");
@@ -35,13 +35,15 @@ fn dedicated_chatgpt_desktop_route_uses_configured_backend_only() {
         profile.join(SETTINGS_FILE),
         serde_json::to_vec(&json!({
             "version": 1,
-            "approved_roots": [{"alias": "project", "path": project, "chatgpt": true, "gemini": "read"}],
+            "approved_roots": [{"alias": "project", "path": project, "chatgpt": true}],
             "connections": {
                 "gemini_gateway": false, "tailscale": false, "zrok2": false, "openai_tunnel": false
             },
             "read_only": false,
-        })).unwrap(),
-    ).unwrap();
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let runtime = CoreRuntime::start(
         CoreRuntimeConfig::new(&profile)
@@ -62,9 +64,19 @@ fn dedicated_chatgpt_desktop_route_uses_configured_backend_only() {
             .all(|name| name != "observe" && name != "computer")
     );
 
+    // Gemini exposes the same Core and Desktop tools as ChatGPT under the
+    // shared folder and permission grants.
     assert_eq!(
         tool_names(&post_json(port, gemini, &list_body(false))),
-        ["read", "view_image", "find"]
+        [
+            "read",
+            "view_image",
+            "apply_patch",
+            "exec_command",
+            "write_stdin",
+            "observe",
+            "computer"
+        ]
     );
     let caps = runtime.capabilities();
     assert!(caps.screen && caps.control && caps.clipboard_read && caps.clipboard_write);
@@ -75,17 +87,17 @@ fn dedicated_chatgpt_desktop_route_uses_configured_backend_only() {
     ] {
         let result = post_json(port, gemini, &call_body(json!(1), name, args)).sse_json();
         assert!(
-            result.get("error").is_some() || result["result"]["isError"] == true,
+            result.to_string().contains("synthetic desktop response"),
             "{result}"
         );
     }
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
     let wrong = format!("/mcp/desktop/{}", gemini.rsplit('/').next().unwrap());
     assert_ne!(
         post_json(port, &wrong, &call_body(json!(2), "observe", json!({}))).status,
         200
     );
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
     for (name, args) in [
         ("observe", json!({})),
         ("computer", json!({"actions": [{"type": "wait", "ms": 0}]})),
@@ -96,7 +108,7 @@ fn dedicated_chatgpt_desktop_route_uses_configured_backend_only() {
             "{result}"
         );
     }
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 5);
     // Owner UI saves before Core drain. Simulate that exact window by
     // retaining the old listener and its already-listed Desktop tools.
     use comgu_core_runtime::{Settings, SettingsEdit};
@@ -112,8 +124,14 @@ fn dedicated_chatgpt_desktop_route_uses_configured_backend_only() {
         let response =
             post_json(port, desktop, &call_body(json!(4), "observe", json!({}))).sse_json();
         assert_eq!(response["result"]["isError"], true, "{response}");
+        let gemini_response =
+            post_json(port, gemini, &call_body(json!(5), "observe", json!({}))).sse_json();
+        assert_eq!(
+            gemini_response["result"]["isError"], true,
+            "{gemini_response}"
+        );
     }
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 5);
     assert!(runtime.shutdown().completed());
 
     // A newly admitted runtime may serve permissions explicitly restored by
@@ -127,6 +145,7 @@ fn dedicated_chatgpt_desktop_route_uses_configured_backend_only() {
     .unwrap();
     let port = restarted.mcp_port().unwrap();
     let desktop = url_path(restarted.desktop_url().unwrap(), port);
+    let gemini = url_path(restarted.gemini_url().unwrap(), port);
     assert_eq!(
         tool_names(&post_json(port, desktop, &list_body(false))),
         ["observe", "computer"]
@@ -136,6 +155,15 @@ fn dedicated_chatgpt_desktop_route_uses_configured_backend_only() {
         response.to_string().contains("synthetic desktop response"),
         "{response}"
     );
-    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(calls.load(Ordering::SeqCst), 6);
+    let gemini_response =
+        post_json(port, gemini, &call_body(json!(6), "observe", json!({}))).sse_json();
+    assert!(
+        gemini_response
+            .to_string()
+            .contains("synthetic desktop response"),
+        "{gemini_response}"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 7);
     assert!(restarted.shutdown().completed());
 }

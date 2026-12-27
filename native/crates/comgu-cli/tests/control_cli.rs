@@ -903,7 +903,6 @@ mod unix {
 
     #[test]
     fn owner_loads_v5_settings_and_serves_configured_root() {
-        use comgu_local_control::state::CapabilityGrants;
         use comgu_local_control::token::read_token;
         use comgu_local_control::transport::{request_settings_summary, request_tools_state};
 
@@ -940,18 +939,16 @@ mod unix {
         assert!(!summary.connections.tailscale);
         assert!(!summary.connections.zrok2);
         assert!(!summary.connections.openai_tunnel);
-        // An explicitly enabled Gemini folder grants only text read/search,
-        // not image, terminal, edit, browse or desktop permissions.
+        // One shared folder and permission ceiling apply equally to ChatGPT
+        // and Gemini; legacy Gemini-only fields grant nothing extra.
         let tools = request_tools_state(&scratch.profile, token.as_str()).unwrap();
         assert_eq!(tools.surfaces[2].surface, "gemini");
         assert_eq!(
             tools.surfaces[2].capabilities,
-            CapabilityGrants {
-                read: true,
-                search: true,
-                ..CapabilityGrants::default()
-            }
+            tools.surfaces[0].capabilities
         );
+        assert!(tools.surfaces[2].capabilities.read);
+        assert!(tools.surfaces[2].capabilities.search);
 
         let doctor = run(&["doctor", "--profile", scratch.path(), "--json"]);
         assert_eq!(doctor.status.code(), Some(0));
@@ -1083,10 +1080,8 @@ mod unix {
                 .iter()
                 .all(|surface| surface.tools.is_empty())
         );
-        // Core and Desktop project the configured ChatGPT grants. Their
-        // tools are still empty until discovery. This fresh profile has
-        // no Gemini-enabled folder and thus no Gemini grants at all:
-        // the ChatGPT grants must never leak across that boundary.
+        // Core, Desktop and Gemini project the same shared ChatGPT grants.
+        // Their tools are still empty until discovery.
         let chatgpt = CapabilityGrants {
             screen: true,
             control: true,
@@ -1096,7 +1091,7 @@ mod unix {
         };
         assert_eq!(tools.surfaces[0].capabilities, chatgpt);
         assert_eq!(tools.surfaces[1].capabilities, chatgpt);
-        assert_eq!(tools.surfaces[2].capabilities, CapabilityGrants::default());
+        assert_eq!(tools.surfaces[2].capabilities, chatgpt);
 
         let connections = request_connections_state(&scratch.profile, token.as_str()).unwrap();
         assert_eq!(

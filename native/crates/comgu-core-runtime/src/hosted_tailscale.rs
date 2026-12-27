@@ -30,8 +30,8 @@ struct Owner {
     folders: Vec<(String, String, bool)>,
     roots: Vec<PathBuf>,
     target: LoopbackTarget,
-    desktop: Option<comgu_mcp_server::server::AuthenticatedGeminiDesktopHandle>,
     desktop_grant: EffectiveCapabilities,
+    authenticated_gateway: Option<comgu_mcp_server::AuthenticatedGatewayHandle>,
     alive: AtomicBool,
     managed: Mutex<Option<ManagedTailscale>>,
     states: Arc<Mutex<ConnectionsState>>,
@@ -82,27 +82,22 @@ impl HostedTailscaleOwner {
         roots: &[(String, PathBuf)],
         caps: EffectiveCapabilities,
         target: LoopbackTarget,
-        desktop: Option<comgu_mcp_server::server::AuthenticatedGeminiDesktopHandle>,
+        authenticated_gateway: Option<comgu_mcp_server::AuthenticatedGatewayHandle>,
         states: Arc<Mutex<ConnectionsState>>,
         log: BoundedLog,
     ) -> Result<Self, &'static str> {
-        let commands = settings.gemini_command_roots(caps);
-        let desktop_grant = if desktop.is_some() {
-            settings.gemini_desktop_grant(caps)
-        } else {
-            EffectiveCapabilities::default()
+        let desktop_grant = EffectiveCapabilities {
+            screen: caps.screen,
+            control: caps.control,
+            clipboard_read: caps.clipboard_read,
+            clipboard_write: caps.clipboard_write,
+            ..Default::default()
         };
         let mut folders: Vec<_> = settings
             .approved_roots
             .iter()
-            .filter(|r| r.gemini != "off")
-            .map(|r| {
-                (
-                    r.alias.clone(),
-                    r.gemini.clone(),
-                    commands.iter().any(|(alias, _)| alias == &r.alias),
-                )
-            })
+            .filter(|r| r.chatgpt)
+            .map(|r| (r.alias.clone(), "shared".to_owned(), caps.command))
             .collect();
         folders.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         if folders.is_empty() {
@@ -118,8 +113,8 @@ impl HostedTailscaleOwner {
             folders,
             roots: roots.iter().map(|(_, path)| path.clone()).collect(),
             target,
-            desktop,
             desktop_grant,
+            authenticated_gateway,
             alive: AtomicBool::new(true),
             managed: Mutex::new(None),
             states,
@@ -366,7 +361,7 @@ impl HostedTailscaleOwner {
         .with_pin_style(PinStyle::Grouped);
         let proxy = Arc::new(
             CoreMcpProxy::new(self.0.target.clone(), self.0.grant.clone())
-                .with_authenticated_desktop(self.0.desktop.clone()),
+                .with_authenticated_gateway(self.0.authenticated_gateway.clone()),
         );
         let records: Arc<dyn HostedOwnerRecords> = records;
         let outcome = match ticket {
@@ -618,7 +613,7 @@ mod tests {
     fn settings(profile: &Path, workspace: &Path) -> Settings {
         let json = serde_json::json!({
             "version":1,
-            "approved_roots":[{"alias":"docs","path":workspace,"chatgpt":false,"gemini":"read"}],
+            "approved_roots":[{"alias":"docs","path":workspace,"chatgpt":true}],
             "connections":{"gemini_gateway":false,"tailscale":false,"zrok2":false,"openai_tunnel":false},
             "read_only":false
         });
@@ -639,7 +634,7 @@ mod tests {
         HostedTailscaleOwner::new(
             profile,
             lease,
-            settings.live_pairing_grant(profile, caps, &[]).unwrap(),
+            settings.live_gateway_grant(profile, caps).unwrap(),
             settings,
             &[],
             caps,
@@ -719,7 +714,7 @@ mod tests {
             HostedTailscaleOwner::new(
                 &profile.0,
                 &lease,
-                no_roots.live_pairing_grant(&profile.0, caps, &[]).unwrap(),
+                no_roots.live_gateway_grant(&profile.0, caps).unwrap(),
                 &no_roots,
                 &[],
                 caps,

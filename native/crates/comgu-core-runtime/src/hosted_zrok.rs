@@ -704,11 +704,11 @@ mod platform {
         profile: PathBuf,
         lease: Weak<ProfileLease>,
         grant: PairingGrant,
-        // Only explicitly Gemini-enabled aliases; local native disclosure, never MCP.
+        // Shared ChatGPT/Gemini aliases; local native disclosure, never MCP.
         folders: Vec<(String, String, bool)>,
         caps: u8,
         target: LoopbackTarget,
-        authenticated_desktop: Option<comgu_mcp_server::server::AuthenticatedGeminiDesktopHandle>,
+        authenticated_gateway: Option<comgu_mcp_server::AuthenticatedGatewayHandle>,
         alive: Arc<AtomicBool>,
         slot: Mutex<Option<Session>>,
         stop_epoch: Arc<std::sync::atomic::AtomicU64>,
@@ -736,24 +736,15 @@ mod platform {
             roots: &[(String, PathBuf)],
             caps: EffectiveCapabilities,
             target: LoopbackTarget,
-            authenticated_desktop: Option<
-                comgu_mcp_server::server::AuthenticatedGeminiDesktopHandle,
-            >,
+            authenticated_gateway: Option<comgu_mcp_server::AuthenticatedGatewayHandle>,
             states: Arc<Mutex<ConnectionsState>>,
             log: BoundedLog,
         ) -> Result<Self, &'static str> {
-            let commands = settings.gemini_command_roots(caps);
             let mut folders = settings
                 .approved_roots
                 .iter()
-                .filter(|r| r.gemini != "off")
-                .map(|r| {
-                    (
-                        r.alias.clone(),
-                        r.gemini.clone(),
-                        commands.iter().any(|(alias, _)| alias == &r.alias),
-                    )
-                })
+                .filter(|r| r.chatgpt)
+                .map(|r| (r.alias.clone(), "shared".to_owned(), caps.command))
                 .collect::<Vec<_>>();
             folders.sort_unstable_by(|a, b| a.0.cmp(&b.0));
             if folders.is_empty() {
@@ -798,7 +789,7 @@ mod platform {
                     folders,
                     caps,
                     target,
-                    authenticated_desktop,
+                    authenticated_gateway,
                     alive: Arc::new(AtomicBool::new(true)),
                     slot: Mutex::new(None),
                     stop_epoch: Arc::default(),
@@ -1328,7 +1319,7 @@ mod platform {
             .with_pin_style(PinStyle::Grouped);
             let proxy = Arc::new(
                 CoreMcpProxy::new(self.inner.target.clone(), self.inner.grant.clone())
-                    .with_authenticated_desktop(self.inner.authenticated_desktop.clone()),
+                    .with_authenticated_gateway(self.inner.authenticated_gateway.clone()),
             );
             let publication = Arc::new(move || publication.load(Ordering::Acquire));
             #[cfg(target_os = "linux")]
@@ -1663,7 +1654,7 @@ mod platform {
         fn settings(profile: &Path, workspace: &Path) -> Settings {
             let json = serde_json::json!({
                 "version":1,
-                "approved_roots":[{"alias":"docs","path":workspace,"chatgpt":false,"gemini":"read"}],
+                "approved_roots":[{"alias":"docs","path":workspace,"chatgpt":true}],
                 "connections":{"gemini_gateway":false,"tailscale":false,"zrok2":false,"openai_tunnel":false},
                 "read_only":false
             });
@@ -1681,7 +1672,7 @@ mod platform {
             HostedZrokOwner::new(
                 profile,
                 lease,
-                settings.live_pairing_grant(profile, cap, &[]).unwrap(),
+                settings.live_gateway_grant(profile, cap).unwrap(),
                 settings,
                 &[],
                 cap,
@@ -2161,7 +2152,7 @@ mod platform {
             let issuer = "https://owner.shares.zrok.io";
             assert_eq!(
                 before.confirmation_scope(issuer, "docs").unwrap(),
-                "/docs (read)"
+                "/docs (shared + scoped command)"
             );
             before
                 .connect_checked(
@@ -2189,9 +2180,9 @@ mod platform {
             assert!(before.shutdown());
             let json = serde_json::json!({"version":1, "read_only":false,
                 "approved_roots":[
-                    {"alias":"docs","path":first.0,"chatgpt":false,"gemini":"read"},
-                    {"alias":"more","path":second.0,"chatgpt":false,"gemini":"read"},
-                    {"alias":"private","path":private.0,"chatgpt":true,"gemini":"off"}
+                    {"alias":"docs","path":first.0,"chatgpt":true},
+                    {"alias":"more","path":second.0,"chatgpt":true},
+                    {"alias":"private","path":private.0,"chatgpt":false}
                 ],"connections":{"gemini_gateway":false,"tailscale":false,"zrok2":false,"openai_tunnel":false}});
             std::fs::write(
                 profile.0.join("settings.json"),
@@ -2204,7 +2195,7 @@ mod platform {
             assert!(changed.restart_candidate().unwrap().is_none());
             assert_eq!(
                 changed.confirmation_scope(issuer, "docs").unwrap(),
-                "/docs (read), /more (read)"
+                "/docs (shared + scoped command), /more (shared + scoped command)"
             );
             assert!(changed.requested(issuer, "more").is_ok());
             assert!(matches!(
@@ -2335,8 +2326,8 @@ mod platform {
 
             let json = serde_json::json!({"version":1, "read_only":false,
                 "approved_roots":[
-                    {"alias":"docs","path":workspace.0,"chatgpt":false,"gemini":"read"},
-                    {"alias":"more","path":extra.0,"chatgpt":false,"gemini":"read"}
+                    {"alias":"docs","path":workspace.0,"chatgpt":true},
+                    {"alias":"more","path":extra.0,"chatgpt":true}
                 ],"connections":{"gemini_gateway":false,"tailscale":false,"zrok2":false,"openai_tunnel":false}});
             let settings_path = profile.0.join("settings.json");
             std::fs::write(&settings_path, serde_json::to_vec(&json).unwrap()).unwrap();
@@ -2506,10 +2497,6 @@ mod platform {
             let profile = Scratch::new();
             let workspace = Scratch::new();
             settings(&profile.0, &workspace.0);
-            {
-                let _lease = ProfileLease::try_acquire(&profile.0).unwrap();
-                Settings::edit(&profile.0, SettingsEdit::GeminiDesktopEnabled(true)).unwrap();
-            }
             let calls = Arc::new(AtomicUsize::new(0));
             let pause = Arc::new(Mutex::new(None));
             let runtime = CoreRuntime::start(
@@ -2523,7 +2510,6 @@ mod platform {
             )
             .unwrap();
             let host = runtime.hosted_zrok_owner().expect("owner hosted lane");
-            assert!(host.inner.authenticated_desktop.is_some());
             let issuer = "https://owner.shares.zrok.io";
             // Local synthetic ingress proof only; never contact zrok or DNS/TLS.
             host.connect_with(
@@ -2577,7 +2563,18 @@ mod platform {
                 .iter()
                 .map(|tool| tool["name"].as_str().unwrap())
                 .collect();
-            assert_eq!(names, ["read", "view_image", "find", "observe", "computer"]);
+            assert_eq!(
+                names,
+                [
+                    "read",
+                    "view_image",
+                    "apply_patch",
+                    "exec_command",
+                    "write_stdin",
+                    "observe",
+                    "computer"
+                ]
+            );
             let call = gw::call_body(
                 serde_json::json!(19),
                 "computer",
@@ -2650,6 +2647,8 @@ mod platform {
                     .to_string()
                     .contains("hosted synthetic foreground action")
             );
+            // The queued action rechecked the revoked publication before it
+            // could execute; only the result is withheld.
             assert_eq!(calls.load(Ordering::SeqCst), 1);
             // Explicit OAuth disconnect retires the proof even while ingress
             // is still published. The later owner opt-out also hides the
@@ -2679,11 +2678,16 @@ mod platform {
                 &headers,
                 &origin,
             );
-            Settings::edit(&profile.0, SettingsEdit::GeminiDesktopEnabled(false)).unwrap();
-            assert_eq!(
-                client.mcp(Some(&tokens.access), &call, &headers).status,
-                404
-            );
+            Settings::edit(
+                &profile.0,
+                SettingsEdit::Permission {
+                    name: "desktop".into(),
+                    enabled: false,
+                },
+            )
+            .unwrap();
+            let refused = client.mcp(Some(&tokens.access), &call, &headers).status;
+            assert!(matches!(refused, 401 | 404), "{refused}");
             assert_eq!(calls.load(Ordering::SeqCst), 1);
             assert!(runtime.shutdown().completed());
         }
@@ -2744,7 +2748,6 @@ mod platform {
                 SettingsEdit::Share {
                     alias: "docs".into(),
                     chatgpt: false,
-                    gemini: "off".into(),
                 },
             )
             .unwrap();

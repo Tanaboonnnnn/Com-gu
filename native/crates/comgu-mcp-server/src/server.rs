@@ -18,10 +18,10 @@ use crate::surface::{
     PROFILES, PROTECTED_RESOURCE_PREFIX, ResolvedTool, SurfaceEndpoint, SurfaceProfile,
 };
 use crate::tools::{
-    CoreBackend, CoreTool, DesktopBackend, DesktopOwnerAuthority, DesktopTool, DesktopToolCall,
-    LiveContext, SurfaceStateProjection, SurfaceToolState, ToolCall, ToolContent, ToolOutcome,
-    UnavailableDesktopBackend, assess_desktop_live, assess_live, desktop_disabled_message,
-    disabled_message, withheld_core_outcome,
+    CoreBackend, DesktopBackend, DesktopOwnerAuthority, DesktopTool, DesktopToolCall, LiveContext,
+    SurfaceStateProjection, ToolCall, ToolContent, ToolOutcome, UnavailableDesktopBackend,
+    assess_desktop_live, assess_live, desktop_disabled_message, disabled_message,
+    withheld_core_outcome,
 };
 use comgu_core_mcp_admission::{InvalidCredentialSet, Purpose, RouteCredentials, Surface};
 use comgu_core_mcp_envelope::{
@@ -128,18 +128,12 @@ impl std::error::Error for ServerError {}
 /// joins its thread.
 pub struct RunningServer {
     listener_live: Arc<AtomicBool>,
-    authenticated_gemini_desktop: Option<AuthenticatedGeminiDesktopHandle>,
     desktop_live: Option<Arc<dyn Fn() -> LiveContext + Send + Sync>>,
     core_guard: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
-    gemini_caps: Option<EffectiveCapabilities>,
-    gemini_file_catalog: bool,
-    gemini_full_catalog: bool,
-    gemini_image_catalog: bool,
-    gemini_generic_patch_catalog: bool,
-    gemini_edit_catalog: bool,
     port: u16,
     endpoints: [SurfaceEndpoint; 3],
     shared_origin: Option<SharedOriginAccess>,
+    authenticated_gateway: AuthenticatedGatewayHandle,
     caches: Arc<[Mutex<ExposureCache>; 3]>,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -176,30 +170,7 @@ impl SharedOriginAccess {
 #[derive(Clone)]
 pub struct SurfaceProjectionHandle {
     core_guard: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
-    equivalent_file_guard: Option<comgu_files::OwnerAuthority>,
-    gemini_desktop: Option<GeminiDesktopProjection>,
-    gemini_command: Option<GeminiCommandProjection>,
-    gemini_caps: Option<EffectiveCapabilities>,
-    gemini_file_catalog: bool,
-    gemini_full_catalog: bool,
-    gemini_image_catalog: bool,
-    gemini_generic_patch_catalog: bool,
-    gemini_edit_catalog: bool,
     caches: Arc<[Mutex<ExposureCache>; 3]>,
-}
-
-#[derive(Clone)]
-struct GeminiDesktopProjection {
-    ceiling: EffectiveCapabilities,
-    owner_authority: DesktopOwnerAuthority,
-    listener_live: Arc<AtomicBool>,
-}
-
-#[derive(Clone)]
-struct GeminiCommandProjection {
-    listener_live: Arc<AtomicBool>,
-    guard: comgu_files::OwnerAuthority,
-    backend: Arc<dyn GeminiCommandBackend>,
 }
 
 impl SurfaceProjectionHandle {
@@ -219,23 +190,10 @@ impl SurfaceProjectionHandle {
     }
 
     /// Project every surface's current exposure and live guard state for the
-    /// supplied capabilities.
+    /// supplied capabilities. Core and Gemini share the same owner guard.
     #[must_use]
     pub fn project(&self, capabilities: EffectiveCapabilities) -> Vec<SurfaceStateProjection> {
         let core_current = self.core_guard.as_ref().is_none_or(|guard| guard());
-        let equivalent_current = self
-            .equivalent_file_guard
-            .as_ref()
-            .is_none_or(|guard| guard());
-        // Existing local ToolsState request, not an OAuth connection claim
-        // or new background poll. Retired owner/root scope is no longer live.
-        let command_current = capabilities.command
-            && self.gemini_command.as_ref().is_some_and(|scope| {
-                scope.listener_live.load(Ordering::Acquire)
-                    && (scope.guard)()
-                    && !scope.backend.command_workspaces().is_empty()
-                    && scope.listener_live.load(Ordering::Acquire)
-            });
         PROFILES
             .iter()
             .map(|profile| {
@@ -243,190 +201,17 @@ impl SurfaceProjectionHandle {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .snapshot(profile.cache_surface());
-                let effective = if (profile.cache_surface() == Surface::Core && !core_current)
-                    || (profile.cache_surface() == Surface::Gemini && !equivalent_current)
-                {
-                    EffectiveCapabilities::default()
-                } else if profile.cache_surface() == Surface::Gemini {
-                    self.gemini_caps
-                        .map_or(capabilities, |caps| capabilities.intersection(caps))
-                } else {
-                    capabilities
-                };
-                let mut projection = profile.project(snapshot, effective);
-                if self.gemini_file_catalog && profile.cache_surface() == Surface::Gemini {
-                    projection.tools.retain(|tool| {
-                        gemini_file_tool(
-                            tool.name,
-                            self.gemini_image_catalog,
-                            self.gemini_generic_patch_catalog,
-                        )
-                    });
-                    if let Some(tool) = projection
-                        .tools
-                        .iter_mut()
-                        .find(|tool| tool.name == "apply_patch")
+                let effective =
+                    if matches!(profile.cache_surface(), Surface::Core | Surface::Gemini)
+                        && !core_current
                     {
-                        // Gemini generic edits require read AND edit even
-                        // though the generic Core tool's coarse gate accepts
-                        // other file operations on other surfaces.
-                        tool.live = if self.gemini_full_catalog {
-                            effective.create
-                                || effective.edit
-                                || effective.move_file
-                                || effective.delete_file
-                        } else {
-                            effective.read && effective.edit
-                        };
-                    }
-                    if self.gemini_edit_catalog
-                        && assess_live(
-                            snapshot,
-                            CoreTool::ApplyPatch,
-                            LiveContext {
-                                capabilities: effective,
-                            },
-                        ) != Prerequisite::NotRegistered
-                    {
-                        projection.tools.push(SurfaceToolState {
-                            name: GEMINI_PATCH_NAME,
-                            live: effective.read && effective.edit,
-                        });
-                    }
-                }
-                if profile.cache_surface() == Surface::Gemini {
-                    projection
-                        .tools
-                        .retain(|tool| !is_gemini_command_tool(tool.name));
-                    projection.capabilities.command = command_current;
-                    if self.gemini_command.is_some() {
-                        for tool in [CoreTool::ExecCommand, CoreTool::WriteStdin] {
-                            projection.tools.push(SurfaceToolState {
-                                name: tool.name(),
-                                live: projection.capabilities.command,
-                            });
-                        }
-                    }
-                }
-                if profile.cache_surface() == Surface::Gemini
-                    && let Some(desktop) = &self.gemini_desktop
-                {
-                    // Local status reflects actual owner scope, not a live
-                    // OAuth connection. No raw-route or CUA backend is called.
-                    let current = if desktop.listener_live.load(Ordering::Acquire) {
-                        desktop
-                            .ceiling
-                            .intersection(capabilities)
-                            .intersection((desktop.owner_authority)())
-                    } else {
                         EffectiveCapabilities::default()
+                    } else {
+                        capabilities
                     };
-                    projection.capabilities.screen = current.screen;
-                    projection.capabilities.control = current.control;
-                    projection.capabilities.clipboard_read = current.clipboard_read;
-                    projection.capabilities.clipboard_write = current.clipboard_write;
-                    for tool in DesktopTool::ALL {
-                        if desktop_tool_allowed(tool, desktop.ceiling) {
-                            projection.tools.push(SurfaceToolState {
-                                name: tool.name(),
-                                live: desktop_tool_allowed(tool, current),
-                            });
-                        }
-                    }
-                }
-                projection
+                profile.project(snapshot, effective)
             })
             .collect()
-    }
-}
-
-/// In-process capabilities available only to the trusted OAuth gateway,
-/// not a raw HTTP route. The existing handle type also carries the optional
-/// scoped command service, so local and hosted gateways share one boundary.
-#[derive(Clone)]
-pub struct AuthenticatedGeminiDesktopHandle {
-    context: Arc<ConnectionContext>,
-    listener_live: Arc<AtomicBool>,
-    desktop: Option<(EffectiveCapabilities, DesktopOwnerAuthority)>,
-    command: Option<GeminiCommandConfig>,
-}
-
-/// Only trusted host composition can install this service. The call receives
-/// an in-process proof, never an HTTP header or model-supplied principal.
-pub trait GeminiCommandBackend: Send + Sync + 'static {
-    fn command_workspaces(&self) -> Vec<String>;
-    fn call(
-        &self,
-        tool: CoreTool,
-        arguments: &Value,
-        authority: GeminiCommandAuthority,
-    ) -> ToolOutcome;
-}
-
-/// Separate current request and admitted-job lifetime. A backend MUST use
-/// request_current for new exec/input/status; lifetime_current is monitoring
-/// only, and normal access refresh does not kill an admitted job.
-#[derive(Clone)]
-pub struct GeminiCommandAuthority {
-    principal: [u8; 32],
-    request_current: comgu_files::OwnerAuthority,
-    lifetime_current: comgu_files::OwnerAuthority,
-}
-
-impl GeminiCommandAuthority {
-    #[must_use]
-    pub fn principal(&self) -> [u8; 32] {
-        self.principal
-    }
-
-    #[must_use]
-    pub fn request_current(&self) -> comgu_files::OwnerAuthority {
-        Arc::clone(&self.request_current)
-    }
-
-    #[must_use]
-    pub fn lifetime_current(&self) -> comgu_files::OwnerAuthority {
-        Arc::clone(&self.lifetime_current)
-    }
-}
-
-#[derive(Clone)]
-struct GeminiCommandConfig {
-    workspaces: Arc<[String]>,
-    backend: Arc<dyn GeminiCommandBackend>,
-}
-
-struct AuthenticatedDesktopScope {
-    ceiling: EffectiveCapabilities,
-    live: EffectiveCapabilities,
-    authority: DesktopOwnerAuthority,
-}
-
-struct AuthenticatedCommandScope {
-    config: GeminiCommandConfig,
-    authority: GeminiCommandAuthority,
-}
-
-struct AuthenticatedGeminiScope {
-    files: Option<comgu_files::OwnerAuthority>,
-    desktop: Option<AuthenticatedDesktopScope>,
-    command: Option<AuthenticatedCommandScope>,
-}
-
-fn desktop_only(caps: EffectiveCapabilities) -> EffectiveCapabilities {
-    EffectiveCapabilities {
-        screen: caps.screen,
-        control: caps.control,
-        clipboard_read: caps.clipboard_read,
-        clipboard_write: caps.clipboard_write,
-        ..Default::default()
-    }
-}
-
-fn desktop_tool_allowed(tool: DesktopTool, caps: EffectiveCapabilities) -> bool {
-    match tool {
-        DesktopTool::Observe => caps.screen,
-        DesktopTool::Computer => caps.control || caps.clipboard_read || caps.clipboard_write,
     }
 }
 
@@ -436,153 +221,10 @@ fn has_desktop_grant(caps: EffectiveCapabilities) -> bool {
         .any(|tool| desktop_tool_allowed(tool, caps))
 }
 
-impl AuthenticatedGeminiDesktopHandle {
-    /// The trusted gateway must dispatch equivalent files in-process, never
-    /// through its tokenized legacy loopback fallback.
-    pub fn has_equivalent_files(&self) -> bool {
-        self.context
-            .gemini
-            .as_ref()
-            .is_some_and(|(_, backend)| !backend.gemini_full_workspaces().is_empty())
-    }
-
-    /// Trusted in-process OAuth dispatch, never another listener. Each
-    /// command request retains a stable authenticated principal and the
-    /// exact access receipt; queued native work must recheck that receipt.
-    pub async fn dispatch(
-        &self,
-        headers: &Headers,
-        body: &[u8],
-        principal: [u8; 32],
-        session_current: comgu_files::OwnerAuthority,
-        lifetime_current: comgu_files::OwnerAuthority,
-    ) -> Response {
-        if body.len() > self.context.config.body_limit {
-            return Response::json_error(413, "payload_too_large");
-        }
-        if let Some(response) = ambiguous_headers(headers) {
-            return response;
-        }
-        let mut scope = AuthenticatedGeminiScope {
-            files: None,
-            desktop: None,
-            command: None,
-        };
-        if self.has_equivalent_files() {
-            let listener = Arc::clone(&self.listener_live);
-            let session = Arc::clone(&session_current);
-            let retired = AtomicBool::new(false);
-            let guard: comgu_files::OwnerAuthority = Arc::new(move || {
-                if retired.load(Ordering::Acquire) {
-                    return false;
-                }
-                let valid = listener.load(Ordering::Acquire)
-                    && session()
-                    && listener.load(Ordering::Acquire);
-                if !valid {
-                    retired.store(true, Ordering::Release);
-                }
-                valid && !retired.load(Ordering::Acquire)
-            });
-            let check = Arc::clone(&guard);
-            if !tokio::task::spawn_blocking(move || check())
-                .await
-                .unwrap_or(false)
-            {
-                return Response::json_error(401, "invalid_token");
-            }
-            scope.files = Some(guard);
-        }
-        if let Some((ceiling, owner)) = &self.desktop {
-            let ceiling = *ceiling;
-            let owner = Arc::clone(owner);
-            let listener_live = Arc::clone(&self.listener_live);
-            let session_current = Arc::clone(&session_current);
-            let retired = AtomicBool::new(false);
-            let authority: DesktopOwnerAuthority = Arc::new(move || {
-                let none = EffectiveCapabilities::default();
-                if retired.load(Ordering::Acquire)
-                    || !listener_live.load(Ordering::Acquire)
-                    || !session_current()
-                {
-                    retired.store(true, Ordering::Release);
-                    return none;
-                }
-                let live = ceiling.intersection(owner());
-                if live != ceiling
-                    || !has_desktop_grant(live)
-                    || !listener_live.load(Ordering::Acquire)
-                    || !session_current()
-                {
-                    retired.store(true, Ordering::Release);
-                    return none;
-                }
-                live
-            });
-            let check = Arc::clone(&authority);
-            let live = tokio::task::spawn_blocking(move || check())
-                .await
-                .unwrap_or_default();
-            if has_desktop_grant(live) {
-                scope.desktop = Some(AuthenticatedDesktopScope {
-                    ceiling,
-                    live,
-                    authority,
-                });
-            }
-        }
-        if let Some(config) = &self.command {
-            let request_current = self.command_guard(session_current);
-            let lifetime_current = self.command_guard(lifetime_current);
-            let check = Arc::clone(&request_current);
-            if tokio::task::spawn_blocking(move || check())
-                .await
-                .unwrap_or(false)
-            {
-                scope.command = Some(AuthenticatedCommandScope {
-                    config: config.clone(),
-                    authority: GeminiCommandAuthority {
-                        principal,
-                        request_current,
-                        lifetime_current,
-                    },
-                });
-            }
-        }
-        if (scope.files.is_none() && scope.desktop.is_none() && scope.command.is_none())
-            || !gemini_grant_current(&self.context, Surface::Gemini).await
-        {
-            return Response::json_error(401, "invalid_token");
-        }
-        handle_mcp(
-            &self.context,
-            Surface::Gemini,
-            headers,
-            body,
-            Some(&scope),
-            false,
-        )
-        .await
-    }
-
-    fn command_guard(&self, current: comgu_files::OwnerAuthority) -> comgu_files::OwnerAuthority {
-        let listener = Arc::clone(&self.listener_live);
-        let live = Arc::clone(&self.context.live);
-        let retired = AtomicBool::new(false);
-        Arc::new(move || {
-            if retired.load(Ordering::Acquire) {
-                return false;
-            }
-            let valid = listener.load(Ordering::Acquire)
-                && live().capabilities.command
-                && current()
-                && listener.load(Ordering::Acquire)
-                && live().capabilities.command;
-            if !valid {
-                retired.store(true, Ordering::Release);
-            }
-            valid && !retired.load(Ordering::Acquire)
-        })
+fn desktop_tool_allowed(tool: DesktopTool, caps: EffectiveCapabilities) -> bool {
+    match tool {
+        DesktopTool::Observe => caps.screen,
+        DesktopTool::Computer => caps.control || caps.clipboard_read || caps.clipboard_write,
     }
 }
 
@@ -621,6 +263,15 @@ impl RunningServer {
         self.shared_origin.clone()
     }
 
+    /// Trusted in-process OAuth dispatch, never a raw HTTP route. Only the
+    /// gateway proxy holds this handle; it carries the per-request OAuth
+    /// session and hosted-publication authority into the shared Core/Desktop
+    /// dispatch so queued native actions recheck it at each execution boundary.
+    #[must_use]
+    pub fn authenticated_gateway(&self) -> AuthenticatedGatewayHandle {
+        self.authenticated_gateway.clone()
+    }
+
     /// True only for a wired dedicated Desktop backend with at least one
     /// active owner-granted desktop capability. Publishing still requires
     /// an independently configured provider and this route's own credential.
@@ -630,12 +281,6 @@ impl RunningServer {
             let caps = live().capabilities;
             caps.screen || caps.control || caps.clipboard_read || caps.clipboard_write
         })
-    }
-
-    /// Granted OAuth-only in-process Desktop projection, never a raw URL.
-    #[must_use]
-    pub fn authenticated_gemini_desktop(&self) -> Option<AuthenticatedGeminiDesktopHandle> {
-        self.authenticated_gemini_desktop.clone()
     }
 
     #[must_use]
@@ -682,46 +327,6 @@ impl RunningServer {
     pub fn projection_handle(&self) -> SurfaceProjectionHandle {
         SurfaceProjectionHandle {
             core_guard: self.core_guard.clone(),
-            equivalent_file_guard: self
-                .authenticated_gemini_desktop
-                .as_ref()
-                .filter(|handle| handle.has_equivalent_files())
-                .and_then(|handle| {
-                    let guard = handle.context.gemini_guard.clone()?;
-                    let listener = Arc::clone(&handle.listener_live);
-                    Some(
-                        Arc::new(move || listener.load(Ordering::Acquire) && guard())
-                            as comgu_files::OwnerAuthority,
-                    )
-                }),
-            gemini_desktop: self
-                .authenticated_gemini_desktop
-                .as_ref()
-                .and_then(|handle| {
-                    handle.desktop.as_ref().map(|(ceiling, owner_authority)| {
-                        GeminiDesktopProjection {
-                            ceiling: *ceiling,
-                            owner_authority: Arc::clone(owner_authority),
-                            listener_live: Arc::clone(&handle.listener_live),
-                        }
-                    })
-                }),
-            gemini_command: self
-                .authenticated_gemini_desktop
-                .as_ref()
-                .and_then(|handle| {
-                    Some(GeminiCommandProjection {
-                        listener_live: Arc::clone(&handle.listener_live),
-                        guard: Arc::clone(handle.context.gemini_guard.as_ref()?),
-                        backend: Arc::clone(&handle.command.as_ref()?.backend),
-                    })
-                }),
-            gemini_caps: self.gemini_caps,
-            gemini_file_catalog: self.gemini_file_catalog,
-            gemini_full_catalog: self.gemini_full_catalog,
-            gemini_image_catalog: self.gemini_image_catalog,
-            gemini_generic_patch_catalog: self.gemini_generic_patch_catalog,
-            gemini_edit_catalog: self.gemini_edit_catalog,
             caches: Arc::clone(&self.caches),
         }
     }
@@ -755,11 +360,7 @@ pub struct McpServer {
     live: Arc<dyn Fn() -> LiveContext + Send + Sync>,
     backend: Arc<dyn CoreBackend>,
     core_guard: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
-    gemini: Option<(EffectiveCapabilities, Arc<dyn CoreBackend>)>,
-    gemini_guard: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     desktop_backend: Option<Arc<dyn DesktopBackend>>,
-    gemini_desktop: Option<(EffectiveCapabilities, DesktopOwnerAuthority)>,
-    gemini_command_backend: Option<Arc<dyn GeminiCommandBackend>>,
     shared_origin_port: Option<u16>,
     shared_origin_guard: comgu_files::OwnerAuthority,
 }
@@ -776,11 +377,7 @@ impl McpServer {
             backend: Arc::new(backend),
             observations: crate::OwnerObservations::default(),
             core_guard: None,
-            gemini: None,
-            gemini_guard: None,
             desktop_backend: None,
-            gemini_desktop: None,
-            gemini_command_backend: None,
             shared_origin_port: None,
             shared_origin_guard: Arc::new(|| true),
         }
@@ -801,51 +398,12 @@ impl McpServer {
         self
     }
 
-    /// Give the combined route its own approved roots and capability ceiling.
-    #[must_use]
-    pub fn with_gemini_backend(
-        mut self,
-        caps: EffectiveCapabilities,
-        backend: impl CoreBackend,
-    ) -> Self {
-        self.gemini = Some((caps, Arc::new(backend)));
-        self
-    }
-
-    /// A host-owned live authority check for the tokenized Gemini route.
-    /// Raw and OAuth-forwarded requests have the same admission requirements.
-    #[must_use]
-    pub fn with_gemini_guard(mut self, guard: impl Fn() -> bool + Send + Sync + 'static) -> Self {
-        self.gemini_guard = Some(Arc::new(guard));
-        self
-    }
-
     /// Explicitly install the host's Desktop backend and enable its separate
     /// tokenized route. Live screen/control/clipboard grants are still
     /// required. Without a backend, the separate route exposes no tools.
     #[must_use]
     pub fn with_desktop_backend(mut self, backend: impl DesktopBackend) -> Self {
         self.desktop_backend = Some(Arc::new(backend));
-        self
-    }
-
-    /// Install the independent owner opt-in for authenticated Gemini only.
-    /// This never changes the capability catalog or dispatch of the raw route.
-    #[must_use]
-    pub fn with_gemini_desktop_authority(
-        mut self,
-        initial_caps: EffectiveCapabilities,
-        authority: DesktopOwnerAuthority,
-    ) -> Self {
-        self.gemini_desktop = Some((desktop_only(initial_caps), authority));
-        self
-    }
-
-    /// Actual native scoped command service for authenticated Gemini only.
-    /// No raw tokenized route, no generic unconfined backend fallback.
-    #[must_use]
-    pub fn with_gemini_command_backend(mut self, backend: Arc<dyn GeminiCommandBackend>) -> Self {
-        self.gemini_command_backend = Some(backend);
         self
     }
 
@@ -873,75 +431,6 @@ impl McpServer {
             .desktop_backend
             .is_some()
             .then(|| Arc::clone(&self.live));
-        let gemini_file_catalog = self
-            .gemini
-            .as_ref()
-            .is_some_and(|(_, backend)| backend.gemini_read_workspaces().is_some());
-        let gemini_full_catalog = gemini_file_catalog
-            && self.gemini_guard.is_some()
-            && self
-                .gemini
-                .as_ref()
-                .is_some_and(|(_, backend)| !backend.gemini_full_workspaces().is_empty());
-        let gemini_image_catalog = gemini_file_catalog
-            && self.gemini_guard.is_some()
-            && self.gemini.as_ref().is_some_and(|(_, backend)| {
-                backend.gemini_view_image()
-                    || backend
-                        .gemini_full_workspaces()
-                        .iter()
-                        .any(|(_, caps)| caps.read)
-            });
-        let gemini_generic_patch_catalog = gemini_file_catalog
-            && self.gemini_guard.is_some()
-            && self.gemini.as_ref().is_some_and(|(_, backend)| {
-                backend
-                    .gemini_apply_patch_workspaces()
-                    .is_some_and(|aliases| !aliases.is_empty())
-                    || backend
-                        .gemini_full_workspaces()
-                        .iter()
-                        .any(|(_, caps)| file_tool_allowed(CoreTool::ApplyPatch, *caps))
-            });
-        let gemini_edit_catalog = gemini_file_catalog
-            && self.gemini_guard.is_some()
-            && self.gemini.as_ref().is_some_and(|(_, backend)| {
-                backend
-                    .gemini_authenticated_edit_workspaces()
-                    .is_some_and(|aliases| !aliases.is_empty())
-            });
-        let gemini_caps = self.gemini.as_ref().map(|(caps, _)| *caps);
-        // An independent scoped Gemini backend and grant guard, alongside
-        // the actual shared Desktop backend, are required. A generic listener
-        // cannot gain authenticated Desktop merely by setting capability bits.
-        let gemini_desktop = self.gemini_desktop.clone().filter(|(caps, _)| {
-            gemini_file_catalog
-                && self.gemini_guard.is_some()
-                && self.desktop_backend.is_some()
-                && has_desktop_grant(*caps)
-        });
-        let gemini_command = self.gemini_command_backend.as_ref().and_then(|backend| {
-            if !gemini_file_catalog
-                || self.gemini_guard.is_none()
-                || !(self.live)().capabilities.command
-            {
-                return None;
-            }
-            let mut workspaces = backend.command_workspaces();
-            workspaces.sort_unstable();
-            workspaces.dedup();
-            if workspaces.is_empty()
-                || workspaces
-                    .iter()
-                    .any(|alias| !comgu_files::valid_alias(alias))
-            {
-                return None;
-            }
-            Some(GeminiCommandConfig {
-                workspaces: workspaces.into(),
-                backend: Arc::clone(backend),
-            })
-        });
         let listener_live = Arc::new(AtomicBool::new(true));
         let thread_live = Arc::clone(&listener_live);
         let caches: Arc<[Mutex<ExposureCache>; 3]> = Arc::new(std::array::from_fn(|index| {
@@ -1026,8 +515,6 @@ impl McpServer {
                         live: self.live,
                         backend: self.backend,
                         core_guard: self.core_guard,
-                        gemini: self.gemini,
-                        gemini_guard: self.gemini_guard,
                         desktop_backend: self
                             .desktop_backend
                             .unwrap_or_else(|| Arc::new(UnavailableDesktopBackend)),
@@ -1074,29 +561,18 @@ impl McpServer {
                     }),
             }
         });
-        let authenticated_gemini_desktop = (gemini_full_catalog
-            || gemini_desktop.is_some()
-            || gemini_command.is_some())
-        .then(|| AuthenticatedGeminiDesktopHandle {
+        let authenticated_gateway = AuthenticatedGatewayHandle {
             context,
             listener_live: Arc::clone(&listener_live),
-            desktop: gemini_desktop,
-            command: gemini_command,
-        });
+        };
         Ok(RunningServer {
             listener_live,
-            authenticated_gemini_desktop,
             desktop_live,
             core_guard,
-            gemini_caps,
-            gemini_file_catalog,
-            gemini_full_catalog,
-            gemini_image_catalog,
-            gemini_generic_patch_catalog,
-            gemini_edit_catalog,
             port,
             endpoints,
             shared_origin,
+            authenticated_gateway,
             caches,
             shutdown: Some(shutdown_tx),
             thread: Some(thread),
@@ -1135,8 +611,6 @@ struct ConnectionContext {
     live: Arc<dyn Fn() -> LiveContext + Send + Sync>,
     backend: Arc<dyn CoreBackend>,
     core_guard: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
-    gemini: Option<(EffectiveCapabilities, Arc<dyn CoreBackend>)>,
-    gemini_guard: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     desktop_backend: Arc<dyn DesktopBackend>,
     caches: Arc<[Mutex<ExposureCache>; 3]>,
     responses: Mutex<ResponseCache>,
@@ -1162,237 +636,9 @@ struct InitCacheEntry {
     result: Arc<str>,
 }
 
-const GEMINI_PATCH_NAME: &str = "files_patch_v1";
-fn gemini_patch_descriptor(all: &[String], edits: &[String]) -> Value {
-    let mut descriptor = json!({
-        "name": GEMINI_PATCH_NAME,
-        "description": "Replace one unique snippet in an existing UTF-8 text file (512 KiB max). Read first. Combined snippets up to 32 KiB. Re-read on conflict.",
-        "inputSchema":{
-            "type":"object",
-            "properties":{
-                "path":{"type":"string","minLength":1,"maxLength":1024,"description":"Relative to the approved workspace, e.g. src/main.ts."},
-                "expected_sha256":{"type":"string","pattern":"^[a-fA-F0-9]{64}$","description":"Raw file sha256 from the read header."},
-                "patch":{
-                    "type":"object",
-                    "properties":{
-                        "old_text":{"type":"string","minLength":1,"maxLength":32768,"description":"One unique literal snippet, without displayed line numbers."},
-                        "new_text":{"type":"string","maxLength":32768}
-                    },
-                    "required":["old_text","new_text"],"additionalProperties":false
-                }
-            },
-            "required":["path","expected_sha256","patch"],
-            "additionalProperties":false
-        },
-        "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}
-    });
-    if all.len() > 1 {
-        let schema = &mut descriptor["inputSchema"];
-        schema["properties"]["workspace"] = json!({
-            "type":"string","enum":edits,
-            "description":"Choose one approved folder name. All paths in this call refer to this folder only."
-        });
-        if let Some(required) = schema["required"].as_array_mut() {
-            required.push(json!("workspace"));
-        }
-    }
-    descriptor
-}
-
-fn gemini_file_tool(name: &str, images: bool, generic_patch: bool) -> bool {
-    matches!(name, "read" | "find")
-        || (images && name == "view_image")
-        || (generic_patch && name == "apply_patch")
-}
-
-fn file_tool_allowed(tool: CoreTool, caps: EffectiveCapabilities) -> bool {
-    match tool {
-        CoreTool::Read => caps.read || caps.browse || caps.metadata,
-        CoreTool::ViewImage => caps.read,
-        CoreTool::Find => caps.search,
-        CoreTool::ApplyPatch => caps.create || caps.edit || caps.move_file || caps.delete_file,
-        _ => false,
-    }
-}
-
 impl ConnectionContext {
-    fn authenticated_file_aliases(
-        &self,
-        tool: CoreTool,
-        live: EffectiveCapabilities,
-    ) -> Vec<String> {
-        let Some((_, backend)) = &self.gemini else {
-            return Vec::new();
-        };
-        let mut aliases: Vec<_> = backend
-            .gemini_full_workspaces()
-            .iter()
-            .filter(|(_, caps)| file_tool_allowed(tool, live.intersection(*caps)))
-            .map(|(alias, _)| alias.clone())
-            .collect();
-        let legacy = match tool {
-            CoreTool::Read if live.read => backend.gemini_read_workspaces(),
-            CoreTool::Find if live.search => backend.gemini_read_workspaces(),
-            CoreTool::ViewImage if live.read && backend.gemini_view_image() => {
-                backend.gemini_read_workspaces()
-            }
-            CoreTool::ApplyPatch if live.read && live.edit => {
-                backend.gemini_apply_patch_workspaces()
-            }
-            _ => None,
-        };
-        if let Some(legacy) = legacy {
-            aliases.extend_from_slice(legacy);
-        }
-        aliases.sort_unstable();
-        aliases.dedup();
-        aliases
-    }
-
-    fn authenticated_all_aliases(&self) -> Vec<String> {
-        let Some((_, backend)) = &self.gemini else {
-            return Vec::new();
-        };
-        let mut aliases = backend
-            .gemini_read_workspaces()
-            .unwrap_or_default()
-            .to_vec();
-        aliases.extend(
-            backend
-                .gemini_full_workspaces()
-                .iter()
-                .map(|(alias, _)| alias.clone()),
-        );
-        aliases.sort_unstable();
-        aliases.dedup();
-        aliases
-    }
-
-    fn authenticated_file_descriptors(&self, live: EffectiveCapabilities) -> Vec<Value> {
-        let mut tools = Vec::new();
-        let all = self.authenticated_all_aliases();
-        for tool in [
-            CoreTool::Read,
-            CoreTool::ViewImage,
-            CoreTool::Find,
-            CoreTool::ApplyPatch,
-        ] {
-            let aliases = self.authenticated_file_aliases(tool, live);
-            if aliases.is_empty() {
-                continue;
-            }
-            let mut descriptor = crate::descriptors::descriptor(tool);
-            let detail = if tool == CoreTool::ApplyPatch {
-                " Full-owner-shared workspaces use the Core V4A operations permitted by their individual current grant. Legacy Edit permits existing-file updates only. Choose one approved workspace. Never blindly replay an unconfirmed mutation."
-            } else if tool == CoreTool::Read {
-                " Full-owner-shared workspaces use the Core read/browse/metadata permissions individually. Legacy Read/Edit remains text-only. For the exact snippet files_patch_v1, text_digest=true requests the original bounded text-and-raw-SHA-256 format. All paths stay in the selected workspace."
-            } else {
-                " Select one approved workspace. All paths refer to that workspace only."
-            };
-            if let Some(description) = descriptor["description"].as_str() {
-                descriptor["description"] = json!(format!("{description}{detail}"));
-            }
-            if tool == CoreTool::Read {
-                descriptor["inputSchema"]["properties"]["text_digest"] = json!({"type":"boolean","description":"Request the original bounded text plus raw SHA-256 for files_patch_v1; requires Read, regular text file only."});
-            }
-            if all.len() > 1 {
-                let schema = &mut descriptor["inputSchema"];
-                schema["properties"]["workspace"] = json!({"type":"string","enum":aliases,"description":"Select one approved folder. All paths must remain inside it."});
-                if let Some(required) = schema["required"].as_array_mut() {
-                    required.push(json!("workspace"));
-                } else {
-                    schema["required"] = json!(["workspace"]);
-                }
-            }
-            tools.push(descriptor);
-        }
-        if live.read
-            && live.edit
-            && let Some((_, backend)) = &self.gemini
-            && let Some(edits) = backend.gemini_authenticated_edit_workspaces()
-            && !edits.is_empty()
-        {
-            tools.push(gemini_patch_descriptor(&all, edits));
-        }
-        tools
-    }
-
-    fn workspace_catalog(&self, surface: Surface) -> Option<&[String]> {
-        if surface != Surface::Gemini {
-            return None;
-        }
-        self.gemini.as_ref()?.1.gemini_read_workspaces()
-    }
-
-    fn image_catalog(&self, surface: Surface) -> bool {
-        self.gemini_guard.is_some()
-            && self
-                .workspace_catalog(surface)
-                .is_some_and(|aliases| !aliases.is_empty())
-            && self
-                .gemini
-                .as_ref()
-                .is_some_and(|(_, backend)| backend.gemini_view_image())
-    }
-
-    fn generic_patch_catalog(&self, surface: Surface) -> Option<&[String]> {
-        if self.gemini_guard.is_none() || self.workspace_catalog(surface).is_none() {
-            return None;
-        }
-        self.gemini
-            .as_ref()?
-            .1
-            .gemini_apply_patch_workspaces()
-            .filter(|aliases| !aliases.is_empty())
-    }
-
-    fn edit_catalog(&self, surface: Surface) -> Option<&[String]> {
-        // Independent of the generic Core tool inventory and never available
-        // for an unguarded custom Gemini backend.
-        if self.gemini_guard.is_none() || self.workspace_catalog(surface).is_none() {
-            return None;
-        }
-        self.gemini
-            .as_ref()?
-            .1
-            .gemini_edit_workspaces()
-            .filter(|aliases| !aliases.is_empty())
-    }
-
-    fn instructions(&self, surface: Surface) -> &'static str {
-        if self.generic_patch_catalog(surface).is_some() {
-            return "ComGu Gemini exposes only tools enabled for explicitly shared workspaces. Read before editing. apply_patch updates existing files only in one Edit-shared folder; creating, moving and deleting files are not granted by Gemini Edit. files_patch_v1 is a separate exact snippet tool on qualified native platforms. Use tools/list for the actual tools and select the workspace when required.";
-        }
-        match (
-            self.edit_catalog(surface).is_some(),
-            self.image_catalog(surface),
-        ) {
-            (true, true) => {
-                "ComGu Gemini provides text read, image viewing, find and exact snippet edits only inside explicitly shared folders and according to their individual grants. Use tools/list for the current tools. If more than one folder is shared, select one workspace for each call."
-            }
-            (true, false) => {
-                "ComGu Gemini provides text read, find and exact snippet edits only inside explicitly shared folders and according to their individual grants. Use tools/list for the current tools. If more than one folder is shared, select one workspace for each call."
-            }
-            (false, true) => {
-                "ComGu Gemini provides text read, image viewing and find only inside folders explicitly shared with Gemini. Use tools/list for the current tools. If more than one folder is shared, select one workspace for each call."
-            }
-            (false, false) if self.workspace_catalog(surface).is_some() => {
-                "ComGu Gemini provides text read and find only inside folders explicitly shared with Gemini. Use tools/list for the current tools. If more than one folder is shared, select one workspace for each call."
-            }
-            _ => SurfaceProfile::of(surface).instructions(),
-        }
-    }
-
-    fn for_surface(&self, surface: Surface) -> (LiveContext, &dyn CoreBackend) {
-        let mut live = (self.live)();
-        if surface == Surface::Gemini
-            && let Some((caps, backend)) = &self.gemini
-        {
-            // A cached route can never restore a revoked live grant.
-            live.capabilities = live.capabilities.intersection(*caps);
-            return (live, backend.as_ref());
-        }
-        (live, self.backend.as_ref())
+    fn for_surface(&self, _surface: Surface) -> (LiveContext, &dyn CoreBackend) {
+        ((self.live)(), self.backend.as_ref())
     }
 
     fn snapshot(&self, surface: Surface, live: LiveContext) -> ExposureSnapshot {
@@ -1422,74 +668,7 @@ impl ConnectionContext {
         }) {
             return Arc::clone(&entry.result);
         }
-        let mut tools = SurfaceProfile::of(surface).descriptors(snapshot);
-        if surface == Surface::Gemini {
-            tools.retain(|tool| !tool["name"].as_str().is_some_and(is_gemini_command_tool));
-        }
-        if let Some(aliases) = self.workspace_catalog(surface) {
-            tools.retain(|tool| {
-                !aliases.is_empty()
-                    && tool["name"].as_str().is_some_and(|name| {
-                        gemini_file_tool(
-                            name,
-                            self.image_catalog(surface),
-                            self.generic_patch_catalog(surface).is_some(),
-                        )
-                    })
-            });
-            for tool in &mut tools {
-                if tool["name"] == "read" {
-                    tool["title"] = json!("Read text files");
-                    tool["description"] = json!(
-                        "Read only approved regular UTF-8 or BOM-marked UTF-16 text files. Relative paths and globs resolve within the chosen workspace; absolute paths must remain inside it. Returns numbered lines and the raw file SHA-256. Results page at 48 KiB per call; files larger than 512 KiB are currently refused, including range reads."
-                    );
-                    tool["inputSchema"]["properties"]["paths"]["description"] = json!(
-                        "Workspace-relative paths or approved absolute paths; supports globs (*, ?, **)."
-                    );
-                    tool["inputSchema"]["properties"]["max_bytes"]["description"] = json!(
-                        "Per-file text limit, subject to the 48 KiB aggregate response cap. Continue with start_line when more lines follow."
-                    );
-                } else if tool["name"] == "view_image" {
-                    tool["inputSchema"]["properties"]["path"]["description"] = json!(
-                        "One workspace-relative image file or approved absolute path inside the selected workspace."
-                    );
-                } else if tool["name"] == "find" {
-                    tool["inputSchema"]["properties"]["path"]["description"] = json!(
-                        "Search a workspace-relative file/folder or approved absolute path. Omit to search only the selected folder."
-                    );
-                }
-                if tool["name"] == "apply_patch" {
-                    tool["description"] = json!(
-                        "Use the Core V4A patch syntax to update existing text files in one Edit-shared workspace. Read first. Update File hunks only; Add File, Delete File and Move to are not allowed. Relative paths resolve inside the selected workspace. Inspect the files before retrying an unconfirmed mutation."
-                    );
-                }
-                if aliases.len() > 1 {
-                    let offered = if tool["name"] == "apply_patch" {
-                        self.generic_patch_catalog(surface).unwrap_or(&[])
-                    } else {
-                        aliases
-                    };
-                    let schema = &mut tool["inputSchema"];
-                    schema["properties"]["workspace"] = json!({
-                        "type": "string", "enum": offered,
-                        "description": "Choose one approved folder name. All paths in this call refer to this folder only."
-                    });
-                    if let Some(required) = schema["required"].as_array_mut() {
-                        required.push(json!("workspace"));
-                    } else {
-                        schema["required"] = json!(["workspace"]);
-                    }
-                }
-            }
-        }
-        if let (Some(all), Some(edits)) =
-            (self.workspace_catalog(surface), self.edit_catalog(surface))
-            && snapshot
-                .tools()
-                .any(|tool| tool == CoreTool::ApplyPatch.capability())
-        {
-            tools.push(gemini_patch_descriptor(all, edits));
-        }
+        let tools = SurfaceProfile::of(surface).descriptors(snapshot);
         let mut result = json!({ "tools": tools });
         if modern {
             result["resultType"] = json!("complete");
@@ -1524,7 +703,7 @@ impl ConnectionContext {
             "protocolVersion": version,
             "serverInfo": self.server_info(surface),
             "capabilities": { "tools": { "listChanged": true } },
-            "instructions": self.instructions(surface),
+            "instructions": SurfaceProfile::of(surface).instructions(),
         });
         let serialized: Arc<str> =
             Arc::from(serde_json::to_string(&result).unwrap_or_else(|_| "{}".to_owned()));
@@ -1534,6 +713,71 @@ impl ConnectionContext {
             result: Arc::clone(&serialized),
         });
         serialized
+    }
+}
+
+/// Trusted in-process OAuth dispatch for the gateway proxy. It carries the
+/// per-request OAuth session and hosted-publication authority into the shared
+/// Core/Desktop dispatch so queued native actions recheck that authority at
+/// each execution boundary, not only before and after the HTTP response.
+#[derive(Clone)]
+pub struct AuthenticatedGatewayHandle {
+    context: Arc<ConnectionContext>,
+    listener_live: Arc<AtomicBool>,
+}
+
+struct AuthenticatedGatewayScope {
+    authority: comgu_files::OwnerAuthority,
+}
+
+impl AuthenticatedGatewayHandle {
+    /// Dispatch one authenticated gateway request in-process. `session_current`
+    /// is the gateway's live OAuth session and hosted-publication predicate;
+    /// it is rechecked at every native dispatch boundary, including queued
+    /// Desktop actions, not only before and after the response.
+    pub async fn dispatch(
+        &self,
+        headers: &Headers,
+        body: &[u8],
+        session_current: comgu_files::OwnerAuthority,
+    ) -> Response {
+        if body.len() > self.context.config.body_limit {
+            return Response::json_error(413, "payload_too_large");
+        }
+        if let Some(response) = ambiguous_headers(headers) {
+            return response;
+        }
+        let listener = Arc::clone(&self.listener_live);
+        let session = Arc::clone(&session_current);
+        let retired = AtomicBool::new(false);
+        let authority: comgu_files::OwnerAuthority = Arc::new(move || {
+            if retired.load(Ordering::Acquire) {
+                return false;
+            }
+            let valid =
+                listener.load(Ordering::Acquire) && session() && listener.load(Ordering::Acquire);
+            if !valid {
+                retired.store(true, Ordering::Release);
+            }
+            valid && !retired.load(Ordering::Acquire)
+        });
+        let check = Arc::clone(&authority);
+        if !tokio::task::spawn_blocking(move || check())
+            .await
+            .unwrap_or(false)
+        {
+            return Response::json_error(401, "invalid_token");
+        }
+        let scope = AuthenticatedGatewayScope { authority };
+        handle_mcp(
+            &self.context,
+            Surface::Gemini,
+            headers,
+            body,
+            Some(&scope),
+            false,
+        )
+        .await
     }
 }
 
@@ -1703,7 +947,7 @@ async fn write_and_close(stream: &mut TcpStream, response: &Response) -> std::io
 }
 
 async fn core_grant_current(context: &ConnectionContext, surface: Surface) -> bool {
-    if surface != Surface::Core {
+    if !matches!(surface, Surface::Core | Surface::Gemini) {
         return true;
     }
     let Some(guard) = context.core_guard.as_ref().map(Arc::clone) else {
@@ -1711,22 +955,6 @@ async fn core_grant_current(context: &ConnectionContext, surface: Surface) -> bo
     };
     // Settings and native identity checks may block; don't do them on the
     // MCP event loop. Old Core requests cannot race a new owner epoch.
-    tokio::task::spawn_blocking(move || guard())
-        .await
-        .unwrap_or(false)
-}
-
-async fn gemini_grant_current(context: &ConnectionContext, surface: Surface) -> bool {
-    if surface != Surface::Gemini {
-        return true;
-    }
-    let Some(guard) = context.gemini_guard.as_ref().map(Arc::clone) else {
-        // Only legacy standalone/test listeners without an independent
-        // Gemini backend retain the original low-level fixture contract.
-        // An independently configured grant is not usable without its guard.
-        return context.gemini.is_none();
-    };
-    // Never perform filesystem/settings I/O on the async listener worker.
     tokio::task::spawn_blocking(move || guard())
         .await
         .unwrap_or(false)
@@ -1740,6 +968,29 @@ async fn shared_origin_current(context: &ConnectionContext, filtered: bool) -> b
     tokio::task::spawn_blocking(move || guard())
         .await
         .unwrap_or(false)
+}
+
+async fn authenticated_current(authenticated: Option<&AuthenticatedGatewayScope>) -> bool {
+    let Some(scope) = authenticated else {
+        return true;
+    };
+    let guard = Arc::clone(&scope.authority);
+    tokio::task::spawn_blocking(move || guard())
+        .await
+        .unwrap_or(false)
+}
+
+fn live_owner_authority(
+    guard: comgu_files::OwnerAuthority,
+    live: Arc<dyn Fn() -> LiveContext + Send + Sync>,
+) -> DesktopOwnerAuthority {
+    Arc::new(move || {
+        if guard() {
+            live().capabilities
+        } else {
+            EffectiveCapabilities::default()
+        }
+    })
 }
 
 async fn handle_request(
@@ -1774,9 +1025,6 @@ async fn handle_request(
         return (Response::json_error(404, "not_found"), Vec::new());
     }
     if admitted.purpose() == Purpose::ProtectedResourceMetadata {
-        if !gemini_grant_current(context, admitted.surface()).await {
-            return (Response::json_error(404, "not_found"), Vec::new());
-        }
         let base_path = path.strip_prefix(PROTECTED_RESOURCE_PREFIX).unwrap_or(path);
         let resource_name = SurfaceProfile::of(admitted.surface()).resource_name();
         let body = json!({
@@ -1866,12 +1114,6 @@ async fn handle_request(
     };
     if !accepts_mcp(accept) {
         return (Response::json_error(406, "not_acceptable"), Vec::new());
-    }
-    // Recheck after all body reads and framing checks, immediately before
-    // dispatch. An already-admitted but slow request cannot begin new work
-    // after the workspace has been revoked.
-    if !gemini_grant_current(context, admitted.surface()).await {
-        return (Response::json_error(404, "not_found"), Vec::new());
     }
     if !shared_origin_current(context, filtered).await {
         return (Response::json_error(404, "not_found"), Vec::new());
@@ -2256,7 +1498,7 @@ async fn handle_mcp(
     surface: Surface,
     headers: &Headers,
     body: &[u8],
-    authenticated: Option<&AuthenticatedGeminiScope>,
+    authenticated: Option<&AuthenticatedGatewayScope>,
     filtered: bool,
 ) -> Response {
     let value = match strict_json::parse(body) {
@@ -2332,51 +1574,19 @@ async fn handle_mcp(
             match reply {
                 Reply::Initialized { version } => {
                     let result = context.init_result_json(surface, version);
-                    if let Some(scope) = authenticated {
-                        let mut value: Value = serde_json::from_str(&result).unwrap_or_default();
-                        value["instructions"] =
-                            json!(gemini_authenticated_instructions(context, scope));
-                        rpc_success(id, value, false)
-                    } else {
-                        rpc_success_cached(id, &result, false)
-                    }
+                    rpc_success_cached(id, &result, false)
                 }
                 Reply::ListTools(era) => {
                     let modern = matches!(era, Era::Modern);
                     let result = context.list_result_json(surface, snapshot, modern);
-                    if let Some(scope) = authenticated {
-                        let mut value: Value = serde_json::from_str(&result).unwrap_or_default();
-                        if let Some(tools) = value.get_mut("tools").and_then(Value::as_array_mut) {
-                            if scope.files.is_some() {
-                                *tools = context.authenticated_file_descriptors(live.capabilities);
-                            }
-                            if let Some(command) = &scope.command {
-                                for tool in [CoreTool::ExecCommand, CoreTool::WriteStdin] {
-                                    tools.push(gemini_command_descriptor(
-                                        tool,
-                                        &command.config.workspaces,
-                                    ));
-                                }
-                            }
-                            if let Some(desktop) = &scope.desktop {
-                                for tool in DesktopTool::ALL {
-                                    if desktop_tool_allowed(tool, desktop.ceiling) {
-                                        tools.push(crate::descriptors::desktop_descriptor(tool));
-                                    }
-                                }
-                            }
-                        }
-                        rpc_success(id, value, modern)
-                    } else {
-                        rpc_success_cached(id, &result, modern)
-                    }
+                    rpc_success_cached(id, &result, modern)
                 }
                 Reply::Discover { supported_versions } => {
                     let server_info = context.server_info(surface);
                     let result = json!({
                         "supportedVersions": supported_versions,
                         "capabilities": { "tools": { "listChanged": true } },
-                        "instructions": authenticated.map_or_else(|| context.instructions(surface).to_owned(), |scope| gemini_authenticated_instructions(context, scope)),
+                        "instructions": SurfaceProfile::of(surface).instructions(),
                         "resultType": "complete",
                         "ttlMs": 0,
                         "cacheScope": "private",
@@ -2404,6 +1614,8 @@ async fn handle_mcp(
     };
     if !shared_origin_current(context, filtered).await {
         Response::json_error(404, "not_found")
+    } else if !authenticated_current(authenticated).await {
+        Response::json_error(401, "invalid_token")
     } else {
         response
     }
@@ -2499,123 +1711,6 @@ fn validate_tool_call<'a>(
     })
 }
 
-/// Principal-preserving gateway extensions must not forward desktop work to
-/// a tokenized raw route. While no trusted native Gemini window consent/input
-/// backend exists, refuse recognized desktop calls here with the identical
-/// envelope checks and unregistered-tool response used by the normal MCP
-/// listener. Other valid methods remain on their existing workspace route.
-/// No backend runs and no desktop registration or grant is created.
-#[must_use]
-pub fn unregistered_gemini_desktop_call(headers: &Headers, body: &[u8]) -> Option<Response> {
-    unregistered_gemini_scoped_call(headers, body, false)
-}
-
-/// Exact authenticated-only command and Desktop tool names; never forward
-/// such calls through a tokenized raw MCP endpoint.
-#[must_use]
-pub fn unregistered_gemini_authenticated_call(headers: &Headers, body: &[u8]) -> Option<Response> {
-    unregistered_gemini_scoped_call(headers, body, true)
-}
-
-fn unregistered_gemini_scoped_call(
-    headers: &Headers,
-    body: &[u8],
-    command: bool,
-) -> Option<Response> {
-    let value = match strict_json::parse(body) {
-        Ok(value) => value,
-        Err(_) => return Some(Response::json_error(400, "invalid_json")),
-    };
-    let object = value.as_object()?;
-    if object.get("method").and_then(Value::as_str) != Some("tools/call") {
-        return None;
-    }
-    let params = object.get("params").and_then(Value::as_object)?;
-    let name = params.get("name").and_then(Value::as_str)?;
-    if DesktopTool::from_name(name).is_none() && !(command && is_gemini_command_tool(name)) {
-        return None;
-    }
-    let id = match parse_rpc_id(object) {
-        Ok(id) => id,
-        Err(response) => return Some(response),
-    };
-    if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-        return Some(protocol_error(400, id, -32600, "Invalid Request"));
-    }
-    Some(match validate_tool_call(headers, id, Some(params)) {
-        Ok(call) => rpc_error(
-            call.id,
-            -32602,
-            &format!("Tool {} not found", call.name),
-            call.modern,
-        ),
-        Err(response) => response,
-    })
-}
-
-fn is_gemini_command_tool(name: &str) -> bool {
-    matches!(name, "exec_command" | "write_stdin")
-}
-
-fn gemini_authenticated_instructions(
-    context: &ConnectionContext,
-    scope: &AuthenticatedGeminiScope,
-) -> String {
-    let mut instructions = if scope.files.is_some() {
-        "ComGu Gemini combines the approved Core and Desktop tools on one authenticated connector. Full-owner-shared folders use the same native Core file engine and individually granted operations. Legacy Read/Edit folders retain their narrower scopes. Choose one workspace; do not replay an unconfirmed mutation. The separate exact snippet files_patch_v1 is available only on qualified native platforms.".to_owned()
-    } else {
-        context.instructions(Surface::Gemini).to_owned()
-    };
-    if scope.command.is_some() {
-        instructions.push_str(" Terminal access is separately approved for the listed command workspaces only. Use the scoped native exec_command/write_stdin tools, with a stable request_id per new command or nonempty input and job_id for durable status. Never replay a command whose result is unconfirmed.");
-    }
-    if scope.desktop.is_some() {
-        instructions.push_str(" The owner has separately approved Full Desktop for this authenticated Gemini connection. Desktop tools use the same foreground mouse/keyboard and window selection as ChatGPT, and are not isolated to a window. Use only the enabled screen/input/clipboard grants; background input is not available.");
-    }
-    instructions
-}
-
-fn gemini_command_descriptor(tool: CoreTool, workspaces: &[String]) -> Value {
-    let mut descriptor = crate::descriptors::descriptor(tool);
-    let schema = &mut descriptor["inputSchema"];
-    schema["properties"]["workspace"] = json!({
-        "type":"string", "enum":workspaces,
-        "description":"Select one of the explicitly approved command workspaces."
-    });
-    schema["properties"]["request_id"] = json!({
-        "type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9._:-]+$",
-        "description":"Stable unique identifier for this new operation. Reuse it only to recover the same result; never repeat a possibly applied effect under a new identifier."
-    });
-    let mut required = Vec::new();
-    if workspaces.len() > 1 {
-        required.push(json!("workspace"));
-    }
-    match tool {
-        CoreTool::ExecCommand => required.push(json!("request_id")),
-        CoreTool::WriteStdin => {
-            schema["properties"]["job_id"] = json!({
-                "type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9._:-]+$",
-                "description":"Durable owned job identifier. Supply mode=status to recover status after a session is unavailable."
-            });
-            schema["properties"]["request_id"]["description"] = json!(
-                "Required for nonempty input except durable Ctrl-C cancellation. Reuse the same identifier to recover a possibly admitted input, not a new one."
-            );
-            schema["anyOf"] = json!([{"required":["session_id"]},{"required":["job_id"]}]);
-        }
-        _ => unreachable!("only terminal descriptors"),
-    }
-    schema["required"] = Value::Array(required);
-    let properties = &mut descriptor["outputSchema"]["properties"];
-    properties["job_id"] = json!({"type":"string","description":"Durable job identifier."});
-    properties["job_state"] = json!({"type":"string"});
-    properties["detail"] = json!({"type":"string"});
-    properties["input_repeated"] = json!({"type":"boolean"});
-    properties["confinement"] = json!({"type":"string"});
-    properties["confinement_limitations"] =
-        json!({"type":"string","description":"Actual native confinement limitations."});
-    descriptor
-}
-
 fn revoked_desktop_result(
     tool: DesktopTool,
     arguments: &Value,
@@ -2685,11 +1780,11 @@ fn withheld_gemini_patch_outcome(confirmed: bool) -> ToolOutcome {
     outcome
 }
 
-/// A trusted in-process OAuth proxy can withhold a delayed workspace patch
-/// receipt using the same exact RPC envelope and a data-free status. No raw
-/// result or user-provided principal enters this renderer.
+/// A trusted in-process OAuth proxy can withhold a delayed tool result after
+/// authorization loss using the same exact RPC envelope and a data-free
+/// outcome. No raw result or user-provided principal enters this renderer.
 #[must_use]
-pub fn withheld_gemini_patch_response(
+pub fn withheld_gemini_response(
     headers: &Headers,
     body: &[u8],
     confirmed: bool,
@@ -2705,12 +1800,24 @@ pub fn withheld_gemini_patch_response(
     let id = parse_rpc_id(object).ok()?;
     let params = object.get("params").and_then(Value::as_object)?;
     let call = validate_tool_call(headers, id, Some(params)).ok()?;
-    if !matches!(call.name, GEMINI_PATCH_NAME | "apply_patch") {
-        return None;
-    }
+    let outcome = match call.name {
+        "apply_patch" => withheld_gemini_patch_outcome(confirmed),
+        "exec_command" | "write_stdin" => ToolOutcome::error(if confirmed {
+            "COMMAND_RESULT_WITHHELD: the admitted operation returned a result, but authorization was revoked before delivery. A job may still be running. Inspect local Activity; do not replay."
+        } else {
+            "COMMAND_UNCONFIRMED: authorization was revoked before result delivery. Effects may have occurred; inspect local Activity before repeating. Do not replay."
+        }),
+        "read" | "find" | "view_image" => ToolOutcome::error(
+            "TOOL_DISABLED: Gemini authorization revoked before result delivery.",
+        ),
+        "observe" | "computer" => ToolOutcome::error(
+            "OUTCOME_UNCONFIRMED: authorization revoked; result withheld. Prior actions may already have executed. Do not replay automatically.",
+        ),
+        _ => return None,
+    };
     Some(rpc_success_outcome(
         call.id,
-        &withheld_gemini_patch_outcome(confirmed),
+        &outcome,
         call.modern,
         &SurfaceProfile::of(Surface::Gemini).server_info(server_version),
     ))
@@ -2722,7 +1829,7 @@ async fn handle_tools_call(
     headers: &Headers,
     id: Option<Id<'_>>,
     params: Option<&serde_json::Map<String, Value>>,
-    authenticated: Option<&AuthenticatedGeminiScope>,
+    authenticated: Option<&AuthenticatedGatewayScope>,
     filtered: bool,
 ) -> Response {
     let ValidToolCall {
@@ -2736,262 +1843,7 @@ async fn handle_tools_call(
     };
     let (live, backend) = context.for_surface(surface);
     let snapshot = context.snapshot(surface, live);
-    if surface == Surface::Gemini && is_gemini_command_tool(name) {
-        let Some(command) = authenticated.and_then(|scope| scope.command.as_ref()) else {
-            return rpc_error(id, -32602, &format!("Tool {name} not found"), modern);
-        };
-        let tool = CoreTool::from_name(name).expect("exact terminal name");
-        let backend = Arc::clone(&command.config.backend);
-        let authority = command.authority.clone();
-        let observations = context.observations.clone();
-        let arguments = arguments.clone();
-        let outcome = tokio::task::spawn_blocking(move || {
-            let current = authority.request_current();
-            if !current() {
-                return ToolOutcome::error(comgu_files::OWNER_AUTHORITY_REVOKED);
-            }
-            let started = observations.begin(surface);
-            let outcome = backend.call(tool, &arguments, authority);
-            let durable = crate::OwnerObservations::durable(tool.name(), &outcome);
-            let outcome = if current() {
-                outcome
-            } else {
-                // A native command/input may have taken effect and a long
-                // job may still be running. Never deliver private output or
-                // job/session handles after revocation, or invite replay.
-                if outcome.is_error
-                    && outcome.structured_content.is_none()
-                    && matches!(outcome.content.as_slice(), [ToolContent::Text(message)] if message == comgu_files::OWNER_AUTHORITY_REVOKED)
-                {
-                    outcome
-                } else {
-                    ToolOutcome::error(if outcome.is_error {
-                        "COMMAND_UNCONFIRMED: authorization was revoked before result delivery. Effects may have occurred; inspect local Activity before repeating. Do not replay."
-                    } else {
-                        "COMMAND_RESULT_WITHHELD: the admitted operation returned a result, but authorization was revoked before delivery. A job may still be running. Inspect local Activity; do not replay."
-                    })
-                }
-            };
-            observations.completed(surface, tool.name(), started, &outcome, durable);
-            outcome
-        }).await.unwrap_or_else(|_| ToolOutcome::error("COMMAND_UNCONFIRMED: native command result unavailable. Inspect local Activity before repeating; do not replay."));
-        return rpc_success_outcome(id, &outcome, modern, context.server_info(surface));
-    }
-    if surface == Surface::Gemini
-        && let Some(desktop) = authenticated.and_then(|scope| scope.desktop.as_ref())
-        && let Some(tool) = DesktopTool::from_name(name)
-    {
-        if !desktop_tool_allowed(tool, desktop.ceiling) {
-            return rpc_error(id, -32602, &format!("Tool {name} not found"), modern);
-        }
-        let authority = Arc::clone(&desktop.authority);
-        let check = Arc::clone(&authority);
-        let live = desktop.live.intersection(
-            tokio::task::spawn_blocking(move || check())
-                .await
-                .unwrap_or_default(),
-        );
-        let outcome = if desktop_tool_allowed(tool, live) {
-            let started = context.observations.begin(surface);
-            let request_id = request_id_header(headers);
-            let outcome = context
-                .desktop_backend
-                .call(DesktopToolCall {
-                    tool,
-                    arguments,
-                    request_id: request_id.as_deref(),
-                    live: LiveContext { capabilities: live },
-                    owner_authority: Some(Arc::clone(&authority)),
-                })
-                .await;
-            let current = tokio::task::spawn_blocking(move || authority())
-                .await
-                .unwrap_or_default();
-            let outcome = if desktop_tool_allowed(tool, current) {
-                outcome
-            } else {
-                // Capture/clipboard may have completed while the owner or
-                // OAuth grant was revoked. Never deliver that data after a
-                // known revocation. Native side effects cannot be undone;
-                // preserve acknowledged progress without inviting replay.
-                revoked_desktop_result(tool, arguments, &outcome)
-            };
-            context
-                .observations
-                .completed(surface, tool.name(), started, &outcome, false);
-            outcome
-        } else {
-            ToolOutcome::error(desktop_disabled_message(tool))
-        };
-        return rpc_success_outcome(id, &outcome, modern, context.server_info(surface));
-    }
-    if surface == Surface::Gemini
-        && let Some(authority) = authenticated.and_then(|scope| scope.files.as_ref())
-    {
-        let strict = name == GEMINI_PATCH_NAME;
-        let file_tool = CoreTool::from_name(name).filter(|tool| {
-            matches!(
-                tool,
-                CoreTool::Read | CoreTool::ViewImage | CoreTool::Find | CoreTool::ApplyPatch
-            )
-        });
-        if strict || file_tool.is_some() {
-            let check = Arc::clone(authority);
-            if !tokio::task::spawn_blocking(move || check())
-                .await
-                .unwrap_or(false)
-            {
-                return rpc_success_outcome(
-                    id,
-                    &ToolOutcome::error(comgu_files::OWNER_AUTHORITY_REVOKED),
-                    modern,
-                    context.server_info(surface),
-                );
-            }
-            let (started, outcome) = if strict {
-                if !live.capabilities.read
-                    || !live.capabilities.edit
-                    || backend
-                        .gemini_authenticated_edit_workspaces()
-                        .is_none_or(|aliases| aliases.is_empty())
-                {
-                    return rpc_error(id, -32602, &format!("Tool {name} not found"), modern);
-                }
-                let started = context.observations.begin(surface);
-                let outcome = backend
-                    .call_gemini_authenticated_patch(arguments, live, Arc::clone(authority))
-                    .await;
-                (started, outcome)
-            } else {
-                let tool = file_tool.expect("file tool");
-                if context
-                    .authenticated_file_aliases(tool, live.capabilities)
-                    .is_empty()
-                {
-                    return rpc_error(id, -32602, &format!("Tool {name} not found"), modern);
-                }
-                let request_id = request_id_header(headers);
-                let started = context.observations.begin(surface);
-                let outcome = backend
-                    .call_gemini_authenticated(
-                        ToolCall {
-                            tool,
-                            arguments,
-                            request_id: request_id.as_deref(),
-                            live,
-                        },
-                        Arc::clone(authority),
-                    )
-                    .await;
-                (started, outcome)
-            };
-            let check = Arc::clone(authority);
-            let outcome = if tokio::task::spawn_blocking(move || check())
-                .await
-                .unwrap_or(false)
-                && gemini_grant_current(context, surface).await
-            {
-                outcome
-            } else if strict || file_tool == Some(CoreTool::ApplyPatch) {
-                // Successful native Core output is withheld on revoke; do not
-                // fabricate an applied receipt from an ambiguous result.
-                withheld_gemini_patch_outcome(
-                    strict && !outcome.is_error
-                        || (!outcome.is_error
-                            && outcome
-                                .structured_content
-                                .as_ref()
-                                .is_some_and(|receipt| receipt["status"] == "updated")),
-                )
-            } else {
-                ToolOutcome::error(
-                    "TOOL_DISABLED: Gemini workspace authorization revoked before result delivery.",
-                )
-            };
-            let operation = file_tool.map_or(GEMINI_PATCH_NAME, CoreTool::name);
-            context
-                .observations
-                .completed(surface, operation, started, &outcome, false);
-            return rpc_success_outcome(id, &outcome, modern, context.server_info(surface));
-        }
-    }
-    if name == GEMINI_PATCH_NAME {
-        if context.edit_catalog(surface).is_none()
-            || assess_live(snapshot, CoreTool::ApplyPatch, live) == Prerequisite::NotRegistered
-        {
-            return rpc_error(id, -32602, &format!("Tool {name} not found"), modern);
-        }
-        let outcome = if live.capabilities.read && live.capabilities.edit {
-            let started = context.observations.begin(surface);
-            let outcome = backend.call_gemini_patch(arguments, live).await;
-            let outcome = if gemini_grant_current(context, surface).await {
-                outcome
-            } else {
-                withheld_gemini_patch_outcome(!outcome.is_error)
-            };
-            context
-                .observations
-                .completed(surface, GEMINI_PATCH_NAME, started, &outcome, false);
-            outcome
-        } else {
-            ToolOutcome::error("TOOL_DISABLED: read and edit must both be enabled.")
-        };
-        return rpc_success_outcome(id, &outcome, modern, context.server_info(surface));
-    }
-    if surface == Surface::Gemini
-        && name == "apply_patch"
-        && context.workspace_catalog(surface).is_some()
-    {
-        if context.generic_patch_catalog(surface).is_none()
-            || assess_live(snapshot, CoreTool::ApplyPatch, live) == Prerequisite::NotRegistered
-        {
-            return rpc_error(id, -32602, &format!("Tool {name} not found"), modern);
-        }
-        let outcome = if live.capabilities.read && live.capabilities.edit {
-            let started = context.observations.begin(surface);
-            let request_id = request_id_header(headers);
-            let outcome = backend
-                .call(ToolCall {
-                    tool: CoreTool::ApplyPatch,
-                    arguments,
-                    request_id: request_id.as_deref(),
-                    live,
-                })
-                .await;
-            let outcome = if gemini_grant_current(context, surface).await {
-                outcome
-            } else {
-                let confirmed = !outcome.is_error
-                    && outcome
-                        .structured_content
-                        .as_ref()
-                        .is_some_and(|receipt| receipt["status"] == "updated");
-                withheld_gemini_patch_outcome(confirmed)
-            };
-            context.observations.completed(
-                surface,
-                CoreTool::ApplyPatch.name(),
-                started,
-                &outcome,
-                false,
-            );
-            outcome
-        } else {
-            ToolOutcome::error("TOOL_DISABLED: read and edit must both be enabled.")
-        };
-        return rpc_success_outcome(id, &outcome, modern, context.server_info(surface));
-    }
     let profile = SurfaceProfile::of(surface);
-    if context.workspace_catalog(surface).is_some_and(|aliases| {
-        aliases.is_empty()
-            || !gemini_file_tool(
-                name,
-                context.image_catalog(surface),
-                context.generic_patch_catalog(surface).is_some(),
-            )
-    }) {
-        return rpc_error(id, -32602, &format!("Tool {name} not found"), modern);
-    }
     let Some(resolved) = profile.resolve(name) else {
         return rpc_error(id, -32602, &format!("Tool {name} not found"), modern);
     };
@@ -3008,6 +1860,7 @@ async fn handle_tools_call(
             Prerequisite::NeedsDispatchAuthorization => {
                 if !core_grant_current(context, surface).await
                     || !shared_origin_current(context, filtered).await
+                    || !authenticated_current(authenticated).await
                 {
                     return rpc_success_outcome(
                         id,
@@ -3029,18 +1882,9 @@ async fn handle_tools_call(
                 let durable = crate::OwnerObservations::durable(tool.name(), &outcome);
                 let outcome = if !core_grant_current(context, surface).await
                     || !shared_origin_current(context, filtered).await
+                    || !authenticated_current(authenticated).await
                 {
                     withheld_core_outcome(tool, &outcome)
-                } else if surface == Surface::Gemini
-                    && matches!(tool, CoreTool::Read | CoreTool::Find | CoreTool::ViewImage)
-                    && !gemini_grant_current(context, surface).await
-                {
-                    // Owner scope may have changed while glob/search/read
-                    // was in flight. Withhold even error text from the data
-                    // backend rather than letting stale authority see it.
-                    ToolOutcome::error(
-                        "TOOL_DISABLED: Gemini workspace authorization revoked before result delivery.",
-                    )
                 } else {
                     outcome
                 };
@@ -3059,7 +1903,9 @@ async fn handle_tools_call(
                 rpc_success_outcome(id, &outcome, modern, server_info)
             }
             Prerequisite::NeedsDispatchAuthorization => {
-                if !shared_origin_current(context, filtered).await {
+                if !shared_origin_current(context, filtered).await
+                    || !authenticated_current(authenticated).await
+                {
                     return rpc_success_outcome(
                         id,
                         &ToolOutcome::error(comgu_files::OWNER_AUTHORITY_REVOKED),
@@ -3069,19 +1915,22 @@ async fn handle_tools_call(
                 }
                 // The existing native Desktop backend intersects this
                 // optional authority with its own owner ceiling at every
-                // dispatched action. A retired filtered origin cannot make
-                // a newly queued native click/clipboard action admissible.
-                let owner_authority: Option<DesktopOwnerAuthority> = filtered.then(|| {
-                    let guard = Arc::clone(&context.shared_origin_guard);
-                    let live = Arc::clone(&context.live);
-                    Arc::new(move || {
-                        if guard() {
-                            live().capabilities
-                        } else {
-                            EffectiveCapabilities::default()
-                        }
-                    }) as DesktopOwnerAuthority
-                });
+                // dispatched action. A retired filtered origin or revoked
+                // OAuth session cannot make a newly queued native
+                // click/clipboard action admissible.
+                let owner_authority: Option<DesktopOwnerAuthority> = if filtered {
+                    Some(live_owner_authority(
+                        Arc::clone(&context.shared_origin_guard),
+                        Arc::clone(&context.live),
+                    ))
+                } else {
+                    authenticated.map(|scope| {
+                        live_owner_authority(
+                            Arc::clone(&scope.authority),
+                            Arc::clone(&context.live),
+                        )
+                    })
+                };
                 let started = context.observations.begin(surface);
                 let request_id = request_id_header(headers);
                 let outcome = context
@@ -3094,7 +1943,9 @@ async fn handle_tools_call(
                         owner_authority,
                     })
                     .await;
-                let outcome = if !shared_origin_current(context, filtered).await {
+                let outcome = if !shared_origin_current(context, filtered).await
+                    || !authenticated_current(authenticated).await
+                {
                     revoked_desktop_result(tool, arguments, &outcome)
                 } else {
                     outcome

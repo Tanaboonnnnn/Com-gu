@@ -492,7 +492,7 @@ fn invalid_settings_refuse_startup_before_creating_state() {
 }
 
 #[test]
-fn folder_grants_are_independent_and_revocation_survives_reopen() {
+fn shared_folder_grant_applies_to_chatgpt_and_gemini_and_revocation_survives_reopen() {
     use comgu_core_runtime::{Settings, SettingsEdit};
     let scratch = Scratch::new("folder-policy");
     let profile = scratch.profile();
@@ -506,14 +506,13 @@ fn folder_grants_are_independent_and_revocation_survives_reopen() {
         [false; 4],
         false,
     );
-    for grant in ["read", "off"] {
+    for shared in [false, true] {
         let lease = ProfileLease::try_acquire(&profile).unwrap();
         Settings::edit(
             &profile,
             SettingsEdit::Share {
                 alias: "docs".into(),
-                chatgpt: false,
-                gemini: grant.into(),
+                chatgpt: shared,
             },
         )
         .unwrap();
@@ -523,9 +522,9 @@ fn folder_grants_are_independent_and_revocation_survives_reopen() {
         let gemini = url_path(runtime.gemini_url().unwrap(), port);
         for (route, alias, allowed) in [
             (core, "code", true),
-            (core, "docs", false),
-            (gemini, "code", false),
-            (gemini, "docs", grant == "read"),
+            (core, "docs", shared),
+            (gemini, "code", true),
+            (gemini, "docs", shared),
         ] {
             let read = post_json(
                 port,
@@ -545,36 +544,47 @@ fn folder_grants_are_independent_and_revocation_survives_reopen() {
             );
             assert_eq!(rpc.to_string().contains(&format!("{alias}-only")), allowed);
         }
-        let tools = tool_names(&post_json(port, gemini, &list_body(false)));
-        if grant == "read" {
-            assert_eq!(tools, ["read", "view_image", "find"]);
-            let listed = post_json(port, gemini, &list_body(false)).sse_json();
-            assert!(
-                listed["result"]["tools"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .all(|tool| tool["inputSchema"]["properties"].get("workspace").is_none())
-            );
-            for path in ["note.txt", "*.txt"] {
-                let read = post_json(
-                    port,
-                    gemini,
-                    &call_body(json!(2), "read", json!({"paths":[path]})),
-                )
-                .sse_json();
-                assert_ne!(read["result"]["isError"], true, "{read}");
-                assert!(read.to_string().contains("docs-only"));
-            }
-        } else {
-            assert!(tools.is_empty());
-            let read = post_json(
+        let core_tools = tool_names(&post_json(port, core, &list_body(false)));
+        let gemini_tools = tool_names(&post_json(port, gemini, &list_body(false)));
+        assert_eq!(gemini_tools, core_tools);
+        assert_eq!(
+            gemini_tools,
+            [
+                "read",
+                "view_image",
+                "apply_patch",
+                "exec_command",
+                "write_stdin"
+            ]
+        );
+        let listed = post_json(port, gemini, &list_body(false)).sse_json();
+        assert!(
+            listed["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|tool| tool["inputSchema"]["properties"].get("workspace").is_none())
+        );
+        if shared {
+            let patch = post_json(
                 port,
                 gemini,
-                &call_body(json!(2), "read", json!({"paths":["note.txt"]})),
+                &call_body(
+                    json!(2),
+                    "apply_patch",
+                    json!({"patch":"*** Begin Patch
+*** Add File: /code/added.txt
++added
+*** End Patch"}),
+                ),
             )
             .sse_json();
-            assert_eq!(read["error"]["code"], -32602);
+            assert_ne!(patch["result"]["isError"], true, "{patch}");
+            assert_eq!(
+                fs::read(code.join("added.txt")).unwrap(),
+                b"added
+"
+            );
         }
         assert!(runtime.shutdown().completed());
     }
@@ -642,331 +652,93 @@ fn settings_edits_preserve_channel_configuration_and_reject_invalid_renames() {
 }
 
 #[test]
-fn gemini_read_find_limit_each_call_to_one_explicit_workspace() {
-    let scratch = Scratch::new("gemini-selection");
+fn gemini_surface_matches_core_tools_and_shared_roots() {
+    let scratch = Scratch::new("gemini-parity");
     let profile = scratch.profile();
     let left = scratch.dir("left");
     let right = scratch.dir("right");
     scratch.file("left/README.md", b"\xef\xbb\xbfalpha\r\nbeta\r\n");
-    for (name, bom, little_endian) in [
-        ("utf16le.txt", [0xff, 0xfe], true),
-        ("utf16be.txt", [0xfe, 0xff], false),
-    ] {
-        let mut bytes = bom.to_vec();
-        for unit in "one 🦀\r\ntwo\r\n".encode_utf16() {
-            bytes.extend(if little_endian {
-                unit.to_le_bytes()
-            } else {
-                unit.to_be_bytes()
-            });
-        }
-        scratch.file(&format!("left/{name}"), &bytes);
-    }
-    scratch.file("left/utf16odd.txt", &[0xff, 0xfe, 0x61]);
-    scratch.file("left/utf16badle.txt", &[0xff, 0xfe, 0x00, 0xd8]);
-    scratch.file("left/utf16badbe.txt", &[0xfe, 0xff, 0xd8, 0x00]);
-    scratch.file("left/exact-512k.txt", b"a\n".repeat(262144).as_slice());
-    scratch.file("left/large.txt", "1234567890\n".repeat(6000).as_bytes());
-    scratch.file("left/sub/child.md", b"inside subfolder");
-    scratch.file("left/binary.txt", b"abc\0");
-    scratch.file("left/oversized.txt", b"x".repeat(512 * 1024 + 1).as_slice());
-    scratch.file(
-        "left/oversized-multiline.txt",
-        "abcdefghijklmn\n".repeat(45000).as_bytes(),
-    );
     scratch.file("left/left.txt", b"left marker");
-    scratch.file(
-        "left/pixel.png",
-        &[
-            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
-            8, 4, 0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15,
-            0, 1, 5, 1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
-        ],
-    );
     scratch.file("right/right.txt", b"right marker");
-    let image_bytes = fs::read(left.join("pixel.png")).unwrap();
-    scratch.file("right/pixel.png", &image_bytes);
-    let private = scratch.file("private/pixel.png", &image_bytes);
+    scratch.file("private/secret.txt", b"private marker");
+    let png: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 4,
+        0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15, 0, 1, 5,
+        1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    scratch.file("left/pixel.png", png);
+    scratch.file("right/pixel.png", png);
+    scratch.file("private/pixel.png", png);
     write_settings(
         &profile,
         &[("left", &left), ("right", &right)],
         [false; 4],
         false,
     );
-    // This fixture covers read-only workspace selection. The new separately
-    // qualified generic editor has an explicit-owner Linux OAuth test. Keep
-    // both shares read-only here, where mutation must remain unregistered.
-    let path = profile.join(SETTINGS_FILE);
-    let mut fixture: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    fixture["approved_roots"][0]["gemini"] = json!("read");
-    fixture["approved_roots"][1]["gemini"] = json!("read");
-    fs::write(&path, serde_json::to_vec(&fixture).unwrap()).unwrap();
-    let runtime = CoreRuntime::start(
-        runtime_config(&profile),
-        ProfileLease::try_acquire(&profile).unwrap(),
+    let lease = ProfileLease::try_acquire(&profile).unwrap();
+    // Disable command so `find` is live alongside read/view_image/apply_patch.
+    comgu_core_runtime::Settings::edit(
+        &profile,
+        comgu_core_runtime::SettingsEdit::Permission {
+            name: "command".into(),
+            enabled: false,
+        },
     )
     .unwrap();
+    let runtime = CoreRuntime::start(runtime_config(&profile), lease).unwrap();
     let port = runtime.mcp_port().unwrap();
-    let gemini = url_path(runtime.gemini_url().unwrap(), port);
-    let tools = post_json(port, gemini, &list_body(false)).sse_json();
-    let listed = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(listed.len(), 3);
-    for tool in listed {
-        assert!(matches!(
-            tool["name"].as_str(),
-            Some("read" | "find" | "view_image")
-        ));
-        assert_eq!(
-            tool["inputSchema"]["properties"]["workspace"]["enum"],
-            json!(["left", "right"])
-        );
-        assert!(
-            tool["inputSchema"]["required"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("workspace"))
-        );
-    }
-    let call = |name, args| post_json(port, gemini, &call_body(json!(1), name, args)).sse_json();
-    let find = call(
-        "find",
-        json!({"workspace":"left","query":".txt","mode":"name"}),
-    );
-    assert_ne!(find["result"]["isError"], true, "{find}");
-    assert!(find.to_string().contains("left.txt"), "{find}");
-    assert!(!find.to_string().contains("right.txt"), "{find}");
-    for args in [
-        json!({"query":".txt"}),
-        json!({"workspace":null,"query":".txt"}),
-        json!({"workspace":"unapproved","query":".txt"}),
-    ] {
-        let result = call("find", args);
-        assert_eq!(result["result"]["isError"], true, "{result}");
-    }
-    let relative = call("read", json!({"workspace":"left","paths":["left.txt"]}));
-    assert_ne!(relative["result"]["isError"], true, "{relative}");
-    assert!(relative.to_string().contains("left marker"));
-    let glob = call("read", json!({"workspace":"left","paths":["left*.txt"]}));
-    assert_ne!(glob["result"]["isError"], true, "{glob}");
-    assert!(glob.to_string().contains("left marker"));
-    assert!(!glob.to_string().contains("right marker"));
-    let scoped_find = call(
-        "find",
-        json!({"workspace":"left","query":"left","path":"left.txt"}),
-    );
-    assert_ne!(scoped_find["result"]["isError"], true, "{scoped_find}");
-    assert!(scoped_find.to_string().contains("left.txt"));
-    let nested = call("read", json!({"workspace":"left","paths":["sub/*.md"]}));
-    assert!(nested.to_string().contains("inside subfolder"), "{nested}");
-    let recursively = call("read", json!({"workspace":"left","paths":["**/*.md"]}));
-    assert!(
-        recursively.to_string().contains("inside subfolder"),
-        "{recursively}"
-    );
-    let absolute = call(
-        "read",
-        json!({"workspace":"left","paths":["/left/README.md"]}),
-    );
-    let text = absolute["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("lines 1-2 of 2"), "{text}");
-    assert!(text.contains("1\talpha\n2\tbeta"), "{text}");
-    assert!(
-        text.contains("sha256: c3660080e3eee0ef1c03dd97ef4bb91bb952cf45f1ac2d52b2360e05fb201968"),
-        "{text}"
-    );
-    let mixed = call(
-        "read",
-        json!({"workspace":"left","paths":["README.md","pixel.png","sub","binary.txt"]}),
-    );
-    let text = mixed["result"]["content"][0]["text"].as_str().unwrap();
-    assert_ne!(mixed["result"]["isError"], true, "{mixed}");
-    assert!(
-        text.contains("sha256: c3660080e3eee0ef1c03dd97ef4bb91bb952cf45f1ac2d52b2360e05fb201968"),
-        "{text}"
-    );
-    assert!(text.contains("reads text files, not directories"), "{text}");
-    assert!(text.contains("reads text only"), "{text}");
-    let directory = call("read", json!({"workspace":"left","paths":["/left"]}));
-    assert_eq!(directory["result"]["isError"], true, "{directory}");
-    let large = call(
-        "read",
-        json!({"workspace":"left","paths":["large.txt"],"max_bytes":524288}),
-    );
-    assert_ne!(large["result"]["isError"], true, "{large}");
-    let page = large["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(page.len() <= 48 * 1024, "{} bytes", page.len());
-    let next = page
-        .split("continue with start_line=")
-        .nth(1)
-        .unwrap()
-        .trim_end_matches(')')
-        .parse::<usize>()
-        .unwrap();
-    assert!(next > 1 && next < 6000);
-    let continuation = call(
-        "read",
-        json!({"workspace":"left","paths":["large.txt"],"start_line":next}),
-    );
-    assert_ne!(continuation["result"]["isError"], true, "{continuation}");
-    assert!(
-        continuation["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains(&format!("{next}\t1234567890"))
-    );
-    let aggregate = call(
-        "read",
-        json!({"workspace":"left","paths":["large.txt","large.txt","README.md"]}),
-    );
-    assert!(
-        aggregate["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .len()
-            <= 48 * 1024
-    );
-    let oversized = call(
-        "read",
-        json!({"workspace":"left","paths":["oversized.txt"],"start_line":1,"end_line":1}),
-    );
-    assert_eq!(oversized["result"]["isError"], true, "{oversized}");
-    let oversized_multiline = call(
-        "read",
-        json!({"workspace":"left","paths":["oversized-multiline.txt"],"start_line":1,"end_line":1}),
-    );
-    assert_eq!(
-        oversized_multiline["result"]["isError"], true,
-        "{oversized_multiline}"
-    );
-    let too_large = oversized_multiline["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap();
-    assert!(too_large.contains("larger than 512 KiB"), "{too_large}");
-    assert!(!too_large.contains("sha256:"));
-    let exact = call(
-        "read",
-        json!({"workspace":"left","paths":["exact-512k.txt"],"start_line":262144,"end_line":262144}),
-    );
-    assert_ne!(exact["result"]["isError"], true, "{exact}");
-    assert!(
-        exact["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("262144\ta")
-    );
-    for (filename, digest) in [
-        (
-            "utf16le.txt",
-            "7b5a9e1b218df522bbe80b03112f9505801c730129247211b91f87df1e94d158",
-        ),
-        (
-            "utf16be.txt",
-            "24c267a9cb9fb7a503617428d30fe934e735ab749a2d37696eb4a88436888eb0",
-        ),
-    ] {
-        let valid = call("read", json!({"workspace":"left","paths":[filename]}));
-        assert_ne!(valid["result"]["isError"], true, "{valid}");
-        let result = valid["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(result.contains("1\tone 🦀\n2\ttwo"), "{result}");
-        assert!(result.contains(&format!("sha256: {digest}")), "{result}");
-    }
-    for filename in ["utf16odd.txt", "utf16badle.txt", "utf16badbe.txt"] {
-        let malformed = call("read", json!({"workspace":"left","paths":[filename]}));
-        assert_eq!(malformed["result"]["isError"], true, "{malformed}");
-        assert!(!malformed.to_string().contains("sha256:"));
-    }
-    let traversal = call(
-        "read",
-        json!({"workspace":"left","paths":["../right/right.txt"]}),
-    );
-    assert_eq!(traversal["result"]["isError"], true, "{traversal}");
-    assert!(!traversal.to_string().contains("right marker"));
-    let bad_scope = call(
-        "find",
-        json!({"workspace":"left","query":"right","path":"../right"}),
-    );
-    assert_eq!(bad_scope["result"]["isError"], true, "{bad_scope}");
-    assert!(!bad_scope.to_string().contains("right marker"));
-    let read_tool = listed.iter().find(|tool| tool["name"] == "read").unwrap();
-    assert_eq!(read_tool["title"], "Read text files");
-    assert!(
-        read_tool["description"]
-            .as_str()
-            .unwrap()
-            .contains("48 KiB")
-    );
-    assert!(
-        read_tool["inputSchema"]["properties"]["paths"]["description"]
-            .as_str()
-            .unwrap()
-            .contains("Workspace-relative")
-    );
-    let outside = call(
-        "read",
-        json!({"workspace":"left","paths":["/right/right.txt"]}),
-    );
-    assert_eq!(outside["result"]["isError"], true, "{outside}");
-    assert!(!outside.to_string().contains("right marker"));
-    let inside = call(
-        "read",
-        json!({"workspace":"right","paths":["/right/right.txt"]}),
-    );
-    assert!(
-        inside["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("right marker")
-    );
-    let image = call(
-        "read",
-        json!({"workspace":"left","paths":["/left/pixel.png"]}),
-    );
-    assert_eq!(image["result"]["isError"], true, "{image}");
-    assert!(
-        image["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("reads text only")
-    );
-    // The shared native image engine accepts actual approved image bytes,
-    // with exactly the same one-workspace selection as text read/find.
-    for path in ["pixel.png", "/left/pixel.png"] {
-        let viewed = call("view_image", json!({"workspace":"left","path":path}));
-        assert_ne!(viewed["result"]["isError"], true, "{viewed}");
-        assert_eq!(viewed["result"]["content"][0]["type"], "image");
-        assert_eq!(viewed["result"]["content"][0]["mimeType"], "image/png");
-        assert_eq!(
-            viewed["result"]["content"][0]["data"],
-            comgu_gemini_gateway::crypto::base64_standard_encode(&image_bytes)
-        );
-    }
-    for args in [
-        json!({"path":"pixel.png"}),
-        json!({"workspace":"unknown","path":"pixel.png"}),
-        json!({"workspace":"left","path":"../right/pixel.png"}),
-        json!({"workspace":"left","path":"/right/pixel.png"}),
-        json!({"workspace":"left","path":right.join("pixel.png")}),
-        json!({"workspace":"left","path":private}),
-        json!({"workspace":"left","path":"binary.txt"}),
-    ] {
-        let rejected = call("view_image", args);
-        assert_eq!(rejected["result"]["isError"], true, "{rejected}");
-        assert_ne!(rejected["result"]["content"][0]["type"], "image");
-        assert!(!rejected.to_string().contains(
-            &comgu_gemini_gateway::crypto::base64_standard_encode(&image_bytes)
-        ));
-    }
-    for tool in ["exec_command", "write_stdin", "apply_patch"] {
-        assert_eq!(call(tool, json!({}))["error"]["code"], -32602);
-    }
     let core = url_path(runtime.core_url().unwrap(), port);
-    let core_tools = post_json(port, core, &list_body(false)).sse_json();
+    let gemini = url_path(runtime.gemini_url().unwrap(), port);
+    let core_tools = tool_names(&post_json(port, core, &list_body(false)));
+    let gemini_tools = tool_names(&post_json(port, gemini, &list_body(false)));
+    assert_eq!(gemini_tools, core_tools);
+    assert_eq!(gemini_tools, ["read", "view_image", "find", "apply_patch"]);
+    let listed = post_json(port, gemini, &list_body(false)).sse_json();
     assert!(
-        core_tools["result"]["tools"]
+        listed["result"]["tools"]
             .as_array()
             .unwrap()
             .iter()
             .all(|tool| tool["inputSchema"]["properties"].get("workspace").is_none())
     );
+    let call = |name, args| post_json(port, gemini, &call_body(json!(1), name, args)).sse_json();
+    let read = call(
+        "read",
+        json!({"paths":["/left/left.txt","/right/right.txt"]}),
+    );
+    assert_ne!(read["result"]["isError"], true, "{read}");
+    assert!(read.to_string().contains("left marker"));
+    assert!(read.to_string().contains("right marker"));
+    let outside = call("read", json!({"paths":["/private/secret.txt"]}));
+    assert_eq!(outside["result"]["isError"], true, "{outside}");
+    assert!(!outside.to_string().contains("private marker"));
+    let traversal = call("read", json!({"paths":["/left/../private/secret.txt"]}));
+    assert_eq!(traversal["result"]["isError"], true, "{traversal}");
+    assert!(!traversal.to_string().contains("private marker"));
+    let find = call("find", json!({"query":"left.txt","mode":"name"}));
+    assert_ne!(find["result"]["isError"], true, "{find}");
+    assert!(find.to_string().contains("left.txt"));
+    let image = call("view_image", json!({"path":"/left/pixel.png"}));
+    assert_ne!(image["result"]["isError"], true, "{image}");
+    assert_eq!(image["result"]["content"][0]["type"], "image");
+    assert_eq!(image["result"]["content"][0]["mimeType"], "image/png");
+    assert_eq!(
+        image["result"]["content"][0]["data"],
+        comgu_gemini_gateway::crypto::base64_standard_encode(png)
+    );
+    let denied_image = call("view_image", json!({"path":"/private/pixel.png"}));
+    assert_eq!(denied_image["result"]["isError"], true, "{denied_image}");
+    let patch = call(
+        "apply_patch",
+        json!({"patch":"*** Begin Patch\n*** Add File: /left/added.txt\n+added\n*** End Patch"}),
+    );
+    assert_ne!(patch["result"]["isError"], true, "{patch}");
+    assert_eq!(fs::read(left.join("added.txt")).unwrap(), b"added\n");
+    let denied_patch = call(
+        "apply_patch",
+        json!({"patch":"*** Begin Patch\n*** Add File: /private/denied.txt\n+denied\n*** End Patch"}),
+    );
+    assert_eq!(denied_patch["result"]["isError"], true, "{denied_patch}");
+    assert!(!scratch.path.join("private/denied.txt").exists());
     assert!(runtime.shutdown().completed());
 }
