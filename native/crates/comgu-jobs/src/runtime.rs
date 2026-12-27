@@ -48,7 +48,7 @@ impl RuntimeConfig {
             max_concurrent,
             lease_ms: 30_000,
             heartbeat_interval_ms: 5_000,
-            poll_interval_ms: 50,
+            poll_interval_ms: 250,
             shutdown_grace_ms: 2_000,
             clock: system_clock(),
         }
@@ -834,6 +834,9 @@ fn maintenance(inner: &RuntimeInner) -> Result<TickReport, JobError> {
             })
             .collect()
     };
+    if local.is_empty() {
+        return Ok(report);
+    }
     let mut store = inner
         .store
         .lock()

@@ -4519,10 +4519,21 @@
     if (button) button.focus();
   });
 
+  const IDLE_POLL_MS = 5000;
+  const ACTIVE_POLL_MS = 2000;
+  function pollDelay() {
+    const running = (state.activity?.running?.length ?? 0) > 0;
+    const updating = state.update && (state.update.state === 'downloading' || state.update.state === 'installing');
+    return running || updating || state.stopping ? ACTIVE_POLL_MS : IDLE_POLL_MS;
+  }
+  function schedulePoll() {
+    window.setTimeout(async () => {
+      if (!document.hidden) await refreshActive();
+      schedulePoll();
+    }, pollDelay());
+  }
   applyLocale();
   render();
   refreshActive();
-  window.setInterval(() => {
-    if (!document.hidden) refreshActive();
-  }, 2000);
+  schedulePoll();
 })();

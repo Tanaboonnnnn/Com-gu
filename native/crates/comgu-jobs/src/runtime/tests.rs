@@ -992,3 +992,8 @@ fn durable_cancel_before_running_registration_denies_effect_admission_without_he
         JobState::Cancelled
     );
 }
+
+#[test]
+fn default_poll_interval_keeps_idle_wakeups_lean() {
+    assert_eq!(RuntimeConfig::new(2).poll_interval_ms, 250);
+}

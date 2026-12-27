@@ -528,6 +528,15 @@ pub struct Settings {
     pub read_only: bool,
 }
 
+/// Owner setup hints that share one private-storage boundary check.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SetupAvailability {
+    pub openai: bool,
+    pub tailscale: bool,
+    pub manual_origin: bool,
+    pub cloudflared: bool,
+}
+
 impl Settings {
     /// Load `<profile>/settings.json`. A missing file is an unconfigured
     /// profile; any present file is validated strictly and fails closed. On
@@ -736,12 +745,27 @@ impl Settings {
         checked_openai_desktop_id(&core, id).is_err()
     }
 
+    /// One private-storage boundary check for every owner setup hint.
+    #[must_use]
+    pub fn setup_availability(&self, profile: &Path) -> SetupAvailability {
+        let storage = Self::private_setup_storage_available(profile);
+        SetupAvailability {
+            openai: !self.connections.openai_tunnel && storage,
+            tailscale: cfg!(any(unix, windows)) && !self.connections.tailscale && storage,
+            manual_origin: storage,
+            cloudflared: cfg!(any(target_os = "linux", windows))
+                && storage
+                && !self.connections.openai_tunnel
+                && !self.connections.zrok2,
+        }
+    }
+
     /// Verify the actual local credential-storage boundary without returning
     /// any credentials to the renderer. Windows uses the held-file private
     /// settings helper; no inherited-default ACL fallback is allowed.
     #[must_use]
     pub fn openai_setup_available(&self, profile: &Path) -> bool {
-        !self.connections.openai_tunnel && Self::private_setup_storage_available(profile)
+        self.setup_availability(profile).openai
     }
 
     /// Return only validated, non-secret tunnel identifiers for owner setup.
@@ -777,16 +801,14 @@ impl Settings {
     /// does not configure Serve/Funnel and does not grant or publish MCP.
     #[must_use]
     pub fn tailscale_setup_available(&self, profile: &Path) -> bool {
-        cfg!(any(unix, windows))
-            && !self.connections.tailscale
-            && Self::private_setup_storage_available(profile)
+        self.setup_availability(profile).tailscale
     }
 
     /// Manual setup changes only a fixed local bind; no proxy, public
     /// service or external account is contacted.
     #[must_use]
     pub fn manual_origin_setup_available(&self, profile: &Path) -> bool {
-        Self::private_setup_storage_available(profile)
+        self.setup_availability(profile).manual_origin
     }
 
     #[must_use]
@@ -809,10 +831,7 @@ impl Settings {
 
     #[must_use]
     pub fn cloudflared_setup_available(&self, profile: &Path) -> bool {
-        cfg!(any(target_os = "linux", windows))
-            && Self::private_setup_storage_available(profile)
-            && !self.connections.openai_tunnel
-            && !self.connections.zrok2
+        self.setup_availability(profile).cloudflared
     }
 
     /// Hold the selected local executable and its Windows canonical
