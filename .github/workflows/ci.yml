@@ -1941,10 +1941,10 @@ jobs:
           e61bd56ddb6301d54315579f6ac06b426ca28eabe33003dba97eff37873218b8  apps/desktop-linux-home/tests/test_sysroot_materialize.py
           fa5fcb8d7b8c29a2bd8c2865560b9f0b5b9e9a7051221583466ec8928790c648  scripts/rewrite/linux-roles/qualify.py
           d5d297bcf2d13ddf5cd9299a5076d250ed3deebef4780d92db15a43027e12be0  scripts/rewrite/linux-roles/test_qualify.py
-          24145d24e5343a6c5e6237a193634edfa443f53ff864117c63277fecb003978d  apps/desktop-linux-v5/Cargo.toml
-          c6a5c2bd18b3450e3eecb425794fe7829d1a11e935216885b5230a31d9192460  apps/desktop-linux-v5/Cargo.lock
+          da66e14a476a7704b1495ff8f58dcb1d88c63fe2c69b7de630bd1e231997d17d  apps/desktop-linux-v5/Cargo.toml
+          8a2e6286e4d1785a37637d2846dd5abc0cc74a7c319cf778c3dcf67824d2ce9b  apps/desktop-linux-v5/Cargo.lock
           e693f1d7fbc0f538beb164dc9de6baa41914751a97ad68b34991bb8d1c5966b7  apps/desktop-linux-v5/build.rs
-          65425ad93703f5362948c63c8d259ea72cbe6f0ba0657110cde92d74fcdbd148  apps/desktop-linux-v5/tauri.conf.json
+          88cbb240580616e253b5ae724a93236c026a4c1cf650e9f5332e49bcb4a99948  apps/desktop-linux-v5/tauri.conf.json
           d2f09e7042c542061a87bbc1a55f87ebf976cb819d5c5431b9ccd9d2a1cf7236  apps/desktop-linux-v5/src/main.rs
           2f4567000889e7dafae5a362c8accd352d5d1e29cdf929a7baa109f7c335ee27  apps/desktop-linux-v5/src/status.rs
           1d9e05ca5ad1336d657445731051ec017fd71de7a8398ca702fa14319ae17085  apps/desktop-linux-v5/src/activity.rs
@@ -1969,7 +1969,7 @@ jobs:
           ca631dcec7c743e14b69ec03fad02fefcf362dbf91693e792a64bdb95579ebc1  native/crates/comgu-updater/Cargo.toml
           a16a2e223c77cd38af143c24a4e8372638d5636059584b8a5871ecbb2e01a25c  native/crates/comgu-updater/src/lib.rs
           da013e6c5564fde00dea3d329908b8caca8ebebe709dac723fb4ed99c9e03e6b  native/Cargo.toml
-          9643c7f8f2affd4550251e3baae1aff00776f7df342ab8571879c997cd5e9770  native/Cargo.lock
+          089d4a7231350013e0ef5082a6388f3dba785bbceb43167bf4d610cec6a121da  native/Cargo.lock
           4bf44ba1975aa4c06b969889e547bdadff75cd0810b0608c4cfbf2032fb44971  apps/desktop-linux-home/src/origin.rs
           0f9b383eeb440bd9532d4370eb09d3d7434e204485428b3326721531f40aa1e6  native/crates/comgu-local-control/src/status_client/reply.rs
           06ff8fc7c996877e8f1b85ee01b06f6c16c50aa21340ce0726dbd3fe79bde85a  native/crates/comgu-local-control/src/activity.rs
@@ -2621,7 +2621,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-core-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'd3b85c9144d0320b5035041de957d8016b1529e7582e7863f38d9e2877c278dc') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '82e60d6dd424a176a333df07e73b4d969e445cabd4d510476ec9176388848fa1') {
             throw 'NOT_RUN: exact reviewed Core link helper is not present.'
           }
           & $path
@@ -2636,7 +2636,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-desktop-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'dd9f616bab03397d75dcdefc299c56ff2f70df8564373311a1031d4f2c6eeca3') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '9c5a7234ffa96ad0154b4eb64f4b62465c6956718efbfc48f6d6a00600ebbee2') {
             throw 'NOT_RUN: reviewed Product Desktop link helper bytes differ.'
           }
           & $path
@@ -2651,7 +2651,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '395d8241f17185556c80f2806998a4626d7255b9403e0ff4aff68fec79ab68d4') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '370f5856b0c66b64f1675373b84c610a745b9f3acb6b2d41c28dbddf77ac73cc') {
             throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
           }
           & $path
