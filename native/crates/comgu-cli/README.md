@@ -76,7 +76,7 @@ commands that could only ever fail.
 - `channels --profile <path> [--json] [--no-color]`: reads the bounded
   `connections.state` reply. Plain output is one line per channel,
   `channel: state - detail` (or `channel: state` when detail is empty), in the
-  wire order `chatgpt_core`, `chatgpt_desktop`, `dotmai`, `gemini_gateway`,
+  wire order `chatgpt_core`, `chatgpt_desktop`, `gemini_gateway`,
   `oai_tunnel`, `tailscale`, `zrok2`. `--json` prints the `ConnectionsStateData`
   JSON plus LF. Channel state is read-only here: connections are enabled in
   `<profile>/settings.json` and started by Core at startup, as in the full
@@ -242,7 +242,6 @@ Surface: gemini (ComGu Gemini)
 $ comgu channels --profile <path>
 chatgpt_core: listening - Loopback MCP listener is serving this surface.
 chatgpt_desktop: listening - Loopback MCP listener is serving this surface.
-dotmai: not_configured - No distinct Dotmai transport is shipped in v5.
 gemini_gateway: stopped - ...
 oai_tunnel: stopped - ...
 tailscale: stopped - ...

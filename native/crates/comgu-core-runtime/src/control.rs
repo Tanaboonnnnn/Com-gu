@@ -122,9 +122,9 @@ impl RuntimeDispatch {
         } else {
             ("stopped", "The loopback MCP listener is not running.")
         };
-        // Preserve the original seven-channel payload when the second
-        // tunnel is unset. An explicitly configured Desktop worker has its
-        // own status and never overwrites the local Desktop listener card.
+        // Preserve the six-channel payload when the second tunnel is unset.
+        // An explicitly configured Desktop worker has its own status and
+        // never overwrites the local Desktop listener card.
         let channels = CHANNELS
             .into_iter()
             .chain(
@@ -134,10 +134,6 @@ impl RuntimeDispatch {
             .map(|channel| {
                 let (state, detail) = match channel {
                     "chatgpt_core" | "chatgpt_desktop" => (surface_state, surface_detail),
-                    "dotmai" => (
-                        "not_configured",
-                        "No distinct Dotmai transport is shipped in v5.",
-                    ),
                     "gemini_gateway" => channel_state(connections.gateway, "listening"),
                     "oai_tunnel" => channel_state(connections.openai, "running"),
                     OPENAI_DESKTOP_CHANNEL => channel_state(connections.openai_desktop, "running"),

@@ -1808,11 +1808,7 @@ mod tests {
                     } else {
                         "not_configured".to_owned()
                     },
-                    detail: if channel == "dotmai" {
-                        "No distinct Dotmai transport is shipped in v5.".to_owned()
-                    } else {
-                        "synthetic channel state".to_owned()
-                    },
+                    detail: "synthetic channel state".to_owned(),
                 })
                 .collect(),
         }
@@ -1878,7 +1874,7 @@ mod tests {
         assert!(joined.contains("ChatGPT · Core surface"));
         assert!(joined.contains("listening"));
         assert!(joined.contains("not_configured"));
-        assert!(joined.contains("No distinct Dotmai transport is shipped in v5."));
+        assert!(!joined.contains("dotmai"));
         assert!(!joined.contains("not reported by Core yet"));
     }
 

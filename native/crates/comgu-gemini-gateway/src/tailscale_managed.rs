@@ -485,6 +485,12 @@ impl ManagedTailscale {
             .status()
             .map_err(|_| ManagedError::Records)
     }
+    #[must_use]
+    pub fn grant_reset(&self) -> bool {
+        self.gateway
+            .as_ref()
+            .is_some_and(RunningGateway::grant_reset)
+    }
     fn current_pair_gateway(&self) -> Result<&RunningGateway, ManagedError> {
         if !self.gate.active() {
             return Err(ManagedError::Revoked);

@@ -299,7 +299,6 @@
       'route.zrokErrorState': 'Private route state or persistence could not be confirmed. Check local Core status.',
       'ch.chatgpt_core': 'ChatGPT · Core connector',
       'ch.chatgpt_desktop': 'ChatGPT · Desktop connector',
-      'ch.dotmai': 'Dotmai',
       'ch.gemini_gateway': 'Gemini · gateway',
       'ch.oai_tunnel': 'OpenAI tunnel (OAI)',
       'ch.oai_desktop_tunnel': 'OpenAI Desktop tunnel',
@@ -756,7 +755,6 @@
       'route.zrokErrorState': 'ยังยืนยันการรักษาสถานะเส้นทางส่วนตัวหรือการบันทึกไม่ได้ ตรวจสอบสถานะ Core ในเครื่อง',
       'ch.chatgpt_core': 'ChatGPT · คอนเนกเตอร์ Core',
       'ch.chatgpt_desktop': 'ChatGPT · คอนเนกเตอร์ Desktop',
-      'ch.dotmai': 'Dotmai',
       'ch.gemini_gateway': 'Gemini · เกตเวย์',
       'ch.oai_tunnel': 'ทันเนล OpenAI (OAI)',
       'ch.oai_desktop_tunnel': 'ทันเนล OpenAI Desktop',
@@ -1194,7 +1192,6 @@
   const CHANNELS = [
     'chatgpt_core',
     'chatgpt_desktop',
-    'dotmai',
     'gemini_gateway',
     'oai_tunnel',
     'tailscale',
@@ -1204,7 +1201,6 @@
   const CHANNEL_NAMES = {
     chatgpt_core: 'ch.chatgpt_core',
     chatgpt_desktop: 'ch.chatgpt_desktop',
-    dotmai: 'ch.dotmai',
     gemini_gateway: 'ch.gemini_gateway',
     oai_tunnel: 'ch.oai_tunnel',
     oai_desktop_tunnel: 'ch.oai_desktop_tunnel',

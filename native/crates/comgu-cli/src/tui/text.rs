@@ -1002,7 +1002,6 @@ fn channel_label(channel: &str) -> &'static str {
     match channel {
         "chatgpt_core" => "ChatGPT · Core surface",
         "chatgpt_desktop" => "ChatGPT · Desktop surface",
-        "dotmai" => "Dotmai · client compatibility",
         "gemini_gateway" => "Gemini · combined gateway",
         "oai_tunnel" => "OpenAI tunnel (OAI)",
         "oai_desktop_tunnel" => "OpenAI Desktop tunnel (OAI)",

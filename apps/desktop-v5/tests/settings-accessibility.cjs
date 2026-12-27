@@ -1898,3 +1898,18 @@ test('Classic Windows folder actions keep the initial Gemini-only selection disj
     assert.ok(!calls.some(c=>['folder_add','folder_share'].includes(c.command)));
   }
 });
+
+test('legacy dotmai row is not rendered and grant-change channel details stay visible', async t => {
+  const channels = [
+    { channel: 'chatgpt_core', state: 'listening', request_seen: true, detail: 'local' },
+    { channel: 'dotmai', state: 'not_configured', detail: 'No distinct Dotmai transport is shipped in v5.' },
+    { channel: 'gemini_gateway', state: 'stopped', detail: 'Gemini connector pairing was revoked because the Gemini grant changed — re-pair' },
+    { channel: 'zrok2', state: 'stopped', detail: 'saved route invalidated by grant change — verify again' },
+  ];
+  const { d } = await setup(t, false, false, { responses: { connections_state: () => ({ channels }) } });
+  d.querySelector('.nav-btn[data-page=connections]').click(); await settle();
+  const body = d.querySelector('#channels-body').textContent;
+  assert.ok(!body.includes('dotmai'));
+  assert.match(body, /pairing was revoked because the Gemini grant changed/);
+  assert.match(body, /saved route invalidated by grant change/);
+});

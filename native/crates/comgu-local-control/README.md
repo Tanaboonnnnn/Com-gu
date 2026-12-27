@@ -30,10 +30,11 @@ follows the pinned [v4 local control source](https://github.com/Tanaboonnnnn/Com
   LF, strict envelopes with `deny_unknown_fields`). `tools.state` reports the
   three surfaces in Core/Desktop/Gemini order with `serverInfo.name`, exposed
   tool names, live/disabled state and capability grants; `connections.state`
-  reports the seven channels (`chatgpt_core`, `chatgpt_desktop`, `dotmai`,
+  reports the six channels (`chatgpt_core`, `chatgpt_desktop`,
   `gemini_gateway`, `oai_tunnel`, `tailscale`, `zrok2`) with a fixed state
   vocabulary (`listening`, `running`, `stopped`, `refused`, `not_configured`)
-  and a bounded detail;
+  and a bounded detail (older seven-channel payloads carrying the legacy
+  `dotmai` row still decode);
   `settings.summary` reports the profile path, admission, lease, approved
   roots and bounded runtime limits. Unknown surfaces/channels/states, duplicate
   tools, control characters and out-of-range values are refused. None of these

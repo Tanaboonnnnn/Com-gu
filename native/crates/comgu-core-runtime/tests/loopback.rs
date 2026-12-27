@@ -225,16 +225,20 @@ fn loopback_core_serves_tools_read_exec_and_activity_then_shuts_down_bounded() {
         assert_eq!(connections.channels[0].state, "listening");
         assert_eq!(connections.channels[1].channel, "chatgpt_desktop");
         assert_eq!(connections.channels[1].state, "listening");
-        assert_eq!(connections.channels[2].channel, "dotmai");
+        assert_eq!(connections.channels[2].channel, "gemini_gateway");
         assert_eq!(connections.channels[2].state, "not_configured");
-        assert_eq!(connections.channels[3].channel, "gemini_gateway");
+        assert_eq!(connections.channels[3].channel, "oai_tunnel");
         assert_eq!(connections.channels[3].state, "not_configured");
-        assert_eq!(connections.channels[4].channel, "oai_tunnel");
+        assert_eq!(connections.channels[4].channel, "tailscale");
         assert_eq!(connections.channels[4].state, "not_configured");
-        assert_eq!(connections.channels[5].channel, "tailscale");
+        assert_eq!(connections.channels[5].channel, "zrok2");
         assert_eq!(connections.channels[5].state, "not_configured");
-        assert_eq!(connections.channels[6].channel, "zrok2");
-        assert_eq!(connections.channels[6].state, "not_configured");
+        assert!(
+            connections
+                .channels
+                .iter()
+                .all(|channel| channel.channel != "dotmai")
+        );
         assert_no_secrets(&encode_connections_state_reply(&connections), &secrets);
 
         let summary = transport::request_settings_summary(&profile, token.as_str()).unwrap();
@@ -281,7 +285,7 @@ fn loopback_core_serves_tools_read_exec_and_activity_then_shuts_down_bounded() {
         let traffic = transport::request_connections_state(&profile, token.as_str()).unwrap();
         assert!(traffic.channels[0].request_seen);
         assert!(!traffic.channels[1].request_seen);
-        assert!(!traffic.channels[3].request_seen);
+        assert!(!traffic.channels[2].request_seen);
         assert_eq!(
             tool_names(&list),
             [

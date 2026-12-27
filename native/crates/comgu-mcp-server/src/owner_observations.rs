@@ -136,6 +136,11 @@ impl OwnerObservations {
             "zrok_owner_state" => "zrok_owner_state",
             "zrok_startup_proof_unavailable" => "zrok_startup_proof_unavailable",
             "zrok_owner_observation_unavailable" => "zrok_owner_observation_unavailable",
+            "zrok_startup_skipped" => "zrok_startup_skipped",
+            "zrok_startup_rebind" => "zrok_startup_rebind",
+            "tailscale_owner_state" => "tailscale_owner_state",
+            "tailscale_startup_skipped" => "tailscale_startup_skipped",
+            "gemini_pairing_revoked" => "gemini_pairing_revoked",
             _ => return,
         };
         if let Ok(mut d) = self.data.lock() {

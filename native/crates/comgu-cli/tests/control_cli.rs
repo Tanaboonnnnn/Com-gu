@@ -593,11 +593,15 @@ mod unix {
         assert_eq!(channels.status.code(), Some(0));
         let text = String::from_utf8(channels.stdout).unwrap();
         assert!(text.contains("chatgpt_core: listening - "));
-        assert!(text.contains("dotmai: not_configured - "));
+        assert!(text.contains("gemini_gateway: not_configured - "));
+        assert!(!text.contains("dotmai"));
         let channels_json = run(&["channels", "--profile", scratch.path(), "--json"]);
         assert_eq!(channels_json.status.code(), Some(0));
         let parsed: serde_json::Value = serde_json::from_slice(&channels_json.stdout).unwrap();
-        assert_eq!(parsed["channels"].as_array().unwrap().len(), 7);
+        assert_eq!(
+            parsed["channels"].as_array().unwrap().len(),
+            comgu_local_control::state::CHANNELS.len()
+        );
 
         let profile = run(&["profile", "--profile", scratch.path()]);
         assert_eq!(profile.status.code(), Some(0));
@@ -1095,10 +1099,14 @@ mod unix {
         assert_eq!(tools.surfaces[2].capabilities, CapabilityGrants::default());
 
         let connections = request_connections_state(&scratch.profile, token.as_str()).unwrap();
-        assert_eq!(connections.channels.len(), 7);
+        assert_eq!(
+            connections.channels.len(),
+            comgu_local_control::state::CHANNELS.len()
+        );
         assert_eq!(connections.channels[0].channel, "chatgpt_core");
         assert_eq!(connections.channels[0].state, "listening");
         assert_eq!(connections.channels[1].state, "listening");
+        assert_eq!(connections.channels[2].channel, "gemini_gateway");
         assert_eq!(connections.channels[2].state, "not_configured");
 
         let summary = request_settings_summary(&scratch.profile, token.as_str()).unwrap();

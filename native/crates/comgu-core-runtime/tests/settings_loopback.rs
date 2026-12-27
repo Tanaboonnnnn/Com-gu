@@ -406,7 +406,12 @@ fn enabled_connections_without_credentials_report_refused() {
             "zrok credentials are not configured"
         );
         assert_eq!(channel("chatgpt_core").state, "listening");
-        assert_eq!(channel("dotmai").state, "not_configured");
+        assert!(
+            connections
+                .channels
+                .iter()
+                .all(|channel| channel.channel != "dotmai")
+        );
 
         assert_eq!(
             transport::request(&profile, token.as_str(), Method::Shutdown),

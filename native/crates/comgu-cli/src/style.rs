@@ -1308,12 +1308,6 @@ mod tests {
                     state: "refused".to_owned(),
                     detail: "zrok proof refused".to_owned(),
                 },
-                ChannelState {
-                    request_seen: false,
-                    channel: "dotmai".to_owned(),
-                    state: "not_configured".to_owned(),
-                    detail: String::new(),
-                },
             ],
         }
     }
@@ -1405,7 +1399,6 @@ mod tests {
             concat!(
                 "chatgpt_core: listening - Loopback MCP listener is serving this surface.\n",
                 "zrok2: refused - zrok proof refused\n",
-                "dotmai: not_configured\n",
             )
         );
         assert_eq!(
