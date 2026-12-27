@@ -108,9 +108,9 @@ function Assert-LockedInputs {
     $lockItem = Get-RegularFile $Lock
     $xmlItem = Get-RegularFile $Manifest
     if ($lockItem.Length -ne 58406 -or
-        (Get-Sha256 $Lock) -cne '9643c7f8f2affd4550251e3baae1aff00776f7df342ab8571879c997cd5e9770' -or
+        (Get-Sha256 $Lock) -cne '089d4a7231350013e0ef5082a6388f3dba785bbceb43167bf4d610cec6a121da' -or
         $xmlItem.Length -ne 481 -or
-        (Get-Sha256 $Manifest) -cne 'fc69e8a1fab24536c7533af4f25be0d5b0054b593a3e549a30c214c51601edab') {
+        (Get-Sha256 $Manifest) -cne '91efacde1c47e4638eaf6236291d249c28acfe01350cb0d7cb31c48ba59f3e56') {
         throw 'NOT_RUN: reviewed Core lock or manifest differs.'
     }
 }
@@ -198,7 +198,7 @@ function Assert-CoreManifest {
     $root = $document.DocumentElement
     Assert-ManifestElement $root $v1 'assembly' @{ manifestVersion = '1.0' } 2
     Assert-ManifestElement ($root.ChildNodes.Item(0)) $v1 'assemblyIdentity' @{
-        type = 'win32'; name = 'ComGu.Native.Core'; version = '5.0.4.0'; processorArchitecture = 'amd64'
+        type = 'win32'; name = 'ComGu.Native.Core'; version = '5.0.5.0'; processorArchitecture = 'amd64'
     } 0
     $trust = $root.ChildNodes.Item(1)
     Assert-ManifestElement $trust $v3 'trustInfo' @{} 1

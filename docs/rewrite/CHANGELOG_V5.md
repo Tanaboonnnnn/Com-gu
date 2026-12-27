@@ -2,6 +2,12 @@
 
 ## Unreleased — 5.0.5
 - Pair the Gemini gateway with up to 8 accounts at once. State schema v2 stores per-client registrations, codes and token digests, migrates existing v1 pairings in place, and enforces the account cap at arming, registration and exchange. The Gemini panel lists paired accounts with paired/last-used times, revokes one account without disconnecting the others, and adds another account through a fresh five-minute pairing window.
+- Give the Gemini connector the same Core and Desktop tools and grants as ChatGPT: one shared folder and permission scope, no Gemini-only approvals, legacy Gemini-only fields inert and stripped on edit, and data-free withheld receipts after authorization loss.
+- Clarify connection status and recover from grant changes: report saved-route invalidation and revoked Gemini pairing on the gateway, zrok2 and Tailscale channels; auto-rebind the saved zrok2 resume when only the grant digest changed; log zrok/Tailscale startup skips and pairing revocations; remove the legacy dotmai row from emitted channel state, CLI and desktop UI while older seven-channel payloads still decode.
+- Cut idle runtime cost: adaptive UI polling (5s idle, 2s while a job or update is active), 1s tunnel watch, 250ms jobs poll with an idle write-transaction skip that still sweeps stranded durable running rows, 250ms MCP accept poll, and one private-storage setup check per `folder_list` cycle.
+- Keep Windows Home visible during fresh setup so WebView2 first-navigation focus cannot race the native Setup window; record pre-reassert foreground facts in the hosted proof and run the Windows desktop source checks in CI.
+- Read the real tunnel-client `/metrics` body past the 64 KiB health cap with a 1 MiB cap so a live tunnel's per-route histograms no longer leave the connection unconfirmed.
+- Report the MCP connector server names as ComGu Core, ComGu Desktop and ComGu Gemini instead of the old v4 brand.
 
 ## Unreleased — 5.0.4
 - Restore the v4.1.7 three-tab UI and original CSS, artwork, icons, wizard order, permission disclosures and Activity layout without bringing back Electron or Node in Core. OpenAI and Gemini are visible together. The header controls the OpenAI tunnel, not Core.
