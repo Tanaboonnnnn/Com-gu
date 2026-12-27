@@ -832,12 +832,15 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
             const inbound = currentCaller();
             const statelessDesktop = (ctx.runtimeProfile === 'desktop-app' || ctx.workspaceGrant) && ctx.terminalGrant &&
               !inbound.transportKey && !provenConversation(inbound.requestId, inbound.conversationId) && !commandSandbox;
+            // Stateless clients (Gemini) time out around 20 s. Return a session handle
+            // early and let write_stdin wait, instead of holding the call for a long yield.
+            const requestedYield = input.yield_time_ms ?? (statelessDesktop ? 500 : DEFAULT_EXEC_YIELD_TIME_MS);
             const output = await unifiedExecManager.execCommand({
               command: bundled ? deriveExecArgs(shell, boundCommand, useLoginShell, nodePath.dirname(bundled)) : command,
               shellType: shell.shellType,
               hookCommand: commandDetail,
               processId,
-              yieldTimeMs: input.yield_time_ms ?? (statelessDesktop ? 500 : DEFAULT_EXEC_YIELD_TIME_MS),
+              yieldTimeMs: statelessDesktop ? Math.min(requestedYield, 5_000) : requestedYield,
               maxOutputTokens: input.max_output_tokens,
               truncationPolicy: EXEC_OUTPUT_CEILING_POLICY,
               cwd: dir.real,
@@ -877,7 +880,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
                 statusHandle = output.statusHandle;
               }
             }
-            const responseText = execCommandResponseText(output, statusHandle);
+            const responseText = execCommandResponseText(output, statusHandle, terminalHandle);
             // A search that found nothing exits 1 and has not failed. Recording it as an
             // error made a session's error count meaningless; see exec-hints.ts for why this
             // cannot launder a real failure. `benign` only ever *withholds* the error mark —
@@ -1033,7 +1036,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
             });
             logInfo(input.chars ? 'tool write_stdin input request returned' : 'tool write_stdin poll returned');
             return {
-              content: [{ type: 'text' as const, text: execCommandResponseText(output) }],
+              content: [{ type: 'text' as const, text: execCommandResponseText(output, undefined, input.terminal_handle) }],
               structuredContent: execCommandStructuredOutput(output)
             };
           } catch (error) {

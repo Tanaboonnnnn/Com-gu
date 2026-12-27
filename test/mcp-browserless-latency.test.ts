@@ -105,6 +105,7 @@ it('keeps a yielded terminal across endpoint reconnect but not a different grant
   try {
     const initial = await request('exec_command', launch);
     expect(typeof initial.data.terminal_handle).toBe('string');
+    expect(initial.text).toContain(`Terminal handle: ${initial.data.terminal_handle}`);
     expect(initial.data.status_handle).toBeUndefined();
     const { session_id, terminal_handle } = initial.data;
     const resume = { session_id, terminal_handle, yield_time_ms: 250 };

@@ -772,13 +772,16 @@ export function truncatedOutput(output: ExecCommandToolOutput, maxTokens: number
 }
 
 /** `ExecCommandToolOutput::response_text` — exactly what the model is handed. */
-export function execCommandResponseText(output: ExecCommandToolOutput, statusHandle?: string): string {
+export function execCommandResponseText(output: ExecCommandToolOutput, statusHandle?: string, terminalHandle?: string): string {
   const sections: string[] = [];
   if (output.chunkId !== '') sections.push(`Chunk ID: ${output.chunkId}`);
   sections.push(`Wall time: ${(output.wallTimeMs / 1000).toFixed(4)} seconds`);
   if (output.exitCode !== null) sections.push(`Process exited with code ${output.exitCode}`);
   if (output.processId !== null) sections.push(`Process running with session ID ${output.processId}`);
   if (statusHandle) sections.push(`Status handle: ${statusHandle}`);
+  // Stateless clients (Gemini) only see the text content, so the private handle
+  // that write_stdin needs must travel beside the session ID, not only in structuredContent.
+  if (terminalHandle) sections.push(`Terminal handle: ${terminalHandle}`);
   if (output.originalTokenCount !== null) sections.push(`Original token count: ${output.originalTokenCount}`);
   sections.push('Output:');
   sections.push(truncatedOutput(output, modelOutputMaxTokens(output)));

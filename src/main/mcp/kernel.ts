@@ -606,13 +606,23 @@ async function dispatchTracked(
   // result before recording so session(action=read, tool_call=T…) is genuine wire forensics rather than a
   // subtly earlier internal value that omits the worker report most likely to matter later.
   const delivered = withMachineAttribution(withInbox(context.caller.conversationId, context.agent, result, isFinish), machine);
+  // A stateless terminal continuation is a capability, not history or log material.
+  // The model reads it from the text content, but the durable record must not keep it.
+  const terminalHandle = typeof result.structuredContent?.terminal_handle === 'string'
+    ? result.structuredContent.terminal_handle
+    : name === 'write_stdin' && args && typeof args === 'object' &&
+        typeof (args as { terminal_handle?: unknown }).terminal_handle === 'string'
+      ? (args as { terminal_handle: string }).terminal_handle : undefined;
+  const recordedContent = terminalHandle
+    ? delivered.content.map(part => part.type === 'text'
+        ? { ...part, text: part.text.replaceAll(terminalHandle, '[redacted]') } : part)
+    : delivered.content;
   const recorderStartedAt = Date.now();
   const recording = recordToolCall({
     tool: name,
-    // A stateless terminal continuation is a capability, not history or log material.
     args: name === 'write_stdin' && args && typeof args === 'object' && 'terminal_handle' in args
       ? { ...args, terminal_handle: '[redacted]' } : args,
-    content: delivered.content,
+    content: recordedContent,
     outcome: context.outcome ?? (result.isError ? 'rejected' : 'ok'),
     durationMs,
     startedAt,

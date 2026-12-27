@@ -1,5 +1,10 @@
 # Changelog
 
+## [4.3.1]
+
+- Gemini `exec_command` now prints the private `Terminal handle` in the text result beside the session ID, so Gemini Chat mode (which does not read `structuredContent`) can continue a running command with `write_stdin`. The handle is redacted from recorded history and logs.
+- Gemini's stateless `exec_command` caps its initial yield at 5 seconds, so the call returns a session handle well before Gemini's 20-second client timeout; poll with `write_stdin` for longer commands. ChatGPT and Task mode keep their existing yield and text format.
+
 ## [4.3.0]
 
 - One Gemini route (Tailscale or zrok) now serves up to **8 Gemini accounts** at the same time. Each account is its own confidential OAuth client with its own Client ID, Client Secret, one-time pairing code, access token and refresh token; the first account stays in the original pairing fields so existing profiles keep their pairing after upgrade.

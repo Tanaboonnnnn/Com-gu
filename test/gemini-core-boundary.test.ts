@@ -72,6 +72,36 @@ test('Gemini does not count as ChatGPT connection or activity', async () => {
   expect(lastToolCallAt('core')).toBeNull();
   expect(lastToolCallAt()).toBeNull();
 });
+test('a yielded Gemini command returns the terminal handle in text so write_stdin can continue it', async () => {
+  const workspace = await connectWorkspace();
+  await writeFile(path.join(dir, 'chosen', 'wait.cjs'), `
+    const fs = require('node:fs');
+    const poll = setInterval(() => {
+      if (fs.existsSync('release.txt')) { clearInterval(poll); process.stdout.write('released'); }
+    }, 25);
+    setTimeout(() => process.exit(2), 15000).unref();
+  `);
+  const started = await workspace.callTool('exec_command', { cmd: 'node wait.cjs', yield_time_ms: 250 });
+  expect(started.isError ?? false).toBe(false);
+  const text = started.content[0].text;
+  const handle = text.match(/Terminal handle: ([0-9a-f-]{36})/)?.[1];
+  expect(handle).toBeTruthy();
+  const sessionId = Number(text.match(/Process running with session ID (\d+)/)?.[1]);
+  expect(Number.isInteger(sessionId)).toBe(true);
+  await writeFile(path.join(dir, 'chosen', 'release.txt'), '1');
+  let polled = await workspace.callTool('write_stdin', {
+    session_id: sessionId, terminal_handle: handle, yield_time_ms: 1000
+  });
+  expect(polled.isError ?? false).toBe(false);
+  expect(polled.content[0].text).toContain('released');
+  expect(polled.content[0].text).toContain('Terminal handle: ' + handle);
+  for (let attempt = 0; attempt < 20 && !polled.content[0].text.includes('Process exited with code 0'); attempt++) {
+    polled = await workspace.callTool('write_stdin', {
+      session_id: sessionId, terminal_handle: handle, yield_time_ms: 250
+    });
+  }
+  expect(polled.content[0].text).toContain('Process exited with code 0');
+});
 test('opening Gemini preserves an already healthy ChatGPT endpoint', async () => {
   await chat.listTools();
   const before = lastRequestAt('core');
