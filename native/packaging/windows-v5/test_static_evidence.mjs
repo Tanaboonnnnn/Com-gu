@@ -228,7 +228,7 @@ export function runCases(verify = verifyStaticPackageEvidence) {
     b.upgrade[0][0] = "{C0E1D22D-A27D-4B43-83E7-C21863C61BD6}";
   }, "major upgrade");
   failure("upgrade range must end at the product version", (_a, b) => {
-    b.upgrade[0][2] = "5.0.6";
+    b.upgrade[0][2] = "5.0.5";
   }, "major upgrade");
   failure("upgrade row must migrate features", (_a, b) => { b.upgrade[0][4] = 0; }, "major upgrade");
   failure("downgrade detection must start at the product version", (_a, b) => {
