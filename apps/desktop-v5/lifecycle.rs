@@ -1508,6 +1508,7 @@ pub async fn folder_list(
             return Err("Local Core changed.".into());
         }
         let settings = Settings::load(&profile).map_err(|e| e.to_string())?;
+        let setup = settings.setup_availability(&profile);
         let host_ceiling = comgu_core_runtime::desktop_capabilities();
         let candidates = lifecycle.candidate_eligibility(&owner, &settings);
         let roots: Vec<_> = settings
@@ -1542,7 +1543,7 @@ pub async fn folder_list(
         openai["desktop_id"] = serde_json::json!(desktop_id);
         openai["credential_state"] = serde_json::json!(credential_state);
         openai["can_forget_credentials"] = serde_json::json!(
-            credential_state != "missing" && settings.openai_setup_available(&profile)
+            credential_state != "missing" && setup.openai
         );
         let hosted_zrok = lifecycle.hosted_zrok_session().ok().and_then(|(marker, owner)| {
             let status = owner.status();
@@ -1587,9 +1588,9 @@ pub async fn folder_list(
         };
         let manual_origin = serde_json::json!({
             "cloudflared_configured":cloudflared_configured,
-            "cloudflared_setup_available":settings.cloudflared_setup_available(&profile),
+            "cloudflared_setup_available":setup.cloudflared,
             "cloudflared_state":cloudflared_state,
-            "setup_available": settings.manual_origin_setup_available(&profile),
+            "setup_available": setup.manual_origin,
             "local_port": settings.manual_origin_port(),
             "ready": lifecycle.manual_origin_access(&state, &owner).is_some_and(|access| access.is_current())
         });
@@ -1617,8 +1618,8 @@ pub async fn folder_list(
             "manual_origin":manual_origin,
             "connector_copy":connector_copy,
             "connector_copy_urls":connector_copy_urls,
-            "openai_setup_available":settings.openai_setup_available(&profile),
-            "tailscale_setup_available":settings.tailscale_setup_available(&profile),
+            "openai_setup_available":setup.openai,
+            "tailscale_setup_available":setup.tailscale,
             "saved_providers":{
                 "oai_tunnel":openai,
                 "tailscale":provider("tailscale", settings.connections.tailscale),

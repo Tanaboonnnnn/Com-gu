@@ -563,6 +563,19 @@ impl JobStore {
         }
     }
 
+    /// Whether any durable job is still in the running state.
+    pub fn has_running(&self) -> Result<bool, JobError> {
+        self.ensure_available()?;
+        self.connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM main.jobs WHERE state = 1)",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|present| present != 0)
+            .map_err(|_| JobError::WrongFormat)
+    }
+
     /// Move running jobs whose deadline has passed to `TIMED_OUT`.
     pub fn expire_timeouts(&mut self, now: u64) -> Result<Vec<JobRecord>, JobError> {
         self.ensure_available()?;

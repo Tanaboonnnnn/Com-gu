@@ -333,7 +333,7 @@ impl OpenAiConfig {
             surface,
             discovery_headers: Vec::new(),
             startup_timeout_ms: 5_000,
-            watch_interval_ms: 250,
+            watch_interval_ms: 1_000,
             extra_env: Vec::new(),
         }
     }
@@ -1536,6 +1536,7 @@ mod tests {
         assert_eq!(desktop.tunnel_id, TunnelId::parse(desktop_id).unwrap());
         assert_eq!(core.surface, McpSurface::Core);
         assert_eq!(core.tunnel_id, TunnelId::parse(core_id).unwrap());
+        assert_eq!(core.watch_interval_ms, 1_000);
         assert!(desktop.binary == core.binary && desktop.api_key == core.api_key);
     }
 
