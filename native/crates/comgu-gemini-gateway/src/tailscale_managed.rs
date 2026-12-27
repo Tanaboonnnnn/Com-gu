@@ -29,9 +29,18 @@ pub enum ManagedError {
     Listener,
     Proof,
     Pairing,
+    AccountLimit,
+    AccountInvalid,
 }
 impl fmt::Display for ManagedError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if matches!(self, Self::AccountLimit) {
+            return write!(
+                f,
+                "All {} Gemini account slots are in use. Revoke an account before adding another.",
+                crate::MAX_ACCOUNTS
+            );
+        }
         f.write_str(match self {
             Self::Invalid=>"Choose a canonical Tailscale Funnel URL and approved folder.",
             Self::RegrantRequired(_)=>"The approved folders or rights changed. Confirm a new pairing for this same Tailscale address and primary workspace.",
@@ -45,7 +54,9 @@ impl fmt::Display for ManagedError {
             Self::Records=>"The private saved route could not be verified for this issuer, scope and root.",
             Self::Listener=>"The private loopback gateway could not open.",
             Self::Proof=>"The one-time TLS route proof did not match the held listener.",
-            Self::Pairing=>"The gateway is not ready for a new local pairing."
+            Self::Pairing=>"The gateway is not ready for a new local pairing.",
+            Self::AccountLimit=>"All Gemini account slots are in use.",
+            Self::AccountInvalid=>"The selected Gemini account is no longer paired."
         })
     }
 }
@@ -511,13 +522,15 @@ impl ManagedTailscale {
         replace: Option<&crate::PendingPairTicket>,
     ) -> Result<(Armed, crate::PendingPairTicket), ManagedError> {
         let gw = self.current_pair_gateway()?;
-        if gw.can_resume().map_err(|_| ManagedError::Records)? {
-            return Err(ManagedError::Pairing);
-        }
         let result = gw
             .store()
             .owner_pair(replace)
-            .map_err(|_| ManagedError::Pairing)?;
+            .map_err(|failure| match failure {
+                crate::Failure::Rejected(crate::Rejection::AccountLimit) => {
+                    ManagedError::AccountLimit
+                }
+                _ => ManagedError::Pairing,
+            })?;
         if !self.gate.active() || result.0.client.is_none() {
             return Err(ManagedError::Pairing);
         }
@@ -526,6 +539,29 @@ impl ManagedTailscale {
 
     pub fn arm_pairing(&self) -> Result<Armed, ManagedError> {
         self.owner_pair(None).map(|(armed, _)| armed)
+    }
+
+    pub fn accounts(&self) -> Result<Vec<crate::PairedAccount>, ManagedError> {
+        self.current_pair_gateway()?
+            .accounts()
+            .map_err(|_| ManagedError::Records)
+    }
+
+    pub fn revoke_account(&self, account_id: &str) -> Result<bool, ManagedError> {
+        self.current_pair_gateway()?
+            .revoke_account(account_id)
+            .map_err(|error| match error {
+                crate::GatewayError::Rejected(crate::Rejection::InvalidRequest) => {
+                    ManagedError::AccountInvalid
+                }
+                _ => ManagedError::Records,
+            })
+    }
+
+    pub fn revoke_client(&self, client_id: &str) -> Result<bool, ManagedError> {
+        self.current_pair_gateway()?
+            .revoke_client(client_id)
+            .map_err(|_| ManagedError::Records)
     }
     pub fn stop(mut self) -> Result<(), ManagedError> {
         self.close()

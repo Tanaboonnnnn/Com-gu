@@ -89,7 +89,7 @@ impl HostedZrokRecord {
     }
     fn limit(self) -> usize {
         match self {
-            Self::Pairing => 8192,
+            Self::Pairing => 64 * 1024,
             Self::Route | Self::Resume => 4096,
             Self::Log => 16_384,
         }
@@ -121,7 +121,7 @@ impl HostedTailscaleRecord {
     }
     fn limit(self) -> usize {
         match self {
-            Self::Pairing => 8192,
+            Self::Pairing => 64 * 1024,
             Self::Route | Self::Resume => 4096,
             Self::Log => 16_384,
         }

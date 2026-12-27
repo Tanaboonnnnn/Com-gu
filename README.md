@@ -101,7 +101,7 @@ v5 มี native CLI อยู่ใน `native/crates/comgu-cli` (`version`, `s
 
 `settings.json` เก็บ approved roots, สถานะ/ตัวเลือกของช่องทางเชื่อมต่อ และข้อมูลอ้างอิง credentials ที่ป้องกันแล้ว ไฟล์ต้องเป็น regular non-symlink ของบัญชีเจ้าของ (บน Unix ใช้โปรไฟล์ `0700` และไฟล์ config ที่มีข้อมูลช่องทางต้อง owner-only) สูงสุด 256 KiB; config ไม่ครบจะรายงาน `refused` โดยไม่พิมพ์ค่าคีย์ลง log ไม่ใช้ไฟล์โปรไฟล์ v4 โดยอัตโนมัติ
 
-**Gemini routing:** OpenAI tunnel / zrok2 แบบ raw `surface: "gemini"` ถูกปฏิเสธก่อนเปิด tunnel เพราะไม่สามารถรักษาขอบเขต OAuth ที่ผูกกับ workspace ได้ ให้ใช้ Gemini OAuth gateway ที่ได้รับอนุญาตแทน; Core routes เดิมยังอยู่ การจับคู่ Gemini v5 แบบเก่าที่ไม่ผูก scope ต้องจับคู่ใหม่ครั้งเดียว ส่วนสิทธิ์เดิมที่ไม่เปลี่ยนยังรองรับการ restart.
+**Gemini routing:** OpenAI tunnel / zrok2 แบบ raw `surface: "gemini"` ถูกปฏิเสธก่อนเปิด tunnel เพราะไม่สามารถรักษาขอบเขต OAuth ที่ผูกกับ workspace ได้ ให้ใช้ Gemini OAuth gateway ที่ได้รับอนุญาตแทน; Core routes เดิมยังอยู่ การจับคู่ Gemini v5 แบบเก่าที่ไม่ผูก scope ต้องจับคู่ใหม่ครั้งเดียว ส่วนสิทธิ์เดิมที่ไม่เปลี่ยนยังรองรับการ restart. Gateway รองรับการจับคู่บัญชี Gemini หลายบัญชีพร้อมกันได้สูงสุด 8 บัญชี แต่ละบัญชีมี OAuth client และชุดโทเคนแยกกัน; การถอนบัญชีหนึ่งไม่ตัดบัญชีอื่น และหน้าตั้งค่าแสดงรายการบัญชีที่จับคู่แล้วพร้อมเวลาและปุ่มเพิ่ม/ถอนบัญชี.
 
 ## MCP surfaces
 

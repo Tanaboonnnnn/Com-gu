@@ -57,7 +57,9 @@ mod tokens;
 #[cfg(all(test, windows))]
 mod windows_gemini_edit_endpoint_test;
 
-pub use comgu_gemini_gateway::{Clock, PendingPairTicket, PinStyle, RouteSpec, RunningGateway};
+pub use comgu_gemini_gateway::{
+    Clock, MAX_ACCOUNTS, PairedAccount, PendingPairTicket, PinStyle, RouteSpec, RunningGateway,
+};
 pub use comgu_mcp_server::{
     OwnerEvent, OwnerFacts, OwnerObservations, OwnerSnapshot, SharedOriginAccess,
 };

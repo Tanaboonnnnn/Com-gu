@@ -19,10 +19,13 @@
 //!
 //! Pairing state is bound to the exact issuer, route kind and approved grant. It stores
 //! SHA-256 digests of tokens/secrets/PIN/codes plus expiries, and is written
-//! atomically with owner-only permissions. Every exchange and refresh
-//! persists the complete `tokens` object before returning, so access-token
-//! expiry and unchanged-grant restarts need no re-pairing. Rejections are
-//! recorded in a bounded `handshake-status.ndjson` with fixed reason labels.
+//! atomically with owner-only permissions. Up to `MAX_ACCOUNTS` paired
+//! accounts keep isolated per-client registrations, codes and token records;
+//! schema v2 migrates a v1 single-account state in memory. Every exchange and
+//! refresh persists the complete token record before returning, so
+//! access-token expiry and unchanged-grant restarts need no re-pairing.
+//! Rejections are recorded in a bounded `handshake-status.ndjson` with fixed
+//! reason labels.
 #![forbid(unsafe_code)]
 
 // Reuse the actual synthetic OAuth fixture from crate-internal tests.
@@ -54,8 +57,8 @@ pub use issuer::{
 };
 pub use state::{
     ACCESS_TTL_MS, Armed, AuthInspection, AuthRequest, CODE_TTL_MS, ClientCredentials, Clock,
-    ExchangeRequest, Failure, PAIR_TTL_MS, PairingGrant, PairingStatus, PairingStore,
-    PendingPairTicket, PinStyle, REFRESH_TTL_MS, RefreshRequest, RegisteredClient, Rejection,
-    StateError, TokenResponse, VerifyStatus, system_clock,
+    ExchangeRequest, Failure, MAX_ACCOUNTS, PAIR_TTL_MS, PairedAccount, PairingGrant,
+    PairingStatus, PairingStore, PendingPairTicket, PinStyle, REFRESH_TTL_MS, RefreshRequest,
+    RegisteredClient, Rejection, StateError, TokenResponse, VerifyStatus, system_clock,
 };
 pub use status::HandshakeLog;
