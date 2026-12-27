@@ -257,7 +257,7 @@ async function verifyRead(request, token, marker) {
     return (await response.json()).result;
   };
   const { tools } = await rpc('tools/list', {});
-  required(tools.map(t => t.name).sort().join() === 'find,read', 'read-only tools');
+  required(tools.map(t => t.name).sort().join() === 'find,read,view_image', 'read-only tools');
   const read = await rpc('tools/call', { name: 'read', arguments: { paths: ['/fixture/note.txt'] } });
   required(!read.isError && read.content.some(c => c.type === 'text' && c.text.includes(marker)), 'read');
 }

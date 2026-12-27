@@ -142,7 +142,9 @@ test.skipIf(process.platform!=='win32'||!executable)('local OAuth gateway operat
    expect(await listNames()).toEqual([...fileTools,...jobTools]);
   }
   await updateConfig(config=>({...config,capabilities:{...config.capabilities,command:false}}));
-  expect(await listNames()).toEqual(['read','view_image','find','apply_patch','files_patch_v1']);
+  // The endpoint's surface is frozen at creation, the same rule GPT Core follows: `find`
+  // only joins a connection that started with Command off, never a live one.
+  expect(await listNames()).toEqual(['read','view_image','apply_patch','files_patch_v1']);
   for(const name of jobTools){
    const args=name==='run_project_task'?{task:'test',request_id:'packaged-command-disabled'}:{job_id:'00000000-0000-4000-8000-000000000001'};
    expect((await (await rpc('tools/call',{name,arguments:args},token)).json()).error.code).toBe(-32602);
