@@ -355,15 +355,33 @@ fn loopback_core_serves_tools_read_exec_and_activity_then_shuts_down_bounded() {
 
         let gemini = post_json(port, &gemini_path, &list_body(false));
         assert_eq!(gemini.status, 200);
-        // Programmatic ChatGPT roots are not Gemini grants.
-        assert!(tool_names(&gemini).is_empty());
+        // Gemini shares the ChatGPT root grants and exposes the same Core tools.
+        assert_eq!(
+            tool_names(&gemini),
+            [
+                "read",
+                "view_image",
+                "apply_patch",
+                "exec_command",
+                "write_stdin"
+            ]
+        );
         let tools = transport::request_tools_state(&profile, token.as_str()).unwrap();
-        let gemini_tools: Vec<&str> = tools.surfaces[2]
+        let gemini_tools: Vec<(&str, bool)> = tools.surfaces[2]
             .tools
             .iter()
-            .map(|tool| tool.name.as_str())
+            .map(|tool| (tool.name.as_str(), tool.live))
             .collect();
-        assert!(gemini_tools.is_empty());
+        assert_eq!(
+            gemini_tools,
+            [
+                ("read", true),
+                ("view_image", true),
+                ("apply_patch", true),
+                ("exec_command", true),
+                ("write_stdin", true),
+            ]
+        );
 
         let list = wait_for_activity(&profile, token.as_str(), |list| {
             list.history.iter().any(|job| job.kind == "exec_command")
