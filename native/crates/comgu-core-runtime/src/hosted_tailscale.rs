@@ -613,7 +613,7 @@ mod tests {
     fn settings(profile: &Path, workspace: &Path) -> Settings {
         let json = serde_json::json!({
             "version":1,
-            "approved_roots":[{"alias":"docs","path":workspace,"chatgpt":false,"gemini":"read"}],
+            "approved_roots":[{"alias":"docs","path":workspace,"chatgpt":true}],
             "connections":{"gemini_gateway":false,"tailscale":false,"zrok2":false,"openai_tunnel":false},
             "read_only":false
         });
@@ -634,7 +634,7 @@ mod tests {
         HostedTailscaleOwner::new(
             profile,
             lease,
-            settings.live_pairing_grant(profile, caps, &[]).unwrap(),
+            settings.live_gateway_grant(profile, caps).unwrap(),
             settings,
             &[],
             caps,
@@ -714,7 +714,7 @@ mod tests {
             HostedTailscaleOwner::new(
                 &profile.0,
                 &lease,
-                no_roots.live_pairing_grant(&profile.0, caps, &[]).unwrap(),
+                no_roots.live_gateway_grant(&profile.0, caps).unwrap(),
                 &no_roots,
                 &[],
                 caps,

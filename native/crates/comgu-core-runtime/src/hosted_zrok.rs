@@ -2326,8 +2326,8 @@ mod platform {
 
             let json = serde_json::json!({"version":1, "read_only":false,
                 "approved_roots":[
-                    {"alias":"docs","path":workspace.0,"chatgpt":false,"gemini":"read"},
-                    {"alias":"more","path":extra.0,"chatgpt":false,"gemini":"read"}
+                    {"alias":"docs","path":workspace.0,"chatgpt":true},
+                    {"alias":"more","path":extra.0,"chatgpt":true}
                 ],"connections":{"gemini_gateway":false,"tailscale":false,"zrok2":false,"openai_tunnel":false}});
             let settings_path = profile.0.join("settings.json");
             std::fs::write(&settings_path, serde_json::to_vec(&json).unwrap()).unwrap();
