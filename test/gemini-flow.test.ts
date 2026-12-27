@@ -216,6 +216,55 @@ test('Setup requires consent, resumes a scoped local pairing and leaves ChatGPT 
   }
 });
 
+test('a folder ticked for Gemini after connecting joins the active gateway without re-verifying', async () => {
+  const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'comgu-add-folder-')));
+  const issuer = 'https://add.tailnet.ts.net:8443';
+  let connection: Awaited<ReturnType<typeof fixtureStart>> | undefined;
+  try {
+    initConfigPath(dir);
+    const roots = [
+      { name: 'projects', path: path.join(dir, 'work'), enabled: true, gemini: 'edit' as const },
+      { name: 'extra', path: path.join(dir, 'extra'), enabled: true, gemini: 'off' as const }
+    ];
+    for (const root of roots) {
+      await mkdir(root.path);
+      await writeFile(path.join(root.path, 'note.txt'), root.name + ' marker');
+    }
+    await saveConfig({ ...defaultConfig(), roots,
+      capabilities: { ...defaultConfig().capabilities, command: false, screen: false, control: false, clipboardRead: false, clipboardWrite: false } });
+    const port = await loopbackPort();
+    connection = await fixtureStart({ profileDirectory: dir, issuer, selectedRoot: 'projects', port });
+    const pair = await connection.begin();
+    const base = 'http://127.0.0.1:' + port;
+    const token = await consent(base, pair, issuer, 'projects');
+    const rpc = async (method: string, params: object = {}) => (await (await fetch(base + '/mcp', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
+    })).json());
+    const read = async (workspace?: string) => {
+      const { result, error } = await rpc('tools/call', { name: 'read', arguments: { workspace, paths: ['note.txt'] } });
+      if (error?.code === -32602 || result?.isError === true) return null;
+      return JSON.stringify(result.content);
+    };
+    expect(await read()).toContain('projects marker');
+    expect(await read('extra')).toBeNull();
+    await updateConfig(config => ({ ...config, roots: config.roots.map(root => root.name === 'extra' ? { ...root, gemini: 'edit' as const } : root) }));
+    let tools: { name: string; inputSchema: { properties: { workspace?: { enum?: string[] } } } }[] = [];
+    for (let attempt = 0; attempt < 100; attempt++) {
+      tools = (await rpc('tools/list')).result.tools;
+      if (tools.find(tool => tool.name === 'read')?.inputSchema.properties.workspace?.enum?.includes('extra')) break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    expect(tools.find(tool => tool.name === 'read')?.inputSchema.properties.workspace?.enum).toEqual(['projects', 'extra']);
+    expect(await read('extra')).toContain('extra marker');
+    expect(await read('projects')).toContain('projects marker');
+  } finally {
+    await connection?.close();
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
 // Each Windows profile owns a different root and OAuth state. The app's config
 // is process-wide, so close each real loopback gateway before switching profiles.
 // This is not a Windows consent click or a live Gemini Web session.
