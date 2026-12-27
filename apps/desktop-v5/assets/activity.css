@@ -1920,3 +1920,10 @@ dialog.update-panel::backdrop { background:rgb(0 0 0 / 42%); }
    .empty block instead of the fixed time/subject/rest event columns. */
 .feed p.empty { display:block; min-height:0; padding:4px 14px 14px; font-size:12px; color:var(--faint); }
 .feed p.empty:hover { background:none; }
+
+
+/* Paired Gemini accounts: digest handle, timestamps and per-account revoke. */
+.gemini-accounts { display:grid; gap:8px; margin-top:8px; min-width:0; }
+.gemini-account { display:grid; gap:4px; padding:8px 10px; border:1px solid var(--line); border-radius:var(--r-xs); background:var(--sunk); min-width:0; }
+.gemini-account .route-head { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+.gemini-account .hint { margin:0; }

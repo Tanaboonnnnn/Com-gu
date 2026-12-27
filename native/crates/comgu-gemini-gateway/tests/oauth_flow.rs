@@ -1,8 +1,8 @@
 mod support;
 
 use comgu_gemini_gateway::{
-    ACCESS_TTL_MS, GatewayConfig, GatewayError, PinStyle, REFRESH_TTL_MS, RestoreOptions,
-    RouteSpec, RunningGateway,
+    ACCESS_TTL_MS, GatewayConfig, GatewayError, MAX_ACCOUNTS, PinStyle, REFRESH_TTL_MS,
+    RestoreOptions, RouteSpec, RunningGateway,
 };
 use serde_json::Value;
 use support::*;
@@ -128,9 +128,13 @@ fn manual_route_full_oauth_flow_refresh_and_restart() {
     assert_eq!(tokens.refresh.len(), 43);
 
     let state = state_json(dir.path());
-    let stored = state["tokens"]
+    assert_eq!(state["version"], 2);
+    assert!(state.get("paired").is_none());
+    assert_eq!(state["clients"][0]["id"], client_id);
+    let stored = state["tokens"][0]
         .as_object()
-        .expect("tokens object persisted");
+        .expect("token record persisted");
+    assert_eq!(stored["clientId"], client_id);
     assert_eq!(stored["access"].as_str().unwrap().len(), 43);
     assert_eq!(stored["refresh"].as_str().unwrap().len(), 43);
     assert_eq!(
@@ -141,6 +145,8 @@ fn manual_route_full_oauth_flow_refresh_and_restart() {
         stored["refreshUntil"].as_u64().unwrap(),
         clock.now() + REFRESH_TTL_MS
     );
+    assert_eq!(stored["pairedAt"].as_u64().unwrap(), clock.now());
+    assert_eq!(stored["lastUsed"].as_u64().unwrap(), clock.now());
     let raw_state = std::fs::read_to_string(dir.join("pairing.json")).unwrap();
     assert!(!raw_state.contains(&tokens.access));
     assert!(!raw_state.contains(&tokens.refresh));
@@ -813,9 +819,9 @@ fn expired_refresh_and_missing_tokens_log_clear_reasons() {
             line["phase"] == "POST /token"
                 && line["refreshGrant"] == true
                 && line["accepted"] == false
-                && line["reason"] == "noTokens"
+                && line["reason"] == "notPaired"
         }),
-        "missing tokens object is reported as noTokens"
+        "missing token collection is reported as notPaired"
     );
 }
 
@@ -1094,9 +1100,10 @@ fn tokens_never_appear_in_logs_or_state_and_files_are_private() {
     assert!(!log_raw.contains("access_token"));
     assert!(!log_raw.contains("refresh_token"));
     let state = state_json(dir.path());
-    assert_eq!(state["tokens"]["access"].as_str().unwrap().len(), 43);
-    assert_eq!(state["tokens"]["refresh"].as_str().unwrap().len(), 43);
-    assert_eq!(state["client"]["secret"].as_str().unwrap().len(), 43);
+    assert_eq!(state["version"], 2);
+    assert_eq!(state["tokens"][0]["access"].as_str().unwrap().len(), 43);
+    assert_eq!(state["tokens"][0]["refresh"].as_str().unwrap().len(), 43);
+    assert_eq!(state["clients"][0]["secret"].as_str().unwrap().len(), 43);
 
     #[cfg(unix)]
     {
@@ -1322,4 +1329,371 @@ fn http_head_and_mcp_body_limits_are_enforced() {
 
     let normal = client.get("/.well-known/oauth-authorization-server");
     assert_eq!(normal.status, 200);
+}
+
+#[test]
+fn multi_account_http_flow_isolates_tokens_and_revokes_one_account() {
+    let dir = TempDir::new("multi-account");
+    let clock = TestClock::new(1_700_000_000_000);
+    let proxy = StubProxy::new();
+    let gateway = manual_gateway(&dir, &clock, &proxy);
+    let client = TestClient::new(gateway.port());
+    let armed = gateway.arm_manual().expect("arm manual pairing");
+    let manual = armed.client.clone().expect("manual client");
+    let registered = register_client(&client, &[], "client_secret_post").json();
+    let dcr_id = registered["client_id"].as_str().unwrap().to_owned();
+    let dcr_secret = registered["client_secret"].as_str().unwrap().to_owned();
+    let manual_tokens = authorize_and_exchange(
+        &client,
+        MANUAL_ISSUER,
+        &manual.client_id,
+        &manual.client_secret,
+        &armed.pin,
+        "client_secret_basic",
+        &[],
+        &[],
+    );
+    let dcr_tokens = authorize_and_exchange(
+        &client,
+        MANUAL_ISSUER,
+        &dcr_id,
+        &dcr_secret,
+        &armed.pin,
+        "client_secret_post",
+        &[],
+        &[],
+    );
+    assert_eq!(gateway.accounts().unwrap().len(), 2);
+    assert!(gateway.status().unwrap().paired);
+    let manual_principal = client
+        .mcp(Some(&manual_tokens.access), &mcp_rpc(1, "tools/list"), &[])
+        .json()["result"]["principal"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let dcr_principal = client
+        .mcp(Some(&dcr_tokens.access), &mcp_rpc(2, "tools/list"), &[])
+        .json()["result"]["principal"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(manual_principal, dcr_principal);
+    let refreshed = refresh(
+        &client,
+        &manual.client_id,
+        &manual.client_secret,
+        &manual_tokens.refresh,
+        "client_secret_basic",
+        None,
+        &[],
+    );
+    assert_eq!(refreshed.status, 200);
+    let renewed = refreshed.json();
+    let renewed_access = renewed["access_token"].as_str().unwrap().to_owned();
+    assert_eq!(
+        client
+            .mcp(Some(&renewed_access), &mcp_rpc(3, "tools/list"), &[])
+            .status,
+        200
+    );
+    assert_eq!(
+        client
+            .mcp(Some(&dcr_tokens.access), &mcp_rpc(4, "tools/list"), &[])
+            .status,
+        200
+    );
+    assert!(gateway.revoke_client(&dcr_id).unwrap());
+    assert_eq!(
+        client
+            .mcp(Some(&dcr_tokens.access), &mcp_rpc(5, "tools/list"), &[])
+            .status,
+        401
+    );
+    assert_eq!(
+        client
+            .mcp(Some(&renewed_access), &mcp_rpc(6, "tools/list"), &[])
+            .status,
+        200
+    );
+    let accounts = gateway.accounts().unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(
+        accounts[0].client_id_prefix,
+        manual.client_id.chars().take(8).collect::<String>()
+    );
+    assert!(gateway.revoke_account(&accounts[0].account_id).unwrap());
+    assert_eq!(
+        client
+            .mcp(Some(&renewed_access), &mcp_rpc(7, "tools/list"), &[])
+            .status,
+        401
+    );
+    assert!(!gateway.status().unwrap().paired);
+    assert!(gateway.accounts().unwrap().is_empty());
+    assert_eq!(
+        gateway.revoke_account("not-a-digest").unwrap_err(),
+        GatewayError::Rejected(comgu_gemini_gateway::Rejection::InvalidRequest)
+    );
+    let state = state_json(dir.path());
+    assert_eq!(state["version"], 2);
+    assert!(state.get("paired").is_none());
+    assert!(
+        state
+            .get("tokens")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
+    );
+}
+
+#[test]
+fn multi_account_cap_refuses_ninth_exchange_and_owner_arm() {
+    let dir = TempDir::new("multi-cap");
+    let clock = TestClock::new(1_700_000_000_000);
+    let proxy = StubProxy::new();
+    let gateway = manual_gateway(&dir, &clock, &proxy);
+    let client = TestClient::new(gateway.port());
+    let armed = gateway.arm().expect("arm DCR window");
+    let mut clients = Vec::new();
+    for _ in 0..=MAX_ACCOUNTS {
+        let registered = register_client(&client, &[], "client_secret_post").json();
+        let id = registered["client_id"].as_str().unwrap().to_owned();
+        let secret = registered["client_secret"].as_str().unwrap().to_owned();
+        let (code, verifier) = authorize_code(&client, MANUAL_ISSUER, &id, &armed.pin, &[], &[]);
+        clients.push((id, secret, code, verifier));
+    }
+    let mut tokens = Vec::new();
+    for (id, secret, code, verifier) in clients.iter().take(MAX_ACCOUNTS) {
+        let response = exchange_code(
+            &client,
+            id,
+            secret,
+            code,
+            verifier,
+            "client_secret_post",
+            &[],
+        );
+        assert_eq!(response.status, 200, "exchange: {}", response.text());
+        let json = response.json();
+        tokens.push((
+            json["access_token"].as_str().unwrap().to_owned(),
+            json["refresh_token"].as_str().unwrap().to_owned(),
+        ));
+    }
+    assert_eq!(gateway.accounts().unwrap().len(), MAX_ACCOUNTS);
+    let (ninth_id, ninth_secret, ninth_code, ninth_verifier) = &clients[MAX_ACCOUNTS];
+    let ninth = exchange_code(
+        &client,
+        ninth_id,
+        ninth_secret,
+        ninth_code,
+        ninth_verifier,
+        "client_secret_post",
+        &[],
+    );
+    assert_eq!(ninth.status, 400);
+    assert_eq!(ninth.json()["error"], "invalid_grant");
+    assert_eq!(
+        gateway.arm_manual().unwrap_err(),
+        GatewayError::Rejected(comgu_gemini_gateway::Rejection::AccountLimit)
+    );
+    assert_eq!(
+        gateway.arm().unwrap_err(),
+        GatewayError::Rejected(comgu_gemini_gateway::Rejection::AccountLimit)
+    );
+    assert_eq!(
+        register_client(&client, &[], "client_secret_post").status,
+        400
+    );
+    let accounts = gateway.accounts().unwrap();
+    let first = accounts[0].clone();
+    let first_index = clients
+        .iter()
+        .position(|(id, ..)| id.chars().take(8).collect::<String>() == first.client_id_prefix)
+        .expect("first account client");
+    assert!(gateway.revoke_account(&first.account_id).unwrap());
+    let ninth = exchange_code(
+        &client,
+        ninth_id,
+        ninth_secret,
+        ninth_code,
+        ninth_verifier,
+        "client_secret_post",
+        &[],
+    );
+    assert_eq!(ninth.status, 200, "ninth after revoke: {}", ninth.text());
+    let ninth_json = ninth.json();
+    let ninth_access = ninth_json["access_token"].as_str().unwrap();
+    assert_eq!(
+        client
+            .mcp(Some(ninth_access), &mcp_rpc(1, "tools/list"), &[])
+            .status,
+        200
+    );
+    assert_eq!(gateway.accounts().unwrap().len(), MAX_ACCOUNTS);
+    assert_eq!(
+        client
+            .mcp(Some(&tokens[first_index].0), &mcp_rpc(2, "tools/list"), &[])
+            .status,
+        401
+    );
+}
+
+#[test]
+fn per_client_missing_token_is_no_tokens_while_other_account_refreshes() {
+    let dir = TempDir::new("per-client-no-tokens");
+    let clock = TestClock::new(1_700_000_000_000);
+    let proxy = StubProxy::new();
+    let gateway = manual_gateway(&dir, &clock, &proxy);
+    let client = TestClient::new(gateway.port());
+    let armed = gateway.arm_manual().expect("arm manual pairing");
+    let manual = armed.client.clone().expect("manual client");
+    let registered = register_client(&client, &[], "client_secret_post").json();
+    let dcr_id = registered["client_id"].as_str().unwrap().to_owned();
+    let dcr_secret = registered["client_secret"].as_str().unwrap().to_owned();
+    let manual_tokens = authorize_and_exchange(
+        &client,
+        MANUAL_ISSUER,
+        &manual.client_id,
+        &manual.client_secret,
+        &armed.pin,
+        "client_secret_basic",
+        &[],
+        &[],
+    );
+    let dcr_tokens = authorize_and_exchange(
+        &client,
+        MANUAL_ISSUER,
+        &dcr_id,
+        &dcr_secret,
+        &armed.pin,
+        "client_secret_post",
+        &[],
+        &[],
+    );
+    let mut state = state_json(dir.path());
+    state["tokens"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|token| token["clientId"].as_str() != Some(dcr_id.as_str()));
+    std::fs::write(
+        dir.join("pairing.json"),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+    let missing = refresh(
+        &client,
+        &dcr_id,
+        &dcr_secret,
+        &dcr_tokens.refresh,
+        "client_secret_post",
+        None,
+        &[],
+    );
+    assert_eq!(missing.status, 400);
+    assert_eq!(missing.json()["error"], "invalid_grant");
+    assert!(log_lines(dir.path()).iter().any(|line| {
+        line["phase"] == "POST /token"
+            && line["refreshGrant"] == true
+            && line["accepted"] == false
+            && line["reason"] == "noTokens"
+    }));
+    let refreshed = refresh(
+        &client,
+        &manual.client_id,
+        &manual.client_secret,
+        &manual_tokens.refresh,
+        "client_secret_basic",
+        None,
+        &[],
+    );
+    assert_eq!(refreshed.status, 200);
+    let renewed = refreshed.json();
+    assert_eq!(
+        client
+            .mcp(
+                Some(renewed["access_token"].as_str().unwrap()),
+                &mcp_rpc(1, "tools/list"),
+                &[]
+            )
+            .status,
+        200
+    );
+}
+
+#[test]
+fn v1_state_migrates_through_http_flow() {
+    let dir = TempDir::new("v1-http");
+    let clock = TestClock::new(1_700_000_000_000);
+    let proxy = StubProxy::new();
+    let gateway = manual_gateway(&dir, &clock, &proxy);
+    let client = TestClient::new(gateway.port());
+    let armed = gateway.arm().expect("arm DCR window");
+    let registered = register_client(&client, &[], "client_secret_post").json();
+    let client_id = registered["client_id"].as_str().unwrap().to_owned();
+    let client_secret = registered["client_secret"].as_str().unwrap().to_owned();
+    let tokens = authorize_and_exchange(
+        &client,
+        MANUAL_ISSUER,
+        &client_id,
+        &client_secret,
+        &armed.pin,
+        "client_secret_post",
+        &[],
+        &[],
+    );
+    let state = state_json(dir.path());
+    let legacy = serde_json::json!({
+        "version": 1,
+        "issuer": state["issuer"],
+        "routeKind": state["routeKind"],
+        "grantScope": state["grantScope"],
+        "redirect": state["redirect"],
+        "pair": null,
+        "client": {
+            "id": state["clients"][0]["id"],
+            "secret": state["clients"][0]["secret"],
+            "authMethod": state["clients"][0]["authMethod"],
+            "manual": state["clients"][0]["manual"],
+            "redirects": state["clients"][0]["redirects"],
+        },
+        "code": null,
+        "paired": true,
+        "tokens": {
+            "access": state["tokens"][0]["access"],
+            "accessUntil": state["tokens"][0]["accessUntil"],
+            "refresh": state["tokens"][0]["refresh"],
+            "refreshUntil": state["tokens"][0]["refreshUntil"],
+        },
+    });
+    std::fs::write(
+        dir.join("pairing.json"),
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
+    drop(gateway);
+    let gateway = manual_gateway(&dir, &clock, &proxy);
+    let client = TestClient::new(gateway.port());
+    let status = gateway.status().unwrap();
+    assert!(status.paired && status.has_tokens && status.resumable);
+    assert_eq!(gateway.accounts().unwrap().len(), 1);
+    assert_eq!(
+        client
+            .mcp(Some(&tokens.access), &mcp_rpc(1, "tools/list"), &[])
+            .status,
+        200
+    );
+    let refreshed = refresh(
+        &client,
+        &client_id,
+        &client_secret,
+        &tokens.refresh,
+        "client_secret_post",
+        None,
+        &[],
+    );
+    assert_eq!(refreshed.status, 200);
+    let state = state_json(dir.path());
+    assert_eq!(state["version"], 2);
+    assert_eq!(state["tokens"][0]["clientId"], client_id);
+    assert!(state.get("paired").is_none());
 }

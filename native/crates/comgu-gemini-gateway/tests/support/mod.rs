@@ -352,17 +352,14 @@ pub struct Tokens {
     pub response: Value,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn authorize_and_exchange(
+pub fn authorize_code(
     client: &TestClient,
     issuer: &str,
     client_id: &str,
-    client_secret: &str,
     pin: &str,
-    auth_method: &str,
     request_headers: &[(&str, &str)],
     origin_headers: &[(&str, &str)],
-) -> Tokens {
+) -> (String, String) {
     let redirect = REDIRECT;
     let (verifier, challenge) = pkce();
     let state = "state-fixture-1234567890";
@@ -408,12 +405,25 @@ pub fn authorize_and_exchange(
         .find(|(key, _)| key == "state")
         .map(|(_, value)| value.into_owned());
     assert_eq!(returned_state.as_deref(), Some(state));
+    (code, verifier)
+}
 
+#[allow(clippy::too_many_arguments)]
+pub fn exchange_code(
+    client: &TestClient,
+    client_id: &str,
+    client_secret: &str,
+    code: &str,
+    verifier: &str,
+    auth_method: &str,
+    request_headers: &[(&str, &str)],
+) -> TestResponse {
+    let redirect = REDIRECT;
     let mut pairs: Vec<(&str, &str)> = vec![
         ("grant_type", "authorization_code"),
-        ("code", code.as_str()),
+        ("code", code),
         ("redirect_uri", redirect),
-        ("code_verifier", verifier.as_str()),
+        ("code_verifier", verifier),
     ];
     let basic = format!(
         "Basic {}",
@@ -429,7 +439,37 @@ pub fn authorize_and_exchange(
         "none" => pairs.push(("client_id", client_id)),
         other => panic!("unknown auth method {other}"),
     }
-    let token = client.post_form("/token", &pairs, &headers);
+    client.post_form("/token", &pairs, &headers)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn authorize_and_exchange(
+    client: &TestClient,
+    issuer: &str,
+    client_id: &str,
+    client_secret: &str,
+    pin: &str,
+    auth_method: &str,
+    request_headers: &[(&str, &str)],
+    origin_headers: &[(&str, &str)],
+) -> Tokens {
+    let (code, verifier) = authorize_code(
+        client,
+        issuer,
+        client_id,
+        pin,
+        request_headers,
+        origin_headers,
+    );
+    let token = exchange_code(
+        client,
+        client_id,
+        client_secret,
+        &code,
+        &verifier,
+        auth_method,
+        request_headers,
+    );
     assert_eq!(token.status, 200, "token: {}", token.text());
     let response = token.json();
     Tokens {

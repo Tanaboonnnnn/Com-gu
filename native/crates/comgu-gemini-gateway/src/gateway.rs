@@ -37,9 +37,9 @@ use crate::issuer::{
     valid_selected_root,
 };
 use crate::state::{
-    Armed, AuthRequest, Clock, ExchangeRequest, Failure, PairingGrant, PairingStatus, PairingStore,
-    PinStyle, RefreshRequest, Rejection, StateError, VerifyStatus, ensure_private_dir,
-    read_bounded, system_clock, write_private_atomic,
+    Armed, AuthRequest, Clock, ExchangeRequest, Failure, PairedAccount, PairingGrant,
+    PairingStatus, PairingStore, PinStyle, RefreshRequest, Rejection, StateError, VerifyStatus,
+    ensure_private_dir, read_bounded, system_clock, write_private_atomic,
 };
 use crate::status::HandshakeLog;
 use crate::tailscale_managed::Gate as TailscaleGate;
@@ -954,6 +954,22 @@ impl RunningGateway {
 
     pub fn revoke(&self) -> Result<(), GatewayError> {
         self.store.revoke().map_err(GatewayError::State)
+    }
+
+    pub fn accounts(&self) -> Result<Vec<PairedAccount>, GatewayError> {
+        self.store.accounts().map_err(GatewayError::State)
+    }
+
+    pub fn revoke_account(&self, account_id: &str) -> Result<bool, GatewayError> {
+        self.store
+            .revoke_account(account_id)
+            .map_err(GatewayError::from)
+    }
+
+    pub fn revoke_client(&self, client_id: &str) -> Result<bool, GatewayError> {
+        self.store
+            .revoke_client(client_id)
+            .map_err(GatewayError::from)
     }
 
     fn write_state(&self, path: &Path, bytes: &[u8]) -> Result<(), StateError> {
@@ -2733,6 +2749,7 @@ mod tests {
         assert!(gateway.zrok_ready());
         let armed = gateway.arm_manual().unwrap();
         let credentials = armed.client.unwrap();
+        let paired_at = clock.now();
         let tokens = fixture::authorize_and_exchange(
             &client,
             fixture::ZROK_ISSUER,
@@ -2757,30 +2774,34 @@ mod tests {
         // plaintext token/secret or missing token object after successful exchange.
         let paired = records.read(Record::Pairing).unwrap().unwrap();
         let document: Value = serde_json::from_slice(&paired).unwrap();
-        assert_eq!(document["paired"], true);
+        assert_eq!(document["version"], 2);
+        assert!(document.get("paired").is_none());
         assert_eq!(document["issuer"], fixture::ZROK_ISSUER);
         assert_eq!(document["routeKind"], RouteKind::Zrok2.as_str());
-        assert_eq!(document["client"]["id"], credentials.client_id);
+        assert_eq!(document["clients"][0]["id"], credentials.client_id);
         assert_eq!(
-            document["client"]["secret"],
+            document["clients"][0]["secret"],
             crate::crypto::digest_b64(credentials.client_secret.as_bytes())
         );
+        assert_eq!(document["tokens"][0]["clientId"], credentials.client_id);
         assert_eq!(
-            document["tokens"]["access"],
+            document["tokens"][0]["access"],
             crate::crypto::digest_b64(tokens.access.as_bytes())
         );
         assert_eq!(
-            document["tokens"]["refresh"],
+            document["tokens"][0]["refresh"],
             crate::crypto::digest_b64(tokens.refresh.as_bytes())
         );
         assert_eq!(
-            document["tokens"]["accessUntil"],
+            document["tokens"][0]["accessUntil"],
             clock.now() + crate::ACCESS_TTL_MS
         );
         assert_eq!(
-            document["tokens"]["refreshUntil"],
+            document["tokens"][0]["refreshUntil"],
             clock.now() + crate::REFRESH_TTL_MS
         );
+        assert_eq!(document["tokens"][0]["pairedAt"], clock.now());
+        assert_eq!(document["tokens"][0]["lastUsed"], clock.now());
         for secret in [&tokens.access, &tokens.refresh, &credentials.client_secret] {
             assert!(!String::from_utf8_lossy(&paired).contains(secret));
         }
@@ -2795,10 +2816,6 @@ mod tests {
         let status = restarted.status().unwrap();
         assert!(status.paired && status.has_tokens && status.resumable && status.refresh_active);
         assert!(!status.access_active);
-        assert!(
-            restarted.arm_manual().is_err(),
-            "healthy refresh must not start a new PIN"
-        );
         assert_eq!(records.read(Record::Pairing).unwrap().unwrap(), paired);
         assert_eq!(
             client
@@ -2885,23 +2902,27 @@ mod tests {
         }
         let saved = records.read(Record::Pairing).unwrap().unwrap();
         let document: Value = serde_json::from_slice(&saved).unwrap();
-        assert_eq!(document["client"]["id"], credentials.client_id);
+        assert_eq!(document["version"], 2);
+        assert_eq!(document["clients"][0]["id"], credentials.client_id);
+        assert_eq!(document["tokens"][0]["clientId"], credentials.client_id);
         assert_eq!(
-            document["tokens"]["access"],
+            document["tokens"][0]["access"],
             crate::crypto::digest_b64(access.as_bytes())
         );
         assert_eq!(
-            document["tokens"]["refresh"],
+            document["tokens"][0]["refresh"],
             crate::crypto::digest_b64(refresh_token.as_bytes())
         );
         assert_eq!(
-            document["tokens"]["accessUntil"],
+            document["tokens"][0]["accessUntil"],
             clock.now() + crate::ACCESS_TTL_MS
         );
         assert_eq!(
-            document["tokens"]["refreshUntil"],
+            document["tokens"][0]["refreshUntil"],
             clock.now() + crate::REFRESH_TTL_MS
         );
+        assert_eq!(document["tokens"][0]["pairedAt"], paired_at);
+        assert_eq!(document["tokens"][0]["lastUsed"], clock.now());
         assert!(restarted.can_resume().unwrap());
         clock.advance(crate::REFRESH_TTL_MS + 1);
         let expired = refresh(&credentials.client_secret, refresh_token, Some(&resource));

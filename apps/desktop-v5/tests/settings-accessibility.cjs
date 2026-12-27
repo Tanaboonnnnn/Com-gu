@@ -1898,3 +1898,119 @@ test('Classic Windows folder actions keep the initial Gemini-only selection disj
     assert.ok(!calls.some(c=>['folder_add','folder_share'].includes(c.command)));
   }
 });
+
+
+test('Gemini account list shows count, timestamps, add and per-account revoke without secrets', async t => {
+  const accounts = [
+    {account_id:'a'.repeat(64), client_id_prefix:'AAAA1111', paired_at:1700000000000, last_used:1700000060000, access_active:true, refresh_active:true},
+    {account_id:'b'.repeat(64), client_id_prefix:'BBBB2222', paired_at:1700000000000, last_used:0, access_active:false, refresh_active:true},
+  ];
+  const status = {available:true,saved_ready:true,proof_ready:true,paired:true,resumable:true,accounts,max_accounts:8};
+  const roots=[{alias:'demo',path:'/demo',chatgpt:false,gemini:'read'}];
+  const {d,calls}=await setup(t,false,false,{responses:{
+    folder_list:()=>({roots,hosted_zrok:status}),
+    arm_hosted_zrok_pairing:()=>true,
+    revoke_gemini_account:({accountId})=>{ const index=accounts.findIndex(a=>a.account_id===accountId); if(index>=0) accounts.splice(index,1); return true; },
+  }});
+  d.querySelector('.nav-btn[data-page=connections]').click(); await settle();
+  chooseRoute(d,'zrok2'); await settle();
+  const box=d.querySelector('#geminiAccounts');
+  assert.equal(box.hidden,false);
+  assert.match(box.textContent,/2 of 8 accounts paired/);
+  assert.match(box.textContent,/Client AAAA1111/);
+  assert.match(box.textContent,/Client BBBB2222/);
+  assert.match(box.textContent,/Access token active/);
+  assert.match(box.textContent,/Access token expired; refresh available/);
+  assert.match(box.textContent,/Not used yet/);
+  assert.ok(!box.textContent.includes('a'.repeat(64)));
+  assert.equal(d.querySelector('#geminiCandidateSetup input[type=password]'),null);
+  assert.equal(d.querySelector('#geminiCandidateSetup [name=pin], #geminiCandidateSetup [name=clientSecret]'),null);
+  const add=d.querySelector('[data-focus=gemini-account-add-zrok]');
+  assert.ok(add); add.click(); await settle();
+  const arm=calls.filter(c=>c.command==='arm_hosted_zrok_pairing');
+  assert.equal(arm.length,1);
+  assert.deepEqual(JSON.parse(JSON.stringify(arm[0].args)),{add:true});
+  const revoke=d.querySelector('[data-focus=gemini-account-revoke-zrok-AAAA1111]');
+  assert.ok(revoke); revoke.click(); await settle();
+  const revoked=calls.filter(c=>c.command==='revoke_gemini_account');
+  assert.equal(revoked.length,1);
+  assert.deepEqual(JSON.parse(JSON.stringify(revoked[0].args)),{route:'zrok',accountId:'a'.repeat(64)});
+  assert.match(d.querySelector('#toast').textContent,/Gemini account revoked/);
+  assert.match(d.querySelector('#geminiAccounts').textContent,/1 of 8 accounts paired/);
+  assert.equal(d.querySelector('[data-focus=gemini-account-revoke-zrok-AAAA1111]'),null);
+});
+
+test('Gemini account cap and multiple active routes hide add with fixed explanations', async t => {
+  const roots=[{alias:'demo',path:'/demo',chatgpt:false,gemini:'read'}];
+  const accounts=Array.from({length:8},(_,i)=>({account_id:String(i).repeat(64),client_id_prefix:'CAP'+String(i).padStart(5,'0'),paired_at:1700000000000,last_used:0,access_active:true,refresh_active:true}));
+  const zrok={available:true,saved_ready:true,proof_ready:true,paired:true,resumable:true,accounts,max_accounts:8};
+  const {d}=await setup(t,false,false,{responses:{folder_list:()=>({roots,hosted_zrok:zrok})}});
+  d.querySelector('.nav-btn[data-page=connections]').click(); await settle();
+  chooseRoute(d,'zrok2'); await settle();
+  assert.equal(d.querySelector('[data-focus=gemini-account-add-zrok]'),null);
+  assert.match(d.querySelector('#geminiAccounts').textContent,/All 8 Gemini account slots are in use/);
+  zrok.accounts=accounts.slice(0,2);
+  const tailscale={available:true,busy:false,retained:true,proof_ready:true,paired:true,resumable:true,accounts:[{account_id:'c'.repeat(64),client_id_prefix:'TS000001',paired_at:1700000000000,last_used:0,access_active:true,refresh_active:true}],max_accounts:8};
+  const second=await setup(t,false,false,{responses:{folder_list:()=>({roots,hosted_zrok:zrok,hosted_tailscale:tailscale})}});
+  second.d.querySelector('.nav-btn[data-page=connections]').click(); await settle();
+  chooseRoute(second.d,'zrok2'); await settle();
+  assert.equal(second.d.querySelector('[data-focus=gemini-account-add-zrok]'),null);
+  assert.match(second.d.querySelector('#geminiAccounts').textContent,/requires exactly one verified Gemini route/);
+});
+
+test('Tailscale account add and revoke use the tailscale route and map AccountLimit', async t => {
+  const roots=[{alias:'demo',path:'/demo',chatgpt:false,gemini:'read'}];
+  const accounts=[{account_id:'d'.repeat(64),client_id_prefix:'TS123456',paired_at:1700000000000,last_used:1700000060000,access_active:true,refresh_active:true}];
+  const status={available:true,busy:false,retained:true,proof_ready:true,paired:true,resumable:true,accounts,max_accounts:8};
+  const {d,calls}=await setup(t,false,false,{responses:{
+    folder_list:()=>({roots,hosted_tailscale:status}),
+    arm_hosted_tailscale_pairing:({add})=>{ if(add) throw 'All 8 Gemini account slots are in use. Revoke an account before adding another.'; return true; },
+    revoke_gemini_account:()=>true,
+  }});
+  d.querySelector('.nav-btn[data-page=connections]').click(); await settle();
+  chooseRoute(d,'tailscale'); await settle();
+  const add=d.querySelector('[data-focus=gemini-account-add-tailscale]');
+  assert.ok(add); add.click(); await settle();
+  const arm=calls.filter(c=>c.command==='arm_hosted_tailscale_pairing');
+  assert.equal(arm.length,1);
+  assert.deepEqual(JSON.parse(JSON.stringify(arm[0].args)),{add:true});
+  assert.match(d.querySelector('#toast').textContent,/All 8 Gemini account slots are in use/);
+  const revoke=d.querySelector('[data-focus=gemini-account-revoke-tailscale-TS123456]');
+  assert.ok(revoke); revoke.click(); await settle();
+  const revoked=calls.filter(c=>c.command==='revoke_gemini_account');
+  assert.equal(revoked.length,1);
+  assert.deepEqual(JSON.parse(JSON.stringify(revoked[0].args)),{route:'tailscale',accountId:'d'.repeat(64)});
+});
+
+test('hosted zrok add maps AccountLimit to the fixed limit message', async t => {
+  const roots=[{alias:'demo',path:'/demo',chatgpt:false,gemini:'read'}];
+  const accounts=[{account_id:'f'.repeat(64),client_id_prefix:'ZR123456',paired_at:1700000000000,last_used:0,access_active:true,refresh_active:true}];
+  const status={available:true,saved_ready:true,proof_ready:true,paired:true,resumable:true,accounts,max_accounts:8};
+  const {d,calls}=await setup(t,false,false,{responses:{
+    folder_list:()=>({roots,hosted_zrok:status}),
+    arm_hosted_zrok_pairing:()=>{ throw 'All 8 Gemini account slots are in use. Revoke an account before adding another.'; },
+  }});
+  d.querySelector('.nav-btn[data-page=connections]').click(); await settle();
+  chooseRoute(d,'zrok2'); await settle();
+  d.querySelector('[data-focus=gemini-account-add-zrok]').click(); await settle();
+  assert.equal(calls.filter(c=>c.command==='arm_hosted_zrok_pairing').length,1);
+  assert.match(d.querySelector('#toast').textContent,/All 8 Gemini account slots are in use/);
+});
+
+test('read-only Gemini accounts still render and allow owner revoke without widening tools', async t => {
+  const roots=[{alias:'demo',path:'/demo',chatgpt:false,gemini:'read'}];
+  const accounts=[{account_id:'e'.repeat(64),client_id_prefix:'RO123456',paired_at:1700000000000,last_used:0,access_active:true,refresh_active:true}];
+  const status={available:true,saved_ready:true,proof_ready:true,paired:true,resumable:true,accounts,max_accounts:8};
+  const {d,calls}=await setup(t,false,false,{readOnly:true,responses:{
+    folder_list:()=>({roots,hosted_zrok:status}),
+    revoke_gemini_account:()=>true,
+  }});
+  d.querySelector('.nav-btn[data-page=connections]').click(); await settle();
+  chooseRoute(d,'zrok2'); await settle();
+  assert.match(d.querySelector('#geminiAccounts').textContent,/1 of 8 accounts paired/);
+  const revoke=d.querySelector('[data-focus=gemini-account-revoke-zrok-RO123456]');
+  assert.ok(revoke && !revoke.disabled);
+  revoke.click(); await settle();
+  assert.equal(calls.filter(c=>c.command==='revoke_gemini_account').length,1);
+  assert.ok(!calls.some(c=>['set_permission','set_read_only','folder_share'].includes(c.command)));
+});

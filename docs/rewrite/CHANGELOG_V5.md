@@ -1,5 +1,8 @@
 # ComGu 5 (native) changelog
 
+## Unreleased — 5.0.5
+- Pair the Gemini gateway with up to 8 accounts at once. State schema v2 stores per-client registrations, codes and token digests, migrates existing v1 pairings in place, and enforces the account cap at arming, registration and exchange. The Gemini panel lists paired accounts with paired/last-used times, revokes one account without disconnecting the others, and adds another account through a fresh five-minute pairing window.
+
 ## Unreleased — 5.0.4
 - Restore the v4.1.7 three-tab UI and original CSS, artwork, icons, wizard order, permission disclosures and Activity layout without bringing back Electron or Node in Core. OpenAI and Gemini are visible together. The header controls the OpenAI tunnel, not Core.
 - Distinguish configuration, route proof, usable OAuth and a real tool call. OpenAI credentials use the authorized native protected store. Gemini pairing can copy individual current fields and reopen a usable route without issuing a new PIN. No pairing secret enters the renderer or Activity.
