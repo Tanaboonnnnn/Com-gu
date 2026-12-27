@@ -22,17 +22,19 @@ pub const MAX_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_LOG_BYTES: usize = 64 * 1024 * 1024;
 
 pub const SURFACES: [&str; 3] = ["core", "desktop", "gemini"];
-pub const CHANNELS: [&str; 7] = [
+pub const CHANNELS: [&str; 6] = [
     "chatgpt_core",
     "chatgpt_desktop",
-    "dotmai",
     "gemini_gateway",
     "oai_tunnel",
     "tailscale",
     "zrok2",
 ];
-/// Optional appended channel; older seven-channel state remains valid.
+/// Optional appended channel; the six-channel state remains valid.
 pub const OPENAI_DESKTOP_CHANNEL: &str = "oai_desktop_tunnel";
+/// Legacy v4 compatibility row removed from v5 channel state; accepted only
+/// when decoding an older Core's seven-channel payload.
+const LEGACY_DOTMAI_CHANNEL: &str = "dotmai";
 
 pub const CHANNEL_STATES: [&str; 5] = [
     "listening",
@@ -329,21 +331,33 @@ fn valid_tools_state(data: &ToolsStateData) -> bool {
 }
 
 fn valid_connections_state(data: &ConnectionsStateData) -> bool {
-    let count = data.channels.len();
-    if count != CHANNELS.len() && count != CHANNELS.len() + 1 {
-        return false;
+    let valid = |expected: &[&str]| {
+        data.channels.len() == expected.len()
+            && data
+                .channels
+                .iter()
+                .zip(expected)
+                .all(|(channel, expected)| {
+                    channel.channel == *expected
+                        && CHANNEL_STATES.contains(&channel.state.as_str())
+                        && valid_text(&channel.detail, MAX_DETAIL_BYTES)
+                })
+    };
+    let mut current: Vec<&str> = CHANNELS.to_vec();
+    if valid(&current) {
+        return true;
     }
-    let expected = CHANNELS
-        .into_iter()
-        .chain((count == CHANNELS.len() + 1).then_some(OPENAI_DESKTOP_CHANNEL));
-    data.channels
-        .iter()
-        .zip(expected)
-        .all(|(channel, expected)| {
-            channel.channel == expected
-                && CHANNEL_STATES.contains(&channel.state.as_str())
-                && valid_text(&channel.detail, MAX_DETAIL_BYTES)
-        })
+    current.push(OPENAI_DESKTOP_CHANNEL);
+    if valid(&current) {
+        return true;
+    }
+    let mut legacy: Vec<&str> = CHANNELS.to_vec();
+    legacy.insert(2, LEGACY_DOTMAI_CHANNEL);
+    if valid(&legacy) {
+        return true;
+    }
+    legacy.push(OPENAI_DESKTOP_CHANNEL);
+    valid(&legacy)
 }
 
 fn valid_settings_summary(data: &SettingsSummaryData) -> bool {
@@ -656,13 +670,41 @@ mod tests {
     #[test]
     fn connections_state_accepts_running_and_refused_channel_states() {
         let mut data = connections_state();
-        data.channels[3].state = "listening".to_owned();
-        data.channels[4].state = "running".to_owned();
-        data.channels[5].state = "refused".to_owned();
-        data.channels[6].state = "stopped".to_owned();
+        data.channels[2].state = "listening".to_owned();
+        data.channels[3].state = "running".to_owned();
+        data.channels[4].state = "refused".to_owned();
+        data.channels[5].state = "stopped".to_owned();
         assert_eq!(
             decode_connections_state_reply(&encode_connections_state_reply(&data)),
             Ok(data)
+        );
+    }
+
+    #[test]
+    fn legacy_dotmai_channel_payload_still_decodes_for_older_cores() {
+        let mut legacy = connections_state();
+        legacy.channels.insert(
+            2,
+            ChannelState {
+                request_seen: false,
+                channel: "dotmai".to_owned(),
+                state: "not_configured".to_owned(),
+                detail: "No distinct Dotmai transport is shipped in v5.".to_owned(),
+            },
+        );
+        assert_eq!(
+            decode_connections_state_reply(&encode_connections_state_reply(&legacy)),
+            Ok(legacy.clone())
+        );
+        legacy.channels.push(ChannelState {
+            request_seen: false,
+            channel: OPENAI_DESKTOP_CHANNEL.to_owned(),
+            state: "refused".to_owned(),
+            detail: "separate desktop tunnel refused".to_owned(),
+        });
+        assert_eq!(
+            decode_connections_state_reply(&encode_connections_state_reply(&legacy)),
+            Ok(legacy)
         );
     }
 

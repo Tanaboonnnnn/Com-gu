@@ -1,11 +1,14 @@
 //! Explicit native-owner Tailscale publication. No renderer or MCP request can
 //! construct a provider grant. Foreground tunnel ownership ends with Core.
 use crate::{
-    EffectiveCapabilities, Settings, gateway::CoreMcpProxy,
+    EffectiveCapabilities, Settings,
+    connections::{ConnectionStatus, ConnectionsState, set_gateway, set_tailscale},
+    gateway::CoreMcpProxy,
+    log::BoundedLog,
     tailscale_owner_records::TailscaleOwnerRecords,
 };
 use comgu_gemini_gateway::{
-    GatewayConfig, HostedOwnerRecords, PairingGrant, PinStyle, RouteSpec,
+    GatewayConfig, HostedOwnerRecord, HostedOwnerRecords, PairingGrant, PinStyle, RouteSpec,
     tailscale_managed::{ManagedError, ManagedTailscale, RegrantTicket},
 };
 use comgu_profile::ProfileLease;
@@ -31,6 +34,16 @@ struct Owner {
     desktop_grant: EffectiveCapabilities,
     alive: AtomicBool,
     managed: Mutex<Option<ManagedTailscale>>,
+    states: Arc<Mutex<ConnectionsState>>,
+    log: BoundedLog,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum SavedRouteState {
+    None,
+    Current,
+    GrantChanged,
+    Invalid,
 }
 
 #[derive(Default)]
@@ -70,7 +83,9 @@ impl HostedTailscaleOwner {
         caps: EffectiveCapabilities,
         target: LoopbackTarget,
         desktop: Option<comgu_mcp_server::server::AuthenticatedGeminiDesktopHandle>,
-    ) -> Option<Self> {
+        states: Arc<Mutex<ConnectionsState>>,
+        log: BoundedLog,
+    ) -> Result<Self, &'static str> {
         let commands = settings.gemini_command_roots(caps);
         let desktop_grant = if desktop.is_some() {
             settings.gemini_desktop_grant(caps)
@@ -90,6 +105,12 @@ impl HostedTailscaleOwner {
             })
             .collect();
         folders.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        if folders.is_empty() {
+            return Err("no_gemini_folders");
+        }
+        if !grant.is_current() {
+            return Err("grant_changed");
+        }
         let owner = Self(Arc::new(Owner {
             profile: profile.to_owned(),
             lease: Arc::downgrade(lease),
@@ -101,8 +122,91 @@ impl HostedTailscaleOwner {
             desktop_grant,
             alive: AtomicBool::new(true),
             managed: Mutex::new(None),
+            states,
+            log,
         }));
-        owner.current().then_some(owner)
+        if !owner.current() {
+            return Err("unsafe_state");
+        }
+        Ok(owner)
+    }
+
+    fn saved_route_state(&self) -> SavedRouteState {
+        let Some(lease) = self.0.lease.upgrade() else {
+            return SavedRouteState::Invalid;
+        };
+        let records = match TailscaleOwnerRecords::open_existing(&self.0.profile, &lease) {
+            Ok(Some(records)) => records,
+            Ok(None) => return SavedRouteState::None,
+            Err(_) => return SavedRouteState::Invalid,
+        };
+        let bytes = match records.read(HostedOwnerRecord::Route) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return SavedRouteState::None,
+            Err(_) => return SavedRouteState::Invalid,
+        };
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return SavedRouteState::Invalid;
+        };
+        let Some(grant) = value.get("grant").and_then(|value| value.as_str()) else {
+            return SavedRouteState::Invalid;
+        };
+        if grant == comgu_gemini_gateway::crypto::hex(&self.0.grant.digest()) {
+            SavedRouteState::Current
+        } else {
+            SavedRouteState::GrantChanged
+        }
+    }
+
+    pub(crate) fn startup_skip_reason(&self) -> &'static str {
+        match self.saved_route_state() {
+            SavedRouteState::None => "route_missing",
+            SavedRouteState::Current => "consent_off",
+            SavedRouteState::GrantChanged => "grant_changed",
+            SavedRouteState::Invalid => "unsafe_state",
+        }
+    }
+
+    fn current_gateway(&self) -> ConnectionStatus {
+        self.0
+            .states
+            .lock()
+            .map(|state| state.gateway)
+            .unwrap_or_else(|_| ConnectionStatus::not_configured())
+    }
+
+    pub(crate) fn report_startup_state(&self) {
+        match self.saved_route_state() {
+            SavedRouteState::None => {}
+            SavedRouteState::Current => self.set_status(
+                ConnectionStatus::stopped("saved Tailscale route is not running — verify again"),
+                self.current_gateway(),
+            ),
+            SavedRouteState::GrantChanged => self.set_status(
+                ConnectionStatus::stopped("saved route invalidated by grant change — verify again"),
+                ConnectionStatus::stopped(
+                    "Gemini connector pairing was revoked because the Gemini grant changed — re-pair",
+                ),
+            ),
+            SavedRouteState::Invalid => self.set_status(
+                ConnectionStatus::refused("saved Tailscale route state could not be verified"),
+                self.current_gateway(),
+            ),
+        }
+    }
+
+    fn set_status(&self, tailscale: ConnectionStatus, gateway: ConnectionStatus) {
+        let tailscale_changed = set_tailscale(&self.0.states, tailscale);
+        let gateway_changed = set_gateway(&self.0.states, gateway);
+        if tailscale_changed {
+            self.0.log.event("tailscale_owner_state", tailscale.reason);
+        }
+        if gateway_changed {
+            self.0.log.event(
+                "gateway_state",
+                &format!("state={} reason={}", gateway.state.as_str(), gateway.reason),
+            );
+        }
     }
 
     fn current(&self) -> bool {
@@ -279,17 +383,47 @@ impl HostedTailscaleOwner {
         let tunnel = match outcome {
             Ok(tunnel) => tunnel,
             Err(ManagedError::RegrantRequired(ticket)) => {
+                self.set_status(
+                    ConnectionStatus::stopped(
+                        "saved route invalidated by grant change — verify again",
+                    ),
+                    ConnectionStatus::stopped(
+                        "Gemini connector pairing was revoked because the Gemini grant changed — re-pair",
+                    ),
+                );
                 return Ok(HostedTailscaleConnect::RegrantRequired(
                     HostedTailscaleRegrant(ticket),
                 ));
             }
-            Err(error) => return Err(error.to_string()),
+            Err(error) => {
+                self.set_status(
+                    ConnectionStatus::refused(
+                        "Tailscale owner route unavailable, changed, occupied, or not verified.",
+                    ),
+                    self.current_gateway(),
+                );
+                return Err(error.to_string());
+            }
         };
+        let grant_reset = tunnel.grant_reset();
+        if grant_reset {
+            self.0
+                .log
+                .event("gemini_pairing_revoked", "reason=grant_changed");
+        }
         if !current() {
             tunnel.stop().map_err(|error| error.to_string())?;
             return Err(REFUSED.into());
         }
         *slot = Some(tunnel);
+        self.set_status(
+            ConnectionStatus::running("Tailscale route verified"),
+            ConnectionStatus::running(if grant_reset {
+                "Gemini connector pairing was revoked because the Gemini grant changed — re-pair"
+            } else {
+                "gemini hosted OAuth gateway listening"
+            }),
+        );
         Ok(HostedTailscaleConnect::Connected)
     }
 
@@ -412,6 +546,10 @@ impl HostedTailscaleOwner {
         let mut slot = self.0.managed.try_lock().map_err(|_| BUSY.to_owned())?;
         if let Some(tunnel) = slot.take() {
             tunnel.stop().map_err(|error| error.to_string())?;
+            self.set_status(
+                ConnectionStatus::stopped("Tailscale route stopped"),
+                ConnectionStatus::stopped("gemini hosted gateway closed"),
+            );
         }
         Ok(())
     }
@@ -435,6 +573,13 @@ fn may_request_pairing(listening: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connections::ConnectionsState;
+    use crate::log::BoundedLog;
+    use comgu_profile::ProfileLease;
+    use comgu_tunnel::LoopbackTarget;
+    #[cfg(target_os = "linux")]
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::sync::Mutex;
 
     #[test]
     fn a_listening_tailscale_session_may_request_native_pairing() {
@@ -442,5 +587,163 @@ mod tests {
         // underlying store enforces the account cap and exact window state.
         assert!(may_request_pairing(true));
         assert!(!may_request_pairing(false));
+    }
+
+    #[cfg(target_os = "linux")]
+    struct Scratch(PathBuf);
+    #[cfg(target_os = "linux")]
+    impl Scratch {
+        fn new() -> Self {
+            let mut nonce = [0_u8; 16];
+            comgu_gemini_gateway::crypto::random_bytes(&mut nonce).unwrap();
+            let path = std::env::temp_dir().join(format!(
+                "comgu-tailscale-owner-test-{}",
+                comgu_gemini_gateway::crypto::hex(&nonce)
+            ));
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&path)
+                .unwrap();
+            Self(path)
+        }
+    }
+    #[cfg(target_os = "linux")]
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn settings(profile: &Path, workspace: &Path) -> Settings {
+        let json = serde_json::json!({
+            "version":1,
+            "approved_roots":[{"alias":"docs","path":workspace,"chatgpt":false,"gemini":"read"}],
+            "connections":{"gemini_gateway":false,"tailscale":false,"zrok2":false,"openai_tunnel":false},
+            "read_only":false
+        });
+        let path = profile.join("settings.json");
+        std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        Settings::load(profile).unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn owner(
+        profile: &Path,
+        lease: &Arc<ProfileLease>,
+        settings: &Settings,
+        states: Arc<Mutex<ConnectionsState>>,
+    ) -> Result<HostedTailscaleOwner, &'static str> {
+        let caps = crate::core_capabilities();
+        HostedTailscaleOwner::new(
+            profile,
+            lease,
+            settings.live_pairing_grant(profile, caps, &[]).unwrap(),
+            settings,
+            &[],
+            caps,
+            LoopbackTarget::parse("http://127.0.0.1:9/mcp/gemini/synthetic").unwrap(),
+            None,
+            states,
+            BoundedLog::open(profile, 16 * 1024),
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn startup_skip_reports_saved_route_and_grant_change_reasons() {
+        let profile = Scratch::new();
+        let workspace = Scratch::new();
+        let settings = settings(&profile.0, &workspace.0);
+        let lease = Arc::new(ProfileLease::try_acquire(&profile.0).unwrap());
+        let states = Arc::new(Mutex::new(ConnectionsState::all_not_configured()));
+        let fresh = owner(&profile.0, &lease, &settings, Arc::clone(&states)).unwrap();
+        assert_eq!(fresh.startup_skip_reason(), "route_missing");
+        fresh.report_startup_state();
+        assert_eq!(
+            states.lock().unwrap().tailscale,
+            ConnectionStatus::not_configured()
+        );
+
+        let records = TailscaleOwnerRecords::open(&profile.0, &lease).unwrap();
+        let current = serde_json::to_vec(&serde_json::json!({
+            "schema": 1,
+            "issuer": "https://node.fixture.ts.net/comgu",
+            "root": "docs",
+            "grant": comgu_gemini_gateway::crypto::hex(&fresh.0.grant.digest()),
+        }))
+        .unwrap();
+        records.replace(HostedOwnerRecord::Route, &current).unwrap();
+        assert_eq!(fresh.startup_skip_reason(), "consent_off");
+        fresh.report_startup_state();
+        {
+            let state = states.lock().unwrap();
+            assert_eq!(
+                state.tailscale,
+                ConnectionStatus::stopped("saved Tailscale route is not running — verify again")
+            );
+            assert_eq!(state.gateway, ConnectionStatus::not_configured());
+        }
+
+        let changed = serde_json::to_vec(&serde_json::json!({
+            "schema": 1,
+            "issuer": "https://node.fixture.ts.net/comgu",
+            "root": "docs",
+            "grant": "00".repeat(32),
+        }))
+        .unwrap();
+        records.replace(HostedOwnerRecord::Route, &changed).unwrap();
+        assert_eq!(fresh.startup_skip_reason(), "grant_changed");
+        fresh.report_startup_state();
+        {
+            let state = states.lock().unwrap();
+            assert_eq!(
+                state.tailscale,
+                ConnectionStatus::stopped("saved route invalidated by grant change — verify again")
+            );
+            assert_eq!(
+                state.gateway,
+                ConnectionStatus::stopped(
+                    "Gemini connector pairing was revoked because the Gemini grant changed — re-pair"
+                )
+            );
+        }
+        drop(records);
+        drop(fresh);
+        drop(lease);
+        let lease = Arc::new(ProfileLease::try_acquire(&profile.0).unwrap());
+        let caps = crate::core_capabilities();
+        let no_roots = Settings::default();
+        assert!(matches!(
+            HostedTailscaleOwner::new(
+                &profile.0,
+                &lease,
+                no_roots.live_pairing_grant(&profile.0, caps, &[]).unwrap(),
+                &no_roots,
+                &[],
+                caps,
+                LoopbackTarget::parse("http://127.0.0.1:9/mcp/gemini/synthetic").unwrap(),
+                None,
+                Arc::clone(&states),
+                BoundedLog::open(&profile.0, 16 * 1024),
+            ),
+            Err("no_gemini_folders")
+        ));
+        assert!(matches!(
+            HostedTailscaleOwner::new(
+                &profile.0,
+                &lease,
+                PairingGrant::new([0; 32], || false),
+                &settings,
+                &[],
+                caps,
+                LoopbackTarget::parse("http://127.0.0.1:9/mcp/gemini/synthetic").unwrap(),
+                None,
+                states,
+                BoundedLog::open(&profile.0, 16 * 1024),
+            ),
+            Err("grant_changed")
+        ));
     }
 }

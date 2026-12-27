@@ -47,6 +47,39 @@ impl TailscaleOwnerRecords {
         Ok(store)
     }
 
+    /// Read-only open for startup diagnostics. Never creates the private
+    /// owner directory when the owner has no saved Tailscale state.
+    pub(crate) fn open_existing(
+        profile: &Path,
+        lease: &Arc<ProfileLease>,
+    ) -> Result<Option<Self>, StateError> {
+        #[cfg(target_os = "linux")]
+        let directory = lease
+            .open_tailscale_owner_dir(false)
+            .map_err(|_| StateError::Io)?;
+        #[cfg(target_os = "linux")]
+        let Some(directory) = directory else {
+            return Ok(None);
+        };
+        #[cfg(windows)]
+        let native = lease
+            .hosted_tailscale_records()
+            .map_err(|_| StateError::Io)?;
+        let store = Self {
+            profile: profile.to_owned(),
+            lease: Arc::downgrade(lease),
+            gate: Mutex::new(()),
+            #[cfg(target_os = "linux")]
+            directory,
+            #[cfg(windows)]
+            native,
+        };
+        if !store.current() {
+            return Err(StateError::Io);
+        }
+        Ok(Some(store))
+    }
+
     pub(crate) fn current(&self) -> bool {
         let Some(lease) = self.lease.upgrade() else {
             return false;

@@ -234,6 +234,24 @@ mod platform {
         }
     }
 
+    #[derive(Clone)]
+    enum Restart {
+        Fresh,
+        Restore(Snapshot),
+        Rebind(Snapshot),
+    }
+    enum StartupClass {
+        Ready {
+            route: ZrokSavedRoute,
+            snapshot: Snapshot,
+        },
+        GrantChanged {
+            route: ZrokSavedRoute,
+            snapshot: Snapshot,
+        },
+        Skipped(&'static str),
+    }
+
     #[cfg(target_os = "linux")]
     struct Area {
         fd: File,
@@ -723,7 +741,7 @@ mod platform {
             >,
             states: Arc<Mutex<ConnectionsState>>,
             log: BoundedLog,
-        ) -> Option<Self> {
+        ) -> Result<Self, &'static str> {
             let commands = settings.gemini_command_roots(caps);
             let mut folders = settings
                 .approved_roots
@@ -738,8 +756,14 @@ mod platform {
                 })
                 .collect::<Vec<_>>();
             folders.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-            if folders.is_empty() || !grant.is_current() || !lease.owns_zrok_profile(profile) {
-                return None;
+            if folders.is_empty() {
+                return Err("no_gemini_folders");
+            }
+            if !grant.is_current() {
+                return Err("grant_changed");
+            }
+            if !lease.owns_zrok_profile(profile) {
+                return Err("unsafe_state");
             }
             // Every actual MCP root must be separate from the owner's profile;
             // otherwise a remote file tool could replace private pairing state.
@@ -753,17 +777,20 @@ mod platform {
                         .map(|root| root.path.as_path()),
                 ),
             ) {
-                return None;
+                return Err("roots_overlap_profile");
             }
             // The legacy zrok resume record's capability bits still describe
             // workspace read/find. The exact PairingGrant digest additionally
             // binds any explicitly approved authenticated Full Desktop scope;
             // it is not granted by this record or the raw route.
             let caps = u8::from(caps.read) | (u8::from(caps.search) << 1);
-            if caps == 0 || Area::open(profile, lease, false).is_err() {
-                return None;
+            if caps == 0 {
+                return Err("capabilities_unavailable");
             }
-            Some(Self {
+            if Area::open(profile, lease, false).is_err() {
+                return Err("unsafe_state");
+            }
+            Ok(Self {
                 inner: Arc::new(Inner {
                     profile: profile.to_owned(),
                     lease: Arc::downgrade(lease),
@@ -863,10 +890,16 @@ mod platform {
             Ok(())
         }
         fn set_status(&self, zrok: ConnectionStatus, gateway: ConnectionStatus) {
-            let changed = set_zrok(&self.inner.states, zrok);
-            set_gateway(&self.inner.states, gateway);
-            if changed {
+            let zrok_changed = set_zrok(&self.inner.states, zrok);
+            let gateway_changed = set_gateway(&self.inner.states, gateway);
+            if zrok_changed {
                 self.inner.log.event("zrok_owner_state", zrok.reason);
+            }
+            if gateway_changed {
+                self.inner.log.event(
+                    "gateway_state",
+                    &format!("state={} reason={}", gateway.state.as_str(), gateway.reason),
+                );
             }
         }
         /// Explicit owner observation, read-only. Generic connections.state
@@ -970,38 +1003,146 @@ mod platform {
                 issuer,
                 root,
                 startup_proof,
-                None,
+                Restart::Fresh,
                 still_current,
                 Self::verify_public,
             )
         }
 
-        fn restart_candidate(&self) -> Result<Option<(ZrokSavedRoute, Snapshot)>, Fault> {
+        fn startup_class(&self) -> Result<StartupClass, Fault> {
             let lease = self.lease()?;
             let Some(area) = Area::open(&self.inner.profile, &lease, false)? else {
-                return Ok(None);
+                return Ok(StartupClass::Skipped("route_missing"));
             };
             let saved = area.snapshot()?;
             let Some(route) = saved.parsed_route()? else {
-                return Ok(None);
+                return Ok(StartupClass::Skipped("route_missing"));
             };
-            Ok((self.includes(route.selected_root())
-                && saved.startup_approved()
-                && saved.active_for(
-                    route.canonical_issuer(),
-                    route.selected_root(),
-                    &self.scope(),
-                    self.inner.caps,
-                ))
-            .then_some((route, saved)))
+            if !self.includes(route.selected_root()) {
+                return Ok(StartupClass::Skipped("root_not_shared"));
+            }
+            let (Some(route_bytes), Some(intent_bytes)) = (&saved.route, &saved.intent) else {
+                return Ok(StartupClass::Skipped("route_missing"));
+            };
+            let Ok(ZrokResumeIntent::Active(intent)) = parse_zrok_resume(intent_bytes) else {
+                return Ok(StartupClass::Skipped("consent_off"));
+            };
+            if !intent.startup_proof() {
+                return Ok(StartupClass::Skipped("consent_off"));
+            }
+            if intent.route() != &route
+                || hex(intent.route_identity()) != route_identity(route_bytes)
+            {
+                return Ok(StartupClass::Skipped("route_mismatch"));
+            }
+            if intent.capabilities() != self.inner.caps {
+                return Ok(StartupClass::Skipped("capabilities_changed"));
+            }
+            if hex(intent.scope()) != scope_digest(&self.scope()) {
+                return Ok(StartupClass::GrantChanged {
+                    route,
+                    snapshot: saved,
+                });
+            }
+            Ok(StartupClass::Ready {
+                route,
+                snapshot: saved,
+            })
+        }
+
+        #[cfg(all(test, target_os = "linux"))]
+        fn restart_candidate(&self) -> Result<Option<(ZrokSavedRoute, Snapshot)>, Fault> {
+            match self.startup_class()? {
+                StartupClass::Ready { route, snapshot } => Ok(Some((route, snapshot))),
+                _ => Ok(None),
+            }
+        }
+
+        fn current_gateway(&self) -> ConnectionStatus {
+            self.inner
+                .states
+                .lock()
+                .map(|state| state.gateway)
+                .unwrap_or_else(|_| ConnectionStatus::not_configured())
+        }
+
+        fn report_startup_state(&self, reason: &'static str) {
+            match reason {
+                "grant_changed" => self.set_status(
+                    ConnectionStatus::stopped(
+                        "saved route invalidated by grant change — verify again",
+                    ),
+                    ConnectionStatus::stopped(
+                        "Gemini connector pairing was revoked because the Gemini grant changed — re-pair",
+                    ),
+                ),
+                "consent_off" => self.set_status(
+                    ConnectionStatus::stopped("saved route is not running — verify again"),
+                    self.current_gateway(),
+                ),
+                "root_not_shared" => self.set_status(
+                    ConnectionStatus::stopped(
+                        "saved route root is no longer shared with Gemini — verify again",
+                    ),
+                    self.current_gateway(),
+                ),
+                "capabilities_changed" => self.set_status(
+                    ConnectionStatus::stopped("saved route capabilities changed — verify again"),
+                    self.current_gateway(),
+                ),
+                "route_mismatch" => self.set_status(
+                    ConnectionStatus::stopped("saved route record does not match — verify again"),
+                    self.current_gateway(),
+                ),
+                "unsafe_state" => self.set_status(
+                    ConnectionStatus::refused("saved route state could not be verified"),
+                    self.current_gateway(),
+                ),
+                _ => {}
+            }
         }
 
         /// No provider I/O for old active records, stopped routes or changed grants.
         /// One worker per launch, finite backoff only for transient availability.
         pub(crate) fn schedule_startup_proof(&self) {
+            self.schedule_startup_proof_with(Self::verify_public);
+        }
+
+        fn schedule_startup_proof_with(
+            &self,
+            verify: impl Fn(&RunningGateway, Arc<dyn Fn() -> bool + Send + Sync>) -> Result<(), Fault>
+            + Send
+            + Sync
+            + 'static,
+        ) {
             let epoch = self.inner.stop_epoch.load(Ordering::Acquire);
-            let Ok(Some((route, snapshot))) = self.restart_candidate() else {
-                return;
+            let (route, snapshot, rebind) = match self.startup_class() {
+                Ok(StartupClass::Ready { route, snapshot }) => (route, snapshot, false),
+                Ok(StartupClass::GrantChanged { route, snapshot }) => {
+                    self.inner
+                        .log
+                        .event("zrok_startup_rebind", "reason=grant_changed");
+                    self.report_startup_state("grant_changed");
+                    (route, snapshot, true)
+                }
+                Ok(StartupClass::Skipped(reason)) => {
+                    self.inner
+                        .log
+                        .event("zrok_startup_skipped", &format!("reason={reason}"));
+                    self.report_startup_state(reason);
+                    return;
+                }
+                Err(_) => {
+                    self.inner
+                        .log
+                        .event("zrok_startup_skipped", "reason=unsafe_state");
+                    return;
+                }
+            };
+            let restart = if rebind {
+                Restart::Rebind(snapshot)
+            } else {
+                Restart::Restore(snapshot)
             };
             let (cancel, wait) = std::sync::mpsc::channel();
             let Ok(mut scheduled) = self.inner.restart_cancel.lock() else {
@@ -1016,20 +1157,22 @@ mod platform {
             *scheduled = Some(cancel);
             drop(scheduled);
             let owner = self.clone();
+            let verify = Arc::new(verify);
             if std::thread::Builder::new()
                 .name("comgu-zrok-startup-proof".into())
                 .spawn(move || {
                     let result = retry_startup(
                         || {
                             let cancellation = owner.inner.stop_epoch.clone();
+                            let attempt_verify = Arc::clone(&verify);
                             owner
                                 .connect_checked(
                                     route.canonical_issuer(),
                                     route.selected_root(),
                                     true,
-                                    Some(snapshot.clone()),
+                                    restart.clone(),
                                     move || cancellation.load(Ordering::Acquire) == epoch,
-                                    Self::verify_public,
+                                    move |gateway, current| attempt_verify(gateway, current),
                                 )
                                 .map(|_| ())
                         },
@@ -1070,7 +1213,7 @@ mod platform {
                 Arc<dyn Fn() -> bool + Send + Sync>,
             ) -> Result<(), Fault>,
         ) -> Result<HostedZrokConnection, Fault> {
-            self.connect_checked(issuer, root, false, None, still_current, verify)
+            self.connect_checked(issuer, root, false, Restart::Fresh, still_current, verify)
         }
 
         fn connect_checked(
@@ -1078,14 +1221,15 @@ mod platform {
             issuer: &str,
             root: &str,
             startup_proof: bool,
-            expected_restart: Option<Snapshot>,
+            restart: Restart,
             still_current: impl Fn() -> bool + Send + Sync + 'static,
             verify: impl FnOnce(
                 &RunningGateway,
                 Arc<dyn Fn() -> bool + Send + Sync>,
             ) -> Result<(), Fault>,
         ) -> Result<HostedZrokConnection, Fault> {
-            let restoring = expected_restart.is_some();
+            let restoring = matches!(restart, Restart::Restore(_));
+            let startup_worker = matches!(restart, Restart::Restore(_) | Restart::Rebind(_));
             let stop_epoch = self.inner.stop_epoch.clone();
             let epoch = stop_epoch.load(Ordering::Acquire);
             let still_current =
@@ -1093,7 +1237,7 @@ mod platform {
             // An incidental SDK/UI status read must not consume a startup proof.
             // Only the detached startup worker waits here. Stop changes its epoch
             // before acquiring this lock, so a worker in this queue cannot reopen.
-            let mut slot = if restoring {
+            let mut slot = if startup_worker {
                 self.inner.slot.lock().map_err(|_| Fault::Busy)?
             } else {
                 self.inner.slot.try_lock().map_err(|_| Fault::Busy)?
@@ -1125,12 +1269,24 @@ mod platform {
             if before.parsed_route()?.is_some_and(|prior| prior != request) {
                 return Err(Fault::ExistingRoute);
             }
-            if expected_restart.as_ref().is_some_and(|saved| {
-                *saved != before
-                    || !before.startup_approved()
-                    || !before.active_for(issuer, root, &self.scope(), self.inner.caps)
-            }) {
-                return Err(Fault::ScopeChanged);
+            match &restart {
+                Restart::Fresh => {}
+                Restart::Restore(saved) => {
+                    if *saved != before
+                        || !before.startup_approved()
+                        || !before.active_for(issuer, root, &self.scope(), self.inner.caps)
+                    {
+                        return Err(Fault::ScopeChanged);
+                    }
+                }
+                Restart::Rebind(saved) => {
+                    if *saved != before
+                        || !before.startup_approved()
+                        || before.active_for(issuer, root, &self.scope(), self.inner.caps)
+                    {
+                        return Err(Fault::ScopeChanged);
+                    }
+                }
             }
             let observed = Arc::new(Mutex::new(before));
             let publish = Arc::new(AtomicBool::new(false));
@@ -1186,12 +1342,23 @@ mod platform {
                 Arc::new(WindowsRecords(area.records.clone())),
             )
             .map_err(|_| Fault::Listener)?;
+            let grant_reset = gateway.grant_reset();
+            if grant_reset {
+                self.inner
+                    .log
+                    .event("gemini_pairing_revoked", "reason=grant_changed");
+            }
+            let gateway_closed = if grant_reset {
+                "Gemini connector pairing was revoked because the Gemini grant changed — re-pair"
+            } else {
+                "gemini hosted gateway closed"
+            };
             let result = verify(&gateway, current.clone());
             if let Err(error) = result {
                 gateway.stop();
                 self.set_status(
                     ConnectionStatus::refused("hosted zrok proof refused"),
-                    ConnectionStatus::stopped("gemini hosted gateway closed"),
+                    ConnectionStatus::stopped(gateway_closed),
                 );
                 return Err(error);
             }
@@ -1235,7 +1402,7 @@ mod platform {
                 gateway.stop();
                 self.set_status(
                     ConnectionStatus::refused("hosted zrok intent unconfirmed"),
-                    ConnectionStatus::stopped("gemini hosted gateway closed"),
+                    ConnectionStatus::stopped(gateway_closed),
                 );
                 return Err(error);
             }
@@ -1280,7 +1447,11 @@ mod platform {
                         } else {
                             "hosted zrok route verified; OAuth authorization remains required"
                         }),
-                        ConnectionStatus::running("gemini hosted OAuth gateway listening"),
+                        ConnectionStatus::running(if grant_reset {
+                            "Gemini connector pairing was revoked because the Gemini grant changed — re-pair"
+                        } else {
+                            "gemini hosted OAuth gateway listening"
+                        }),
                     );
                     Ok(details)
                 }
@@ -1668,7 +1839,7 @@ mod platform {
             // This explicit opt-in follows native disclosure, not migration
             // of the prior one-shot record. No provider is contacted here.
             restarted
-                .connect_checked(issuer, "docs", true, None, || true, prove)
+                .connect_checked(issuer, "docs", true, Restart::Fresh, || true, prove)
                 .unwrap();
             assert!(restarted.shutdown());
             let restarted = owner(&profile.0, &lease, &settings);
@@ -1687,7 +1858,14 @@ mod platform {
                 Some(Box::new(move || alive.store(false, Ordering::Release)));
             assert_eq!(
                 restarted
-                    .connect_checked(issuer, "docs", true, Some(snapshot.clone()), || true, prove)
+                    .connect_checked(
+                        issuer,
+                        "docs",
+                        true,
+                        Restart::Restore(snapshot.clone()),
+                        || true,
+                        prove
+                    )
                     .unwrap_err(),
                 Fault::ScopeChanged
             );
@@ -1705,7 +1883,7 @@ mod platform {
                     route.canonical_issuer(),
                     route.selected_root(),
                     true,
-                    Some(snapshot),
+                    Restart::Restore(snapshot),
                     || true,
                     prove,
                 )
@@ -1730,7 +1908,14 @@ mod platform {
             }));
             assert_eq!(
                 restarted
-                    .connect_checked(issuer, "docs", true, Some(stale.clone()), || true, prove)
+                    .connect_checked(
+                        issuer,
+                        "docs",
+                        true,
+                        Restart::Restore(stale.clone()),
+                        || true,
+                        prove
+                    )
                     .unwrap_err(),
                 Fault::ScopeChanged
             );
@@ -1748,7 +1933,7 @@ mod platform {
                         issuer,
                         "docs",
                         true,
-                        Some(stale),
+                        Restart::Restore(stale),
                         || true,
                         |_, _| panic!("stopped route must not be contacted")
                     )
@@ -1828,7 +2013,7 @@ mod platform {
             // the same OAuth record/verifier, without issuing a new PIN.
             upgrade.stop().unwrap();
             upgrade
-                .connect_checked(issuer, "docs", true, None, || true, prove)
+                .connect_checked(issuer, "docs", true, Restart::Fresh, || true, prove)
                 .unwrap();
             assert!(upgrade.status().resumable);
             assert_eq!(std::fs::read(&state_path).unwrap(), old_pairing);
@@ -1886,7 +2071,7 @@ mod platform {
                             route.canonical_issuer(),
                             route.selected_root(),
                             true,
-                            Some(snapshot.clone()),
+                            Restart::Restore(snapshot.clone()),
                             || true,
                             |gateway, current| {
                                 assert!(
@@ -1983,7 +2168,7 @@ mod platform {
                     issuer,
                     "docs",
                     true,
-                    None,
+                    Restart::Fresh,
                     || true,
                     |gateway, _| {
                         let challenge = gateway.zrok_begin_proof().unwrap();
@@ -2031,12 +2216,190 @@ mod platform {
                     issuer,
                     "docs",
                     true,
-                    Some(original),
+                    Restart::Restore(original),
                     || true,
                     |_, _| panic!("no proof using old credentials for a broader scope")
                 ),
                 Err(Fault::ScopeChanged)
             ));
+        }
+
+        #[test]
+        fn startup_skip_logs_route_missing_and_consent_off() {
+            let _fixture = HOSTED_INGRESS_FIXTURE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let profile = Scratch::new();
+            let workspace = Scratch::new();
+            let settings = settings(&profile.0, &workspace.0);
+            let lease = Arc::new(ProfileLease::try_acquire(&profile.0).unwrap());
+            let issuer = "https://owner.shares.zrok.io";
+            let prove = |gateway: &RunningGateway, current: Arc<dyn Fn() -> bool + Send + Sync>| {
+                assert!(current());
+                let challenge = gateway.zrok_begin_proof().unwrap();
+                assert_eq!(
+                    local_get(gateway, &challenge.path)
+                        .split_once("\r\n\r\n")
+                        .unwrap()
+                        .1,
+                    challenge.response
+                );
+                gateway.zrok_complete_proof(true).unwrap();
+                Ok(())
+            };
+            let fresh = owner(&profile.0, &lease, &settings);
+            fresh.schedule_startup_proof_with(prove);
+            let log = std::fs::read_to_string(profile.0.join("core.log")).unwrap();
+            assert!(
+                log.contains("zrok_startup_skipped reason=route_missing"),
+                "{log}"
+            );
+            assert!(fresh.inner.restart_cancel.lock().unwrap().is_none());
+            assert!(!fresh.shutdown());
+
+            // A one-shot verification (no startup consent) must be skipped loudly.
+            let one_shot = owner(&profile.0, &lease, &settings);
+            one_shot
+                .connect_with(issuer, "docs", || true, prove)
+                .unwrap();
+            assert!(one_shot.shutdown());
+            let restarted = owner(&profile.0, &lease, &settings);
+            restarted.schedule_startup_proof_with(prove);
+            let log = std::fs::read_to_string(profile.0.join("core.log")).unwrap();
+            assert!(
+                log.contains("zrok_startup_skipped reason=consent_off"),
+                "{log}"
+            );
+            assert!(restarted.inner.restart_cancel.lock().unwrap().is_none());
+            let states = *restarted.inner.states.lock().unwrap();
+            assert_eq!(
+                states.zrok,
+                ConnectionStatus::stopped("saved route is not running — verify again")
+            );
+            assert_eq!(states.gateway, ConnectionStatus::not_configured());
+            assert!(!restarted.shutdown());
+        }
+
+        #[test]
+        fn grant_change_rebinds_saved_resume_and_revokes_pairing() {
+            use super::super::gateway_fixture as gw;
+            let _fixture = HOSTED_INGRESS_FIXTURE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let profile = Scratch::new();
+            let workspace = Scratch::new();
+            let extra = Scratch::new();
+            let settings = settings(&profile.0, &workspace.0);
+            let lease = Arc::new(ProfileLease::try_acquire(&profile.0).unwrap());
+            let issuer = "https://owner.shares.zrok.io";
+            let headers = [("Host", "owner.shares.zrok.io")];
+            let origin = [("Origin", issuer)];
+            let prove = |gateway: &RunningGateway, current: Arc<dyn Fn() -> bool + Send + Sync>| {
+                assert!(current());
+                let challenge = gateway.zrok_begin_proof().unwrap();
+                assert_eq!(
+                    local_get(gateway, &challenge.path)
+                        .split_once("\r\n\r\n")
+                        .unwrap()
+                        .1,
+                    challenge.response
+                );
+                gateway.zrok_complete_proof(true).unwrap();
+                Ok(())
+            };
+            let before = owner(&profile.0, &lease, &settings);
+            before
+                .connect_checked(issuer, "docs", true, Restart::Fresh, || true, prove)
+                .unwrap();
+            let pairing = before.arm_pairing().unwrap();
+            let client = gw::TestClient::new(ZROK_LOOPBACK_PORT);
+            let tokens = gw::authorize_and_exchange(
+                &client,
+                issuer,
+                &pairing.client_id,
+                &pairing.client_secret,
+                &pairing.pin,
+                "client_secret_basic",
+                &headers,
+                &origin,
+            );
+            let old_scope = before.scope();
+            let state_path = profile.0.join("gemini-zrok-native").join("pairing.json");
+            assert!(
+                std::fs::read_to_string(&state_path)
+                    .unwrap()
+                    .contains(&old_scope)
+            );
+            assert!(before.shutdown());
+            drop(before);
+
+            let json = serde_json::json!({"version":1, "read_only":false,
+                "approved_roots":[
+                    {"alias":"docs","path":workspace.0,"chatgpt":false,"gemini":"read"},
+                    {"alias":"more","path":extra.0,"chatgpt":false,"gemini":"read"}
+                ],"connections":{"gemini_gateway":false,"tailscale":false,"zrok2":false,"openai_tunnel":false}});
+            let settings_path = profile.0.join("settings.json");
+            std::fs::write(&settings_path, serde_json::to_vec(&json).unwrap()).unwrap();
+            std::fs::set_permissions(&settings_path, std::fs::Permissions::from_mode(0o600))
+                .unwrap();
+            let changed_settings = Settings::load(&profile.0).unwrap();
+            let changed = owner(&profile.0, &lease, &changed_settings);
+            assert_ne!(old_scope, changed.scope());
+            assert!(matches!(
+                changed.startup_class().unwrap(),
+                StartupClass::GrantChanged { .. }
+            ));
+            changed.schedule_startup_proof_with(prove);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !changed.status().proof_ready {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "grant-change rebind did not finish: {}",
+                    std::fs::read_to_string(profile.0.join("core.log")).unwrap_or_default()
+                );
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let status = changed.status();
+            assert!(status.saved_ready && status.startup_approved && status.proof_ready);
+            assert!(!status.resumable);
+            let log = std::fs::read_to_string(profile.0.join("core.log")).unwrap();
+            assert!(
+                log.contains("zrok_startup_rebind reason=grant_changed"),
+                "{log}"
+            );
+            assert!(
+                log.contains("gemini_pairing_revoked reason=grant_changed"),
+                "{log}"
+            );
+            let states = *changed.inner.states.lock().unwrap();
+            assert_eq!(
+                states.zrok,
+                ConnectionStatus::running(
+                    "hosted zrok route verified; OAuth authorization remains required"
+                )
+            );
+            assert_eq!(
+                states.gateway,
+                ConnectionStatus::running(
+                    "Gemini connector pairing was revoked because the Gemini grant changed — re-pair"
+                )
+            );
+            let pairing_json: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+            assert_eq!(
+                pairing_json["grantScope"],
+                serde_json::json!(changed.scope())
+            );
+            assert!(pairing_json["clients"].is_null());
+            assert!(pairing_json["tokens"].is_null());
+            let client = gw::TestClient::new(ZROK_LOOPBACK_PORT);
+            assert_eq!(
+                client
+                    .mcp(Some(&tokens.access), &gw::list_body(), &headers)
+                    .status,
+                401
+            );
+            assert!(changed.shutdown());
         }
 
         #[test]

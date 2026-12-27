@@ -59,6 +59,7 @@ impl BoundedLog {
                 | "connection_cleanup_unconfirmed"
                 | "zrok_startup_proof_unavailable"
                 | "zrok_owner_observation_unavailable"
+                | "gemini_pairing_revoked"
         ) || detail.starts_with("state=refused ")
             || detail == "state=cleanup_unconfirmed";
         self.observations.observe_runtime(event, failed);

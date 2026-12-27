@@ -1275,7 +1275,7 @@ impl ConnectionManager {
         authenticated_desktop: Option<comgu_mcp_server::server::AuthenticatedGeminiDesktopHandle>,
     ) {
         if self.gateway.is_none() && self.zrok.is_none() {
-            self.hosted_zrok = crate::HostedZrokOwner::new(
+            match crate::HostedZrokOwner::new(
                 profile,
                 lease,
                 grant,
@@ -1286,10 +1286,18 @@ impl ConnectionManager {
                 authenticated_desktop,
                 Arc::clone(&self.state),
                 self.log.clone(),
-            );
-            if let Some(owner) = self.hosted_zrok.as_ref() {
-                owner.schedule_startup_proof();
+            ) {
+                Ok(owner) => {
+                    owner.schedule_startup_proof();
+                    self.hosted_zrok = Some(owner);
+                }
+                Err(reason) => self
+                    .log
+                    .event("zrok_startup_skipped", &format!("reason={reason}")),
             }
+        } else {
+            self.log
+                .event("zrok_startup_skipped", "reason=not_installed");
         }
     }
 
@@ -1307,7 +1315,7 @@ impl ConnectionManager {
         authenticated_desktop: Option<comgu_mcp_server::server::AuthenticatedGeminiDesktopHandle>,
     ) {
         if self.gateway.is_none() && self.zrok.is_none() && self.tailscale.is_none() {
-            self.hosted_tailscale = crate::HostedTailscaleOwner::new(
+            match crate::HostedTailscaleOwner::new(
                 profile,
                 lease,
                 grant,
@@ -1316,7 +1324,24 @@ impl ConnectionManager {
                 caps,
                 target,
                 authenticated_desktop,
-            );
+                Arc::clone(&self.state),
+                self.log.clone(),
+            ) {
+                Ok(owner) => {
+                    self.log.event(
+                        "tailscale_startup_skipped",
+                        &format!("reason={}", owner.startup_skip_reason()),
+                    );
+                    owner.report_startup_state();
+                    self.hosted_tailscale = Some(owner);
+                }
+                Err(reason) => self
+                    .log
+                    .event("tailscale_startup_skipped", &format!("reason={reason}")),
+            }
+        } else {
+            self.log
+                .event("tailscale_startup_skipped", "reason=not_installed");
         }
     }
 

@@ -490,6 +490,7 @@ pub struct RunningGateway {
     store: Arc<PairingStore>,
     log: Arc<HandshakeLog>,
     zrok: Option<Arc<Mutex<ZrokAdmission>>>,
+    grant_reset: bool,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
     stopped: bool,
@@ -821,6 +822,7 @@ impl RunningGateway {
             store,
             log,
             zrok,
+            grant_reset,
             shutdown: Some(shutdown_tx),
             thread: Some(thread),
             stopped: false,
@@ -937,6 +939,14 @@ impl RunningGateway {
 
     pub fn can_resume(&self) -> Result<bool, GatewayError> {
         self.store.can_resume().map_err(GatewayError::State)
+    }
+
+    /// True when this startup found a pairing bound to another grant and
+    /// revoked it before binding the listener. Never true for a retained
+    /// external mapping, which refuses instead of resetting.
+    #[must_use]
+    pub fn grant_reset(&self) -> bool {
+        self.grant_reset
     }
 
     pub fn status(&self) -> Result<GatewayStatus, GatewayError> {

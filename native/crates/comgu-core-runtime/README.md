@@ -275,13 +275,13 @@ the bounded read-only wire methods:
   capability grants); `state unavailable` when the MCP listener is not
   running;
 - `connections.state` → per-channel state for `chatgpt_core`,
-  `chatgpt_desktop`, `dotmai`, `gemini_gateway`, `oai_tunnel`, `tailscale` and
-  `zrok2`: `listening`/`stopped` for the MCP surfaces from the listener
-  health, `not_configured` for Dotmai, and the live `ConnectionsHandle`
-  snapshot for the gateway and tunnel components (`listening` for a running
-  gateway, `running`/`stopped`/`refused`/`not_configured` with the fixed
-  reason as detail); state only, with no secrets, tokens or internal
-  addresses;
+  `chatgpt_desktop`, `gemini_gateway`, `oai_tunnel`, `tailscale` and `zrok2`:
+  `listening`/`stopped` for the MCP surfaces from the listener health, and the
+  live `ConnectionsHandle` snapshot for the gateway and tunnel components
+  (`listening` for a running gateway, `running`/`stopped`/`refused`/
+  `not_configured` with the fixed reason as detail, including saved routes
+  invalidated by a Gemini grant change and a pairing revoked by that change);
+  state only, with no secrets, tokens or internal addresses;
 - `settings.summary` → bounded read-only summary of the real loaded runtime
   settings: profile path, admission, lease, approved roots (alias and
   canonical path), desktop backend presence, job/exec/log limits, the

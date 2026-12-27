@@ -340,9 +340,17 @@ impl GatewayProvider {
         match result {
             Ok(gateway) => {
                 let port = gateway.port();
+                let grant_reset = gateway.grant_reset();
+                if grant_reset {
+                    log.event("gemini_pairing_revoked", "reason=grant_changed");
+                }
                 update_gateway(
                     state,
-                    ConnectionStatus::running("gemini gateway listening"),
+                    ConnectionStatus::running(if grant_reset {
+                        "Gemini connector pairing was revoked because the Gemini grant changed — re-pair"
+                    } else {
+                        "gemini gateway listening"
+                    }),
                     log,
                 );
                 log.event("gateway_started", &format!("port={port}"));

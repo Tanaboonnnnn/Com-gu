@@ -804,6 +804,17 @@ fn gemini_image_requires_fresh_pairing_and_stays_in_selected_read_workspace() {
         lease,
     )
     .unwrap();
+    assert_eq!(
+        runtime.connections().gateway,
+        ConnectionStatus::running(
+            "Gemini connector pairing was revoked because the Gemini grant changed — re-pair"
+        )
+    );
+    let log_text = std::fs::read_to_string(profile.join("core.log")).unwrap();
+    assert!(
+        log_text.contains("gemini_pairing_revoked reason=grant_changed"),
+        "{log_text}"
+    );
     let gateway = runtime.gateway().unwrap();
     let client = TestClient::new(gateway.port());
     assert_eq!(
