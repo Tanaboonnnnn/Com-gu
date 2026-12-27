@@ -375,6 +375,9 @@ jobs:
       - name: Verify native Desktop renderer behavior (synthetic Tauri bridge)
         run: node --test apps/desktop-v5/tests/settings-accessibility.cjs
 
+      - name: Verify Windows Desktop source checks
+        run: python -I -B apps/desktop-windows-v5/tests/test_source.py
+
       - name: Verify native CLI archive format and readback (fixtures)
         run: |
           python -m unittest discover -s scripts/rewrite -p test_package_v5_cli.py
@@ -2633,7 +2636,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-desktop-link-only.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '821aa34645296eca0cd46c4c9cfed6e653d62e2f44d6b7277c25f1a2e5e16aed') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '64fe063e6bc3af22f4b38493ee5d5de4400d172da36d5a66f3c7bd3a13d7681e') {
             throw 'NOT_RUN: reviewed Product Desktop link helper bytes differ.'
           }
           & $path
@@ -2648,7 +2651,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-msi-prototype.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'c6d937794448b6aea30bef6964935c5410f24ae7efa63a8c60a922371129f642') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne 'fb8fe117fb99e3ecbc12a9dcad0afe6c721c6283cda5e226afb3cfa9f3e99d43') {
             throw 'NOT_RUN: exact reviewed product MSI prototype helper is not present.'
           }
           & $path
@@ -2664,7 +2667,7 @@ jobs:
           $path = Join-Path $env:GITHUB_WORKSPACE 'scripts/rewrite/windows-product-setup-proof.ps1'
           $item = Get-Item -LiteralPath $path -Force
           if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '477d106a897db91e6bb17bc5467b947ade01ee233e248e5f8803faf54c6b1d90') {
+              (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -cne '0ff1d6abd717dbbba54300bfb57bdab541089b783981ad542381eced83516aa4') {
             throw 'NOT_RUN: exact reviewed product Setup proof helper is not present.'
           }
           & $path
