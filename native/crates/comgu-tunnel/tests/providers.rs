@@ -981,6 +981,19 @@ fn zrok_resume_record_parsing() {
     assert_eq!(record.capabilities(), 3);
     assert_eq!(record.route_identity(), &[0xaa; 32]);
     assert_eq!(record.scope(), &[0xbb; 32]);
+    let stopped_with_consent = format!(
+        r#"{{"schema":2,"active":false,"verifyOnStartup":true,"issuer":"{ZROK}","selectedRoot":"fixture","routeIdentity":"{digest}","scope":"{scope}","capabilities":3}}"#
+    );
+    let parsed = ZrokResumeIntent::parse_json(stopped_with_consent.as_bytes()).unwrap();
+    let ZrokResumeIntent::StoppedWithConsent(record) = parsed else {
+        panic!("expected stopped-with-consent record");
+    };
+    assert!(record.startup_proof());
+    assert_eq!(record.route().canonical_issuer(), ZROK);
+    assert_eq!(record.route().selected_root(), "fixture");
+    assert_eq!(record.capabilities(), 3);
+    assert_eq!(record.route_identity(), &[0xaa; 32]);
+    assert_eq!(record.scope(), &[0xbb; 32]);
     assert!(!format!("{record:?}").contains(ZROK));
     assert!(!format!("{record:?}").contains(&digest));
     assert!(!format!("{record:?}").contains(&scope));
@@ -1006,6 +1019,16 @@ fn zrok_resume_record_parsing() {
     );
     for bad in [
         r#"{"schema":2,"active":false}"#.to_owned(),
+        r#"{"schema":2,"active":false,"verifyOnStartup":true}"#.to_owned(),
+        format!(
+            r#"{{"schema":2,"active":false,"verifyOnStartup":true,"issuer":"{ZROK}","selectedRoot":"fixture","routeIdentity":"{digest}","scope":"{scope}","capabilities":3,"extra":1}}"#
+        ),
+        format!(
+            r#"{{"schema":2,"active":false,"verifyOnStartup":false,"issuer":"{ZROK}","selectedRoot":"fixture","routeIdentity":"{digest}","scope":"{scope}","capabilities":3}}"#
+        ),
+        format!(
+            r#"{{"schema":2,"active":false,"issuer":"{ZROK}","selectedRoot":"fixture","routeIdentity":"{digest}","scope":"{scope}","capabilities":3}}"#
+        ),
         r#"{"schema":1,"active":false,"issuer":"https://reserved-fixture.shares.zrok.io"}"#
             .to_owned(),
         r#"{"schema":1,"active":true}"#.to_owned(),

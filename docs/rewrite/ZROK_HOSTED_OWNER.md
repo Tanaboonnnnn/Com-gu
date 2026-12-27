@@ -66,8 +66,14 @@ Normal access expiry is handled by the existing refresh verifier; revoked
 or actually expired refresh credentials require owner action. No paid API
 or account/share management is involved.
 
-Stop revokes the opt-in and writes a stopped schema-1 record. To switch
-restart preferences on an already proven route, Stop then Verify again.
+Stop suppresses the next startup and writes a stopped record. When the
+active intent carried explicit `verifyOnStartup: true`, Stop retains that
+consent together with the exact bound route, scope and capabilities in a
+stopped schema-2 record (`active: false`); it never starts a route by itself,
+and a later explicit Verify for the same route/scope/capabilities reuses the
+preference after native confirmation. A one-shot schema-1 intent stops as a
+plain stopped schema-1 record and never gains consent. To turn the preference
+off on an already proven route, Verify with the startup choice unchecked.
 An older 5.0.2 binary refuses schema-2 intent rather than guessing its
 meaning: Stop on 5.0.3 before downgrading. Never delete profile or pairing
 state to fix a connection. Changing the saved issuer/root remains a distinct
