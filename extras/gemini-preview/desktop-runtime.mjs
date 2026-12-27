@@ -37,7 +37,9 @@ export async function startDesktopCandidate({ issuer, db, workspaceLabel, readFi
   const port = app.address().port;
   let active = true;
   const descriptor = {
-    issuer, workspaceLabel, pairing,
+    issuer,
+    get workspaceLabel() { return typeof workspaceLabel === 'function' ? workspaceLabel() : workspaceLabel; },
+    pairing,
     async loopbackReady() {
       if (!active || (ingress && !ingress.ready())) return false;
       if (workspaceGrant && !(await workspaceGrant.allowedTools()).length) return false;
@@ -70,8 +72,8 @@ export async function startDesktopCandidate({ issuer, db, workspaceLabel, readFi
     port,
     isCurrentPrincipal: pairing.isCurrentPrincipal,
     ...(ingress && { proveZrok: ingress.prove }),
-    async begin() {
-      const result = await prepareDesktopPairing(descriptor);
+    async begin(options) {
+      const result = await prepareDesktopPairing(descriptor, options);
       if (!result.reused) {
         ++epoch;
         readSucceeded = false;
@@ -83,7 +85,8 @@ export async function startDesktopCandidate({ issuer, db, workspaceLabel, readFi
     },
     async status() {
       const paired = active && (!ingress || ingress.ready()) && await pairing.canResume();
-      return { paired, readSucceeded: paired && readSucceeded };
+      const accounts = await pairing.accounts?.().catch(() => undefined);
+      return { paired, readSucceeded: paired && readSucceeded, ...(accounts ? { accounts } : {}) };
     },
     async revoke() {
       if (!active) throw new Error('GEMINI_CANDIDATE_NOT_READY');

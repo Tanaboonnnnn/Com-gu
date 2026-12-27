@@ -19,3 +19,27 @@ test('only a ready, separately scoped Gemini candidate can arm a desktop pairing
   });
   assert.equal(calls, 1);
 });
+
+test('adding an account arms a fresh client even while another account is paired, and reports the limit', async () => {
+  const { prepareDesktopPairing } = await import('./desktop-pairing.mjs');
+  const { PairingDenied } = await import('./pairing.mjs');
+  const calls = [];
+  const pairing = {
+    canResume: async () => true,
+    arm: async options => {
+      calls.push(options);
+      if (options.add && calls.filter(call => call.add).length > 1) throw new PairingDenied('pairingLimit');
+      return { pin: 'add-pin', client: 'add-client', secret: 'add-secret' };
+    }
+  };
+  const gate = { issuer: 'https://candidate.example.test', loopbackReady: async () => true, workspaceLabel: 'Synthetic Workspace', pairing };
+  assert.deepEqual(await prepareDesktopPairing(gate), {
+    mcpUrl: 'https://candidate.example.test/mcp', workspaceLabel: 'Synthetic Workspace', reused: true
+  });
+  assert.deepEqual(await prepareDesktopPairing(gate, { add: true }), {
+    mcpUrl: 'https://candidate.example.test/mcp', workspaceLabel: 'Synthetic Workspace', pin: 'add-pin',
+    clientId: 'add-client', clientSecret: 'add-secret'
+  });
+  assert.deepEqual(calls, [{ manual: true, add: true }]);
+  await assert.rejects(prepareDesktopPairing(gate, { add: true }), { message: 'GEMINI_PAIRING_LIMIT' });
+});

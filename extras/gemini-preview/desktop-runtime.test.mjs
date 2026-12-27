@@ -111,15 +111,15 @@ test('reopening Setup after restart reuses a working pairing without arming or r
   let authorized, armed;
   try {
     armed = await first.begin();
-    assert.deepEqual(await first.status(), { paired: false, readSucceeded: false });
+    assert.deepEqual(await first.status(), { paired: false, readSucceeded: false, accounts: { paired: 0, pending: 1, limit: 8 } });
     const pairing = await createPairing({ issuer, db, acceptRedirect: x => x === redirect, pinStyle: 'grouped' });
     const verifier = 'a'.repeat(43);
     const challenge = createHash('sha256').update(verifier).digest('base64url');
     const request = { client: armed.clientId, redirect, challenge, method: 'S256', state: 'demo', resource: issuer+'/mcp' };
     const code = await pairing.authorize(request, armed.pin);
-    assert.deepEqual(await first.status(), { paired: false, readSucceeded: false });
+    assert.deepEqual(await first.status(), { paired: false, readSucceeded: false, accounts: { paired: 0, pending: 0, limit: 8 } });
     authorized = await pairing.exchange({ ...request, code, verifier, secret: armed.clientSecret });
-    assert.deepEqual(await first.status(), { paired: true, readSucceeded: false });
+    assert.deepEqual(await first.status(), { paired: true, readSucceeded: false, accounts: { paired: 1, pending: 0, limit: 8 } });
     const read = async path => {
       const sent = await fetch('http://127.0.0.1:' + first.port + '/mcp', {
         method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + authorized.access_token },
@@ -131,23 +131,23 @@ test('reopening Setup after restart reuses a working pairing without arming or r
     };
     assert.equal((await read('missing')).isError, true);
     assert.equal((await read('*.txt')).isError, false);
-    assert.deepEqual(await first.status(), { paired: true, readSucceeded: false });
+    assert.deepEqual(await first.status(), { paired: true, readSucceeded: false, accounts: { paired: 1, pending: 0, limit: 8 } });
     assert.equal((await read('fixture.txt')).isError, false);
-    assert.deepEqual(await first.status(), { paired: true, readSucceeded: true });
+    assert.deepEqual(await first.status(), { paired: true, readSucceeded: true, accounts: { paired: 1, pending: 0, limit: 8 } });
   } finally {
     await first.close();
   }
   const resumed = await startDesktopCandidate({ ...settings, listenPort: first.port });
   try {
     assert.deepEqual(await resumed.begin(), { mcpUrl: issuer+'/mcp', workspaceLabel:'Only a test', reused:true });
-    assert.deepEqual(await resumed.status(), { paired: true, readSucceeded: false });
+    assert.deepEqual(await resumed.status(), { paired: true, readSucceeded: false, accounts: { paired: 1, pending: 0, limit: 8 } });
     const pairing = await createPairing({ issuer, db, acceptRedirect: x => x === redirect, pinStyle: 'grouped' });
     assert.equal(await pairing.verify(authorized.access_token), true);
     await assert.rejects(pairing.arm({manual:true}));
     const fresh = await pairing.refresh({client:armed.clientId,secret:armed.clientSecret,token:authorized.refresh_token,resource:issuer+'/mcp'});
     assert.ok(await pairing.verify(fresh.access_token));
     await resumed.revoke();
-    assert.deepEqual(await resumed.status(), { paired: false, readSucceeded: false });
+    assert.deepEqual(await resumed.status(), { paired: false, readSucceeded: false, accounts: { paired: 0, pending: 0, limit: 8 } });
     assert.equal(await pairing.verify(fresh.access_token), false);
     assert.ok((await resumed.begin()).pin);
   } finally {

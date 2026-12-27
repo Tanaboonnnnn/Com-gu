@@ -260,17 +260,18 @@ it('can save an explicitly approved folder from clean setup without arming, laun
   await setup.close();
 });
 
-it('rejects changes to a second authorized folder during the first approval', async () => {
+it('allows a second authorized folder to change during the first approval without changing the primary route', async () => {
   const dir = await profile(good);
   const second = await profile();
   const extra = { name: 'notes', path: second, gemini: 'read' as 'read' | 'edit' };
   const state = { roots: [{ name: good.selectedRoot, path: dir }, extra], capabilities: { read: true, search: true } };
   const confirm = vi.fn(async () => { extra.gemini = 'edit'; return true; });
-  const start = vi.fn();
+  const running = { begin: vi.fn(async () => ({ pin: 'synthetic' })), revoke: vi.fn(), close: vi.fn(async () => {}) };
+  const start = vi.fn(async () => running);
   const setup = createGeminiSetup(dir, confirm, () => state, start);
-  await expect(setup.begin()).rejects.toThrow();
+  await expect(setup.begin()).resolves.toEqual({ pin: 'synthetic' });
   expect(confirm).toHaveBeenCalledOnce();
-  expect(start).not.toHaveBeenCalled();
+  expect(start).toHaveBeenCalledExactlyOnceWith({ ...good, profileDirectory: dir });
   await setup.close();
 });
 

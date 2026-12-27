@@ -136,6 +136,12 @@ export interface GeminiRouteCheck {
   reservationRequired?: true;
 }
 
+export interface GeminiAccounts {
+  paired: number;
+  pending: number;
+  limit: number;
+}
+
 export interface GeminiSetupStatus {
   state: 'missing' | 'unreadable' | 'invalid' | 'workspace' | 'permissions' | 'ready' | 'restart';
   configPath: string;
@@ -145,6 +151,7 @@ export interface GeminiSetupStatus {
   listening?: boolean;
   paired?: boolean;
   readSucceeded?: boolean;
+  accounts?: GeminiAccounts;
 }
 
 /** A managed zrok share is independent of the saved Tailscale setup. */
@@ -160,6 +167,7 @@ export interface GeminiZrokStatus {
   resumePending?: boolean;
   paired?: boolean;
   readSucceeded?: boolean;
+  accounts?: GeminiAccounts;
   unavailable?: boolean;
   tailscaleActive?: boolean;
   scopeChanged?: boolean;

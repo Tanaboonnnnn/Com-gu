@@ -702,6 +702,10 @@ function paintRoots(roots: AppState['config']['roots']): void {
 
 // ----------------------------------------------------------------- render
 
+let paintedLocale: Locale | undefined;
+let paintedSettings = '';
+let paintedRoots = '';
+
 function apply(next: AppState): void {
   const previousState = state;
   state = next;
@@ -722,8 +726,12 @@ function apply(next: AppState): void {
   applyValue($<HTMLSelectElement>('localeSelect'), locale, previousState?.config.ui.locale ?? 'en');
   // Paint static copy first. Dynamic status/action labels below must win over their HTML
   // placeholders; doing this at the end used to turn Connected back into Not connected and
-  // Disconnect back into Connect on every state push.
-  applyStaticTranslations(document, locale);
+  // Disconnect back into Connect on every state push. A status-only push keeps the same
+  // locale, so the full document walk only runs on first paint or a language change.
+  const localeChanged = paintedLocale !== locale;
+  if (localeChanged) applyStaticTranslations(document, locale);
+  else document.documentElement.lang = locale;
+  paintedLocale = locale;
   if (locale !== (previousState?.config.ui.locale ?? 'en')) repaintDeviceRows();
   syncGeminiSetup(next);
   $('themeIcon').setAttribute('href', dark ? '#i-sun' : '#i-moon');
@@ -761,14 +769,24 @@ function apply(next: AppState): void {
     const supported = (next.platform?.desktopAutomation ?? true) || !DESKTOP_CAPABILITIES.includes(cap);
     applyChecked(input, supported && config.capabilities[cap], previousState?.config.capabilities[cap]);
   }
-  paintGroups();
+  // Status-only pushes arrive every tunnel tick; repaint the permission and folder
+  // DOM only when the settings they render actually changed.
+  const settingsKey = JSON.stringify([config.readOnly, config.capabilities, next.platform?.desktopAutomation ?? true]);
+  if (localeChanged || paintedSettings !== settingsKey) {
+    paintedSettings = settingsKey;
+    paintGroups();
+  }
 
   // ---- folders
   const showGeminiFolders = next.platform?.family === 'windows';
   $('addGeminiFolder').hidden = !showGeminiFolders;
   $('providerNote').hidden = !showGeminiFolders;
   $('addFolder').querySelector('span')!.textContent = showGeminiFolders ? 'GPT' : tr('common.add');
-  paintRoots(config.roots);
+  const rootsKey = JSON.stringify([config.roots, next.platform?.family ?? '']);
+  if (localeChanged || paintedRoots !== rootsKey) {
+    paintedRoots = rootsKey;
+    paintRoots(config.roots);
+  }
   $('rootsEmpty').hidden = config.roots.length > 0;
 
   // ---- nav badge
@@ -1481,7 +1499,9 @@ let geminiPairing = false;
 let geminiNotice: MessageKey | undefined;
 
 const geminiDisconnectButton = $<HTMLButtonElement>('geminiDisconnect');
+const geminiAddAccountButton = $<HTMLButtonElement>('geminiAddAccount');
 let geminiDisconnecting = false;
+let geminiAdding = false;
 const routeEditor = createGeminiRouteEditor({
   api, tr, changed: paintGeminiSetup,
   unverified() {
@@ -1542,6 +1562,13 @@ function paintGeminiSetup(): void {
   geminiCheckButton.disabled = busy || routeEditor.busy;
   geminiDisconnectButton.hidden = !geminiStatus?.listening && local !== 'ready';
   geminiDisconnectButton.disabled = busy || routeEditor.busy;
+  const accounts = geminiStatus?.listening ? geminiStatus.accounts : undefined;
+  geminiAddAccountButton.hidden = !(accounts && geminiStatus?.paired && accounts.paired < accounts.limit);
+  geminiAddAccountButton.disabled = busy || routeEditor.busy || details || zrokEditor.listening();
+  const accountsHint = $('geminiAccounts');
+  accountsHint.hidden = !accounts;
+  if (accounts) accountsHint.textContent = tr(accounts.paired >= accounts.limit
+    ? 'setup.geminiAccountsFull' : 'setup.geminiAccounts', { count: accounts.paired, limit: accounts.limit });
   $('geminiScope').textContent = geminiStatus?.root ? '/' + geminiStatus.root : '';
   const label = tr('setup.geminiConfigPath');
   const file = document.getElementById('geminiConfigPath') as HTMLInputElement | null;
@@ -1552,7 +1579,7 @@ function paintGeminiSetup(): void {
   }
   const message = geminiChecking ? geminiMessages.checking : geminiNotice ??
     (zrokEditor.listening() ? 'setup.geminiZrokBusy' :
-      local !== 'ready' ? geminiMessages[local] : geminiPairing ? 'setup.geminiPairing'
+      local !== 'ready' ? geminiMessages[local] : geminiPairing ? (geminiAdding ? 'setup.geminiAddingAccount' : 'setup.geminiPairing')
       : routeEditor.dirty ? 'setup.geminiRouteDirty' : geminiStatus?.listening && geminiStatus.paired
         ? geminiStatus.readSucceeded ? 'setup.geminiReadDone' : 'setup.geminiAuthorized'
         : details && !routeEditor.mapped ? 'setup.geminiDetails'
@@ -1588,7 +1615,7 @@ function applyGeminiStatus(next: GeminiSetupStatus | null) {
   if (!next || next.state !== 'ready' || next.listening === false || (!next.listening && (previous?.listening || next.issuer))
     || previous?.configPath !== next.configPath
     || previous?.root !== next.root || previous?.issuer !== next.issuer || previous?.port !== next.port
-    || (next.paired && document.getElementById('geminiPin'))) clearGeminiCandidateDetails();
+    || (next.paired && !(next.accounts && next.accounts.pending > 0) && document.getElementById('geminiPin'))) clearGeminiCandidateDetails();
   else paintGeminiSetup();
 }
 
@@ -1647,21 +1674,25 @@ geminiDisconnectButton.addEventListener('click', async () => {
     : reply?.error === 'GEMINI_PATH_UNCERTAIN' ? 'setup.geminiPathUncertain'
     : cancelled ? 'setup.geminiDisconnectCancelled' : 'setup.geminiDisconnectFailed', cancelled);
 });
-geminiPairButton.addEventListener('click', async () => {
-  const draft = routeEditor.reservationDraft;
-  if (geminiPairButton.disabled || (!draft && geminiStatus?.state !== 'ready') || state?.platform?.family !== 'windows') return;
+async function beginGeminiPairing(add: boolean): Promise<void> {
+  const draft = add ? undefined : routeEditor.reservationDraft;
+  const button = add ? geminiAddAccountButton : geminiPairButton;
+  if (button.disabled || (!draft && geminiStatus?.state !== 'ready') || state?.platform?.family !== 'windows') return;
   const generation = geminiGeneration;
   geminiPairing = true;
+  geminiAdding = add;
   geminiNotice = undefined;
   paintGeminiSetup();
-  const reply = await (draft ? api.connectGeminiDraft(draft) : api.beginGeminiCandidateSetup()).catch(() => null);
+  const reply = await (draft ? api.connectGeminiDraft(draft) : add ? api.beginGeminiCandidateSetup({ add: true }) : api.beginGeminiCandidateSetup()).catch(() => null);
   geminiPairing = false;
+  geminiAdding = false;
   if (generation !== geminiGeneration) return paintGeminiSetup();
   if (!reply?.ok) {
     await checkGeminiSetup(reply?.error === 'GEMINI_CANCELLED' ? 'setup.geminiCancelled'
       : reply?.error === 'GEMINI_EXTERNAL_FUNNEL' ? 'setup.geminiExternalFunnel'
       : reply?.error === 'GEMINI_PATH_UNCERTAIN' ? 'setup.geminiPathUncertain'
       : reply?.error === 'GEMINI_ZROK_BUSY' ? 'setup.geminiZrokBusy'
+      : reply?.error === 'GEMINI_PAIRING_LIMIT' ? 'setup.geminiPairingLimit'
       : reply?.error === 'GEMINI_ROUTE_NOT_READY' ? 'setup.geminiRouteUnknown' : 'setup.geminiFailed');
     return;
   }
@@ -1704,7 +1735,9 @@ geminiPairButton.addEventListener('click', async () => {
     clearGeminiCandidateDetails();
   }, 300_000);
   await checkGeminiSetup(undefined, true);
-});
+}
+geminiPairButton.addEventListener('click', () => void beginGeminiPairing(false));
+geminiAddAccountButton.addEventListener('click', () => void beginGeminiPairing(true));
 
 $('pickBinary').addEventListener('click', async () => {
   const next = await run(api.pickBinary());

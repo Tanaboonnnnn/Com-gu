@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { JSDOM } from 'jsdom';
 import { expect, it, vi } from 'vitest';
-import { EN, TH } from '../src/shared/i18n/catalog.js';
+import { EN, TH, translate } from '../src/shared/i18n/catalog.js';
 import type { AppApi } from '../src/preload/index.js';
 import type { Root } from '../src/shared/types.js';
 
@@ -20,12 +20,13 @@ async function fixture(t: { onTestFinished: (action: () => void) => void }, loca
   const get = vi.fn().mockResolvedValue({ ok: true, data: { listening: false } });
   const connect = vi.fn();
   const renew = vi.fn();
+  const addAccount = vi.fn();
   const stop = vi.fn().mockResolvedValue({ ok: true });
   const editor = mod.createGeminiZrokEditor({
     document, api: { getGeminiZrokStatus: get, connectGeminiZrok: connect, renewGeminiZrokPairing: renew,
-      stopGeminiZrok: stop } satisfies Pick<AppApi,
-      'getGeminiZrokStatus' | 'connectGeminiZrok' | 'renewGeminiZrokPairing' | 'stopGeminiZrok'>,
-    tr: (key: keyof typeof EN) => (locale === 'th' ? TH : EN)[key],
+      addGeminiZrokAccount: addAccount, stopGeminiZrok: stop } satisfies Pick<AppApi,
+      'getGeminiZrokStatus' | 'connectGeminiZrok' | 'renewGeminiZrokPairing' | 'addGeminiZrokAccount' | 'stopGeminiZrok'>,
+    tr: (key: keyof typeof EN, values?: Record<string, string | number>) => translate(locale, key, values),
     changed() {}, tailscaleActive: () => false,
     copyRow: (_label: string, value: string, _what: string, options: { id: string; privateValue?: boolean }) => {
       const box = document.createElement('input');
@@ -51,7 +52,7 @@ async function fixture(t: { onTestFinished: (action: () => void) => void }, loca
     folder.value = approved.name;
     folder.dispatchEvent(new dom.window.Event('change'));
   }
-  return { $, get, connect, renew, stop, open, enter, editor,
+  return { $, get, connect, renew, addAccount, stop, open, enter, editor,
     regainedFocus: () => dom.window.dispatchEvent(new dom.window.Event('focus')) };
 }
 
@@ -224,4 +225,40 @@ it('offers persistent Stop after a failed automatic resume without exposing cred
   expect(f.stop).toHaveBeenCalledOnce();
   expect(stop.hidden).toBe(true);
   expect(f.connect).not.toHaveBeenCalled();
+});
+
+it('offers an add-account action that shows fresh credentials without replacing existing accounts', async t => {
+  const f = await fixture(t);
+  await f.open();
+  f.get.mockResolvedValueOnce({ ok: true, data: { saved: route, listening: true, paired: true,
+    accounts: { paired: 1, pending: 0, limit: 8 } } });
+  f.$<HTMLButtonElement>('geminiZrokRefresh').click();
+  await tick();
+  const add = f.$<HTMLButtonElement>('geminiZrokAdd');
+  expect(add.hidden).toBe(false);
+  expect(f.$('geminiZrokAccounts').textContent).toBe('Gemini accounts connected: 1 of 8');
+  f.get.mockResolvedValue({ ok: true, data: { saved: route, listening: true, paired: true,
+    accounts: { paired: 1, pending: 1, limit: 8 } } });
+  f.addAccount.mockResolvedValueOnce({ ok: true, data: { mcpUrl: host + '/mcp', workspaceLabel: 'repo',
+    clientId: 'second-id', clientSecret: 'second-secret', pin: 'SECOND-PIN', reused: false,
+    setup: { saved: route, listening: true, paired: true, accounts: { paired: 1, pending: 1, limit: 8 } } } });
+  add.click();
+  await tick();
+  expect(f.addAccount).toHaveBeenCalledExactlyOnceWith();
+  expect(f.renew).not.toHaveBeenCalled();
+  expect(f.$<HTMLInputElement>('geminiZrokClient').value).toBe('second-id');
+  expect(f.$<HTMLInputElement>('geminiZrokSecret').value).toBe('second-secret');
+  expect(f.$<HTMLInputElement>('geminiZrokPin').value).toBe('SECOND-PIN');
+  expect(f.$('geminiZrokAccounts').textContent).toBe('Gemini accounts connected: 1 of 8');
+});
+
+it('hides the add-account action when all eight account slots are paired', async t => {
+  const f = await fixture(t);
+  await f.open();
+  f.get.mockResolvedValueOnce({ ok: true, data: { saved: route, listening: true, paired: true,
+    accounts: { paired: 8, pending: 0, limit: 8 } } });
+  f.$<HTMLButtonElement>('geminiZrokRefresh').click();
+  await tick();
+  expect(f.$<HTMLButtonElement>('geminiZrokAdd').hidden).toBe(true);
+  expect(f.$('geminiZrokAccounts').textContent).toContain('8');
 });

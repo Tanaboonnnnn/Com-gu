@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test, vi } from 'vitest';
 import { effectiveCapabilities, enabledRoots, getConfig, initConfigPath, loadConfig } from '../src/main/config.js';
-import { createGeminiWorkspaceCore, geminiPairingPath, startGeminiConnection } from '../src/main/gemini-connection.js';
+import { createGeminiWorkspaceCore, geminiPairingDb, startGeminiConnection } from '../src/main/gemini-connection.js';
 import { inspectGeminiRoute, type Route } from '../src/main/gemini-route.js';
 import { createGeminiSetup } from '../src/main/gemini-setup.js';
 import { loadMachineProfile } from '../src/main/machine/profile.js';
@@ -27,7 +27,8 @@ const start: typeof startGeminiConnection = async options => {
     const gateway = await startDesktopCandidate({
       ...workspace, issuer: options.issuer, workspaceLabel: workspace.workspaceGrant.root.name,
       listenPort: options.port,
-      db: geminiPairingPath(options.profileDirectory, options.issuer, workspace.workspaceGrant.storageKey)
+      db: await geminiPairingDb(options.profileDirectory, options.issuer,
+        workspace.workspaceGrant.storageKey, workspace.legacyStorageKeys)
     });
     return {
       begin: gateway.begin, revoke: gateway.revoke, status: gateway.status,

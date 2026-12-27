@@ -60,9 +60,9 @@ async function seedPairing(db, issuer, pairingFactory) {
 
 // Fail on both a lost pair and an unexpected additional pair. Equality only:
 // never print a file, token, identity or fingerprint to the Actions log.
-async function fingerprint(dir) {
+async function fingerprint(dir, pairingName) {
   const files = ['config.json', 'machine.json', 'mcp-credentials.json',
-    ...(await readdir(dir)).filter(name => name.startsWith('gemini-')).sort()];
+    ...(await readdir(dir)).filter(name => name.startsWith('gemini-') && name !== pairingName).sort()];
   return key(await Promise.all(files.map(async name => [name, hash(await readFile(path.join(dir, name)))])));
 }
 
@@ -94,12 +94,23 @@ export async function seedUpgradeProfile(profile, workspace, port, httpsPort = 8
   await write('gemini-route.json', route);
   const scope = key(await Promise.all([shared, extra].map(scopePart)));
   const db = path.join(profile, 'gemini-' + key([route.issuer, scope]) + '.json');
+  // The candidate binds the pairing to the primary folder. Accept the one-time
+  // rename only when the pair content is byte-identical and nothing else changed.
+  const primaryDb = path.join(profile, 'gemini-' + key([route.issuer, (await scopePart(shared))[0]]) + '.json');
   const token = await seedPairing(db, route.issuer, pairingFactory);
-  const expected = await fingerprint(profile);
+  const pairingHash = hash(await readFile(db));
+  const expected = await fingerprint(profile, path.basename(db));
+  const expectedFiles = (await readdir(profile)).filter(name => name.startsWith('gemini-')).length;
   return {
     token, route,
     async verify(dir) {
-      if (await fingerprint(dir) !== expected) throw new Error('Existing dedicated-port settings, identity, route or pairing changed');
+      const names = (await readdir(dir)).filter(name => name.startsWith('gemini-'));
+      const legacyName = path.basename(db), primaryName = path.basename(primaryDb);
+      const pairingName = names.includes(legacyName) ? legacyName : names.includes(primaryName) ? primaryName : undefined;
+      if (!pairingName || names.length !== expectedFiles ||
+          await fingerprint(dir, pairingName) !== expected ||
+          hash(await readFile(path.join(dir, pairingName))) !== pairingHash)
+        throw new Error('Existing dedicated-port settings, identity, route or pairing changed');
       for (const root of [extra, gpt]) {
         if (await readFile(path.join(root.path, 'kept.txt'), 'utf8') !== root.name + '-workspace-ok') {
           throw new Error('Existing provider-specific workspace changed');

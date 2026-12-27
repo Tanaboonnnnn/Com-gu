@@ -44,7 +44,7 @@ beforeEach(async () => {
   extensions = createGeminiUnifiedTools({
     driver: () => driver,
     confirm: async () => true,
-    workspaceNames: inner.workspaceNames,
+    workspaceNames: () => inner.workspaceNames,
     workspaceKey: inner.workspaceGrant.storageKey,
     workspace: inner.requireExtensionWorkspace,
     caps: () => getConfig().capabilities,

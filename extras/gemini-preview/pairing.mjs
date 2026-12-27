@@ -7,6 +7,9 @@ import {closeSync,fsyncSync,openSync,readFileSync,renameSync,rmSync,writeSync} f
 // refresh response or a Google client replaying a cached refresh token must not
 // force the user through Setup again.
 const ttl={pair:300000,code:90000,access:3600000,refresh:365*86400000};
+// One ComGu route can serve up to eight Gemini accounts at once. Each account
+// is its own confidential OAuth client with its own PIN window and tokens.
+export const MAX_ACCOUNTS=8;
 const opaque=()=>randomBytes(32).toString('base64url');
 const pinAlphabet='23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 // 12 independent base32 characters = 60 bits; separate from OAuth credentials.
@@ -36,6 +39,7 @@ const windowOpen=s=>s.paired===undefined&&s.code===undefined&&s.tokens===undefin
 const resumable=s=>s.paired===true&&s.pair===undefined&&s.code===undefined&&clientReady(s)&&
   safe(s.tokens?.access)&&safe(s.tokens?.refresh)&&validTime(s.tokens.accessUntil)&&
   active(s.tokens.refreshUntil)&&s.tokens.accessUntil<=s.tokens.refreshUntil;
+const slotLive=s=>!!(s.paired||s.code||s.tokens||s.pair);
 // Preserve canonical origin-only clients. The desktop may additionally use
 // the one shared HTTPS mount. Do not normalize aliases into an existing pair.
 export function isGeminiIssuer(value) {
@@ -53,18 +57,31 @@ export async function createPairing({db,issuer,redirect=null,acceptRedirect,pinS
   const audience=issuer+'/mcp';
   const context={issuer,redirect};
   const blank=()=>({version:1,...context});
+  // The first account stays in the original top-level fields so an older build
+  // can still read and verify it. Additional accounts live in `accounts`.
   function load(){
     let x;
-    try{x=JSON.parse(readFileSync(db,'utf8'));}catch(e){if(e.code==='ENOENT')return blank();throw e;}
+    try{x=JSON.parse(readFileSync(db,'utf8'));}catch(e){if(e.code==='ENOENT')return {issuer,redirect,slots:[]};throw e;}
     if(x.version!==1||x.issuer!==issuer||x.redirect!==redirect)deny('stateMismatch');
-    return x;
+    if(x.accounts!==undefined&&!Array.isArray(x.accounts))deny('stateMismatch');
+    const primary={};
+    for(const key of ['client','pair','code','paired','tokens'])if(x[key]!==undefined)primary[key]=x[key];
+    const extra=x.accounts??[];
+    if(extra.some(slot=>!slot||typeof slot!=='object'||Array.isArray(slot)))deny('stateMismatch');
+    const slots=[primary,...extra].filter(slot=>Object.keys(slot).length>0);
+    if(slots.length>MAX_ACCOUNTS)deny('stateMismatch');
+    return {issuer,redirect,slots};
   }
-  function save(x){
+  function save(state){
+    const slots=state.slots.filter(slot=>slot&&Object.keys(slot).length>0);
+    const [primary={},...extra]=slots;
+    const out={...blank(),...primary};
+    if(extra.length)out.accounts=extra;
     // Durable atomic write: tokens are the only thing keeping the pairing alive
     // across an access-token expiry or an app restart, so fsync before rename.
     const tmp=db+'.'+opaque()+'.tmp';
     const fd=openSync(tmp,'wx',0o600);
-    try{writeSync(fd,JSON.stringify(x));fsyncSync(fd);}
+    try{writeSync(fd,JSON.stringify(out));fsyncSync(fd);}
     finally{closeSync(fd);}
     try{renameSync(tmp,db);}
     finally{rmSync(tmp,{force:true});}
@@ -79,107 +96,128 @@ export async function createPairing({db,issuer,redirect=null,acceptRedirect,pinS
     return s.code===undefined && safe(s.tokens?.access) && safe(s.tokens?.refresh) &&
       expired(s.tokens.accessUntil) && expired(s.tokens.refreshUntil);
   }
-  function newTokens(s,rotateRefresh=true){
+  // Only a provably expired slot may be pruned. A malformed slot is never
+  // treated as expired, so a damaged profile cannot be overwritten by arming.
+  function slotExpired(s) {
+    if(expiredPairing(s)) return true;
+    return s.paired===undefined && s.code===undefined && s.tokens===undefined && s.pair!==undefined &&
+      validTime(s.pair.until) && s.pair.until<=Date.now();
+  }
+  function newTokens(state,slot,rotateRefresh=true){
     const now=Date.now(),access=opaque();
     let opaqueRefresh;
-    if(rotateRefresh||!safe(s.tokens?.refresh)||!validTime(s.tokens.refreshUntil)){
+    if(rotateRefresh||!safe(slot.tokens?.refresh)||!validTime(slot.tokens.refreshUntil)){
       opaqueRefresh=opaque();
-      s.tokens={access:digest(access),accessUntil:now+ttl.access,refresh:digest(opaqueRefresh),refreshUntil:now+ttl.refresh};
+      slot.tokens={access:digest(access),accessUntil:now+ttl.access,refresh:digest(opaqueRefresh),refreshUntil:now+ttl.refresh};
     }else{
       // Keep the same refresh digest and expiry across renewals. A client that
       // missed a response, retried, or restored a slightly older token stays paired.
-      s.tokens={...s.tokens,access:digest(access),accessUntil:now+ttl.access};
+      slot.tokens={...slot.tokens,access:digest(access),accessUntil:now+ttl.access};
     }
-    save(s);
+    save(state);
     // RFC 6749 §6: omit refresh_token on renewal when it is unchanged. We store
     // only its SHA-256 digest, so it is never returned again after the code exchange.
     const response={token_type:'Bearer',access_token:access,expires_in:ttl.access/1000,scope:'mcp'};
     if(rotateRefresh)response.refresh_token=opaqueRefresh;
     return response;
   }
+  const slotFor=(state,client)=>state.slots.find(slot=>slot.client?.id===client);
   return Object.freeze({
     async canResume(){
-      return resumable(load());
+      return load().slots.some(resumable);
     },
-    async arm({manual=false}={}){
-      const s=load();
-      if((s.paired || s.code || s.tokens) && !(manual===true && expiredPairing(s))) deny('pairingActive');
-      const pin=pinStyle==='grouped'?groupedPin():opaque(), next={...blank(),pair:{pin:pinDigest(pin),until:Date.now()+ttl.pair,tries:0}};
+    async accounts(){
+      const slots=load().slots;
+      return {paired:slots.filter(resumable).length,pending:slots.filter(windowOpen).length,limit:MAX_ACCOUNTS};
+    },
+    async arm({manual=false,add=false}={}){
+      const state=load();
+      if(add&&manual!==true)deny('manualRequired');
+      const live=state.slots.filter(slotLive);
+      if(!add&&live.length&&!(manual===true&&live.every(slotExpired)))deny('pairingActive');
+      state.slots=state.slots.filter(slot=>!slotExpired(slot));
+      if(state.slots.length>=MAX_ACCOUNTS)deny('pairingLimit');
+      const pin=pinStyle==='grouped'?groupedPin():opaque();
+      const slot={pair:{pin:pinDigest(pin),until:Date.now()+ttl.pair,tries:0}};
       if(manual){
         const client=opaque(), secret=opaque();
-        next.client={id:client,secret:digest(secret),authMethod:'client_secret_basic',manual:true,redirects:[]};
-        save(next);return {pin,client,secret};
+        slot.client={id:client,secret:digest(secret),authMethod:'client_secret_basic',manual:true,redirects:[]};
+        state.slots.push(slot);save(state);return {pin,client,secret};
       }
-      save(next);
+      state.slots.push(slot);save(state);
       return {pin};
     },
     async register({redirect:r,redirects=r?[r]:[],authMethod}){
-      const s=load();
-      if(!windowOpen(s))deny('windowInactive');
-      if(s.client)deny('clientExists');
+      const state=load();
+      const slot=[...state.slots].reverse().find(item=>item.pair!==undefined);
+      if(!slot||!windowOpen(slot))deny('windowInactive');
+      if(slot.client)deny('clientExists');
       if(!Array.isArray(redirects)||redirects.length<1||redirects.length>10||new Set(redirects).size!==redirects.length||!redirects.every(v=>redirect?v===redirect:acceptRedirect(v)))deny('redirectRejected');
       if(!['client_secret_post','client_secret_basic','none'].includes(authMethod))deny('authMethodUnsupported');
       const client=opaque(), secret=authMethod==='none'?'':opaque();
-      s.client={id:client,secret:digest(secret),authMethod,redirects};save(s);
+      slot.client={id:client,secret:digest(secret),authMethod,redirects};save(state);
       return {client,secret,authMethod};
     },
     async authorize(x,pin){
-      const s=load();
-      if(!windowOpen(s))deny('windowInactive');
-      if(!clientReady(s))deny('clientNotReady');
-      if(x.client!==s.client.id)deny('clientMismatch');
+      const state=load();
+      const slot=slotFor(state,x.client);
+      if(!slot)deny('clientMismatch');
+      if(!windowOpen(slot))deny('windowInactive');
+      if(!clientReady(slot))deny('clientNotReady');
       if(x.method!=='S256')deny('methodUnsupported');
       if(!safe(x.challenge))deny('challengeInvalid');
       if(x.resource!==audience)deny('resourceMismatch');
       if(!validState(x.state))deny('stateInvalid');
-      const redirects=s.client.redirects??[s.client.redirect];
-      const allowed=redirects.includes(x.redirect)||(s.client.manual&&redirects.length===0&&(redirect?x.redirect===redirect:acceptRedirect(x.redirect)));
+      const redirects=slot.client.redirects??[slot.client.redirect];
+      const allowed=redirects.includes(x.redirect)||(slot.client.manual&&redirects.length===0&&(redirect?x.redirect===redirect:acceptRedirect(x.redirect)));
       if(!allowed)deny('callbackMismatch');
-      if(!match(s.pair.pin,pinDigest(pin))){s.pair.tries++;save(s);deny('pinMismatch');}
-      if(s.client.manual)s.client.redirects=[x.redirect];
-      delete s.pair;
+      if(!match(slot.pair.pin,pinDigest(pin))){slot.pair.tries++;save(state);deny('pinMismatch');}
+      if(slot.client.manual)slot.client.redirects=[x.redirect];
+      delete slot.pair;
       const code=opaque();
-      s.code={hash:digest(code),challenge:x.challenge,redirect:x.redirect,until:Date.now()+ttl.code};
-      s.paired=true;
-      save(s);
+      slot.code={hash:digest(code),challenge:x.challenge,redirect:x.redirect,until:Date.now()+ttl.code};
+      slot.paired=true;
+      save(state);
       return code;
     },
     async inspectAuthorization(x){
-      const s=load(), redirects=s.client?.redirects??[s.client?.redirect];
-      return {windowActive:windowOpen(s),clientMatches:!!s.client&&s.client.id===x.client,callbackMatches:!!s.client&&(redirects.includes(x.redirect)||(s.client.manual&&redirects.length===0&&(redirect?x.redirect===redirect:acceptRedirect(x.redirect)))),pkceShape:safe(x.challenge)&&x.method==='S256',resourceMatches:x.resource===audience,stateValid:validState(x.state)};
+      const state=load(), slot=slotFor(state,x.client), redirects=slot?.client?.redirects??[slot?.client?.redirect];
+      return {windowActive:!!slot&&windowOpen(slot),clientMatches:!!slot?.client&&slot.client.id===x.client,callbackMatches:!!slot?.client&&(redirects.includes(x.redirect)||(slot.client.manual&&redirects.length===0&&(redirect?x.redirect===redirect:acceptRedirect(x.redirect)))),pkceShape:safe(x.challenge)&&x.method==='S256',resourceMatches:x.resource===audience,stateValid:validState(x.state)};
     },
     async exchange(x){
-      const s=load();
-      if(s.paired!==true||s.pair!==undefined||s.tokens!==undefined||!clientReady(s)||!active(s.code?.until))deny('codeStateInvalid');
-      if(!isClient(s,x))deny('clientMismatch');
-      if(!safe(x.code)||!match(s.code.hash,digest(x.code)))deny('codeInvalid');
-      if(x.redirect!==(s.code.redirect??s.client.redirect))deny('callbackMismatch');
+      const state=load();
+      const slot=slotFor(state,x.client);
+      if(!slot)deny('clientMismatch');
+      if(slot.paired!==true||slot.pair!==undefined||slot.tokens!==undefined||!clientReady(slot)||!active(slot.code?.until))deny('codeStateInvalid');
+      if(!isClient(slot,x))deny('clientMismatch');
+      if(!safe(x.code)||!match(slot.code.hash,digest(x.code)))deny('codeInvalid');
+      if(x.redirect!==(slot.code.redirect??slot.client.redirect))deny('callbackMismatch');
       if(x.resource!==audience)deny('resourceMismatch');
-      if(typeof x.verifier!=='string'||!/^[A-Za-z0-9._~-]{43,128}$/.test(x.verifier)||!match(s.code.challenge,digest(x.verifier)))deny('verifierInvalid');
-      delete s.code;
-      return newTokens(s,true);
+      if(typeof x.verifier!=='string'||!/^[A-Za-z0-9._~-]{43,128}$/.test(x.verifier)||!match(slot.code.challenge,digest(x.verifier)))deny('verifierInvalid');
+      delete slot.code;
+      return newTokens(state,slot,true);
     },
     async refresh(x){
-      const s=load();
-      if(!resumable(s))deny(s.tokens&&expired(s.tokens.refreshUntil)?'refreshExpired':'pairingNotResumable');
-      if(!isClient(s,x))deny('clientMismatch');
-      if(!safe(x.token)||!match(s.tokens.refresh,digest(x.token)))deny('refreshInvalid');
+      const state=load();
+      const slot=slotFor(state,x.client);
+      if(!slot)deny('clientMismatch');
+      if(!resumable(slot))deny(slot.tokens&&expired(slot.tokens.refreshUntil)?'refreshExpired':'pairingNotResumable');
+      if(!isClient(slot,x))deny('clientMismatch');
+      if(!safe(x.token)||!match(slot.tokens.refresh,digest(x.token)))deny('refreshInvalid');
       if(x.resource!==undefined&&x.resource!==audience)deny('resourceMismatch');
-      return newTokens(s,false);
+      return newTokens(state,slot,false);
     },
     async verify(token){
-      const s=load();return resumable(s)&&active(s.tokens.accessUntil)&&safe(token)&&match(s.tokens.access,digest(token));
+      return load().slots.some(slot=>resumable(slot)&&active(slot.tokens.accessUntil)&&safe(token)&&match(slot.tokens.access,digest(token)));
     },
     async principal(token){
-      const s=load();
-      if(!resumable(s)||!active(s.tokens.accessUntil)||!safe(token)||!match(s.tokens.access,digest(token)))return null;
-      // Stable across access-token refresh, but changes when this single OAuth client is re-paired.
-      return digest(JSON.stringify([issuer,s.client.id]));
+      const slot=load().slots.find(item=>resumable(item)&&active(item.tokens.accessUntil)&&safe(token)&&match(item.tokens.access,digest(token)));
+      // Stable across access-token refresh, but changes when this OAuth client is re-paired.
+      return slot?digest(JSON.stringify([issuer,slot.client.id])):null;
     },
     isCurrentPrincipal(principal){
-      const s=load();
-      return resumable(s)&&safe(principal)&&match(principal,digest(JSON.stringify([issuer,s.client.id])));
+      return load().slots.some(slot=>resumable(slot)&&safe(principal)&&match(principal,digest(JSON.stringify([issuer,slot.client.id]))));
     },
-    async revoke(){save(blank());}
+    async revoke(){save({issuer,redirect,slots:[]});}
   });
 }

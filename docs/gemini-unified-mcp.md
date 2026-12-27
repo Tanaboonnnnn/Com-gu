@@ -14,6 +14,10 @@ unchanged. A Gemini-side schema refresh may be needed after upgrade.
 
 Gemini OAuth access tokens rotate hourly; the refresh token stays stable for one year and is persisted durably with the pairing, so access-token expiry does not force a new pairing. Failed local token or authorization requests record a credential-free `reason` in `handshake-status.ndjson`.
 
+One ComGu route (Tailscale or zrok) serves up to eight Gemini accounts at the same time. Each account is its own confidential OAuth client with its own Client ID, Client Secret, one-time pairing code, access token and refresh token; the first account stays in the original pairing fields so existing profiles keep their pairing after upgrade. Choose **Add Gemini account** in Setup to arm another account without revoking the ones already paired; a ninth account is refused with `GEMINI_PAIRING_LIMIT`. **Disconnect Gemini** and **Stop this zrok connection** still revoke every account on that route.
+
+A route belongs to its primary folder — the folder selected when the route was created. Ticking or unticking Gemini on other folders takes effect on the active connection immediately: the served workspace list is refreshed in place, so the new folder appears in Gemini without re-verifying, re-pairing or restarting the route. Disabling the primary folder itself still ends the connection and needs a new Verify. The pairing file is keyed by the primary folder and issuer; an older exact-set pairing file is migrated on first use so the same OAuth client and tokens keep working.
+
 Gemini Web's MCP host currently drops non-text content blocks from tool results, so the PNG
 returned by `observe`/`view_image` does not reach the model there even though ComGu sends it.
 The text half (frameId, window details, element refs) still works for `click_ref`/`set_value`.

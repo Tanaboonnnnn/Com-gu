@@ -146,7 +146,7 @@ test('verified zrok completes confidential PKCE and reuses the same pair across 
       redirect_uri: redirect, code_verifier: verifier, resource: audience }).toString() });
   assert.equal((await token('', resource)).status, 400);
   assert.equal((await token(basic, issuer + '/else')).status, 400);
-  assert.deepEqual(await candidate.status(), { paired: false, readSucceeded: false });
+  assert.deepEqual(await candidate.status(), { paired: false, readSucceeded: false, accounts: { paired: 0, pending: 0, limit: 8 } });
   const exchange = await token(basic, resource);
   assert.equal(exchange.status, 200);
   const signedIn = JSON.parse(exchange.body);
@@ -163,7 +163,7 @@ test('verified zrok completes confidential PKCE and reuses the same pair across 
   const read = await web(candidate.port, '/mcp', rpc);
   assert.equal(read.status, 200);
   assert.deepEqual(JSON.parse(read.body).result.content, [{ type: 'text', text: 'synthetic fixture' }]);
-  assert.deepEqual(await candidate.status(), { paired: true, readSucceeded: false });
+  assert.deepEqual(await candidate.status(), { paired: true, readSucceeded: false, accounts: { paired: 1, pending: 0, limit: 8 } });
   const pairBytes = await readFile(db);
   const reopened = await restart();
   assert.equal(await reopened.canResume(), true);

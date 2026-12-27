@@ -72,10 +72,10 @@ const api = {
     mcpUrl: string; workspaceLabel: string; clientId?: string; clientSecret?: string; pin?: string; reused?: boolean;
     setup: GeminiSetupStatus;
   }>('gemini-candidate:connect-draft', route),
-  beginGeminiCandidateSetup: () => call<{
+  beginGeminiCandidateSetup: (options?: { add: true }) => call<{
     mcpUrl: string; workspaceLabel: string; clientId?: string; clientSecret?: string; pin?: string; reused?: boolean;
     setup?: never;
-  }>('gemini-candidate:begin'),
+  }>('gemini-candidate:begin', options),
 
   getGeminiZrokStatus: () => call<GeminiZrokStatus | null>('gemini-zrok:status'),
   connectGeminiZrok: (route: GeminiZrokInput) => call<{
@@ -86,6 +86,10 @@ const api = {
     mcpUrl: string; workspaceLabel: string; clientId?: string; clientSecret?: string; pin?: string; reused?: boolean;
     setup: GeminiZrokStatus;
   }>('gemini-zrok:renew'),
+  addGeminiZrokAccount: () => call<{
+    mcpUrl: string; workspaceLabel: string; clientId?: string; clientSecret?: string; pin?: string; reused?: boolean;
+    setup: GeminiZrokStatus;
+  }>('gemini-zrok:add-account'),
   stopGeminiZrok: () => call<void>('gemini-zrok:stop'),
 
   prepareCommandSandbox: () => call<AppState>('commandSandbox:prepare'),

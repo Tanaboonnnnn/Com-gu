@@ -13,13 +13,14 @@ const failures: Partial<Record<string, MessageKey>> = {
   GEMINI_ZROK_TLS: 'setup.geminiZrokTls',
   GEMINI_ZROK_PORT_BUSY: 'setup.geminiZrokPortBusy',
   GEMINI_ZROK_SETTINGS: 'setup.geminiZrokSettings',
-  GEMINI_ZROK_BUSY: 'setup.geminiZrokBusy'
+  GEMINI_ZROK_BUSY: 'setup.geminiZrokBusy',
+  GEMINI_PAIRING_LIMIT: 'setup.geminiPairingLimit'
 };
 
 type Options = {
   document: Document;
-  api: Pick<AppApi, 'getGeminiZrokStatus' | 'connectGeminiZrok' | 'renewGeminiZrokPairing' | 'stopGeminiZrok'>;
-  tr: (key: MessageKey) => string;
+  api: Pick<AppApi, 'getGeminiZrokStatus' | 'connectGeminiZrok' | 'renewGeminiZrokPairing' | 'addGeminiZrokAccount' | 'stopGeminiZrok'>;
+  tr: (key: MessageKey, values?: Record<string, string | number>) => string;
   changed: () => void;
   tailscaleActive: () => boolean;
   copyRow: (label: string, value: string, what: string, options: { id: string; privateValue?: boolean }) => HTMLElement;
@@ -39,8 +40,10 @@ export function createGeminiZrokEditor({ document, api, tr, changed, tailscaleAc
   const verify = $<HTMLButtonElement>('geminiZrokVerify');
   const check = $<HTMLButtonElement>('geminiZrokRefresh');
   const renew = $<HTMLButtonElement>('geminiZrokRenew');
+  const add = $<HTMLButtonElement>('geminiZrokAdd');
   const stop = $<HTMLButtonElement>('geminiZrokStop');
   const feedback = $('geminiZrokFeedback');
+  const accountsHint = $('geminiZrokAccounts');
   const details = $('geminiZrokDetails');
   const fields = $('geminiZrokCopy');
   const pin = $('geminiZrokApproval');
@@ -50,7 +53,7 @@ export function createGeminiZrokEditor({ document, api, tr, changed, tailscaleAc
   let loaded = false;
   let scope = '';
   let generation = 0;
-  let action: 'verify' | 'renew' | 'stop' | undefined;
+  let action: 'verify' | 'renew' | 'add' | 'stop' | undefined;
   let reading = false;
   let touched = false;
   let status: GeminiZrokStatus = { listening: false };
@@ -75,10 +78,17 @@ export function createGeminiZrokEditor({ document, api, tr, changed, tailscaleAc
     check.disabled = busy;
     renew.disabled = busy || !!status.resumePending;
     renew.hidden = !status.listening || locked;
+    const accounts = status.listening ? status.accounts : undefined;
+    add.disabled = busy || !!status.resumePending;
+    add.hidden = !accounts || locked || accounts.paired >= accounts.limit;
+    accountsHint.hidden = !accounts;
+    if (accounts) accountsHint.textContent = tr(accounts.paired >= accounts.limit
+      ? 'setup.geminiAccountsFull' : 'setup.geminiAccounts', { count: accounts.paired, limit: accounts.limit });
     stop.disabled = busy || !!status.resumePending;
     stop.hidden = !status.listening && !status.autoResume;
     check.hidden = !status.listening && !status.autoResume;
     const message = action === 'verify' ? 'setup.geminiZrokChecking' : action === 'renew' ? 'setup.geminiZrokRenewing'
+      : action === 'add' ? 'setup.geminiAddingAccount'
       : action === 'stop' ? 'setup.geminiZrokStopping'
       : notice ?? (status.unavailable ? 'setup.geminiZrokSettings'
         : locked ? 'setup.geminiZrokBusy'
@@ -98,7 +108,7 @@ export function createGeminiZrokEditor({ document, api, tr, changed, tailscaleAc
       issuer.value = next.saved.issuer;
       folder.value = [...folder.options].some(option => option.value === next.saved?.selectedRoot) ? next.saved.selectedRoot : '';
     }
-    if (!next.listening || next.paired && pin.childElementCount) clear();
+    if (!next.listening || next.paired && pin.childElementCount && !(next.accounts && next.accounts.pending > 0)) clear();
   }
 
   async function refresh() {
@@ -228,6 +238,32 @@ export function createGeminiZrokEditor({ document, api, tr, changed, tailscaleAc
     }
     if (!reply?.ok) {
       notice = 'setup.geminiZrokNotReady';
+      paint();
+      void refresh();
+      return;
+    }
+    showPair(reply.data, reply.data.setup.saved!);
+    await refresh();
+  });
+
+  add.addEventListener('click', async () => {
+    if (add.disabled || add.hidden || !panel.open) return;
+    const stamp = generation;
+    notice = undefined;
+    action = 'add';
+    clear();
+    paint();
+    const reply = await api.addGeminiZrokAccount().catch(() => null);
+    action = undefined;
+    if (stamp !== generation) {
+      clear();
+      paint();
+      void refresh();
+      return;
+    }
+    if (!reply?.ok) {
+      const error = reply?.error ?? '';
+      notice = Object.hasOwn(failures, error) ? failures[error] : 'setup.geminiZrokNotReady';
       paint();
       void refresh();
       return;

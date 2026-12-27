@@ -811,3 +811,40 @@ it('keeps the zrok verification action and its results inside the trusted main-f
     setGeminiCandidateSetup(null);
   }
 });
+
+it('adds another Gemini account only through the trusted main frame and reports the pairing limit', async () => {
+  const mainFrame = {};
+  const webContents = { send: vi.fn(), mainFrame };
+  currentWindow = { isDestroyed: () => false, webContents, setBackgroundColor: vi.fn() };
+  const event = { sender: webContents, senderFrame: mainFrame };
+  registerIpc(() => currentWindow as any);
+  const addZrok = handlers.get('gemini-zrok:add-account');
+  const begin = handlers.get('gemini-candidate:begin');
+  expect(addZrok).toBeTypeOf('function');
+  const route = { selectedRoot: 'repo', issuer: 'https://comgu-ipc-fixture.shares.zrok.io' };
+  const result = { mcpUrl: route.issuer + '/mcp', workspaceLabel: 'repo', clientId: 'second-id',
+    clientSecret: 'second-secret', pin: 'SECOND-PIN', reused: false,
+    setup: { saved: route, listening: true, paired: true, accounts: { paired: 1, pending: 1, limit: 8 } } };
+  const addZrokAccount = vi.fn().mockResolvedValueOnce(result)
+    .mockRejectedValueOnce(new Error('GEMINI_PAIRING_LIMIT'))
+    .mockRejectedValueOnce(new Error('private details'));
+  const beginSetup = vi.fn().mockResolvedValueOnce({ mcpUrl: route.issuer + '/mcp', workspaceLabel: 'repo',
+    clientId: 'second-id', clientSecret: 'second-secret', pin: 'SECOND-PIN' })
+    .mockRejectedValueOnce(new Error('GEMINI_PAIRING_LIMIT'));
+  setGeminiCandidateSetup({ status: vi.fn(), begin: beginSetup, addZrokAccount });
+  try {
+    for (const bad of [{ ...event, senderFrame: {} }, { ...event, sender: {} }]) {
+      await expect(addZrok!(bad, undefined)).resolves.toMatchObject({ ok: false });
+      await expect(begin!(bad, { add: true })).resolves.toMatchObject({ ok: false });
+    }
+    await expect(addZrok!(event, { add: true })).resolves.toEqual({ ok: false, error: 'GEMINI_PAIR_FAILED' });
+    await expect(addZrok!(event, undefined)).resolves.toEqual({ ok: true, data: result });
+    await expect(addZrok!(event, undefined)).resolves.toEqual({ ok: false, error: 'GEMINI_PAIRING_LIMIT' });
+    await expect(addZrok!(event, undefined)).resolves.toEqual({ ok: false, error: 'GEMINI_PAIR_FAILED' });
+    expect(addZrokAccount).toHaveBeenCalledTimes(3);
+    await expect(begin!(event, { add: true })).resolves.toMatchObject({ ok: true });
+    expect(beginSetup).toHaveBeenCalledExactlyOnceWith({ add: true });
+    await expect(begin!(event, { add: true })).resolves.toEqual({ ok: false, error: 'GEMINI_PAIRING_LIMIT' });
+    await expect(begin!(event, { add: false })).resolves.toEqual({ ok: false, error: 'GEMINI_PAIR_FAILED' });
+  } finally { setGeminiCandidateSetup(null); }
+});

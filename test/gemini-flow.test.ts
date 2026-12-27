@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test, vi } from 'vitest';
 import { defaultConfig, getConfig, initConfigPath, loadConfig, saveConfig, updateConfig } from '../src/main/config.js';
-import { createGeminiWorkspaceCore, geminiPairingPath, startGeminiConnection } from '../src/main/gemini-connection.js';
+import { createGeminiWorkspaceCore, geminiPairingDb, startGeminiConnection } from '../src/main/gemini-connection.js';
 import { loadGeminiSetup } from '../src/main/gemini-setup.js';
 import { lastRequestAt, startMcpServer } from '../src/main/mcp/server.js';
 // @ts-expect-error Standalone JavaScript gateway used by the Windows desktop app.
@@ -44,7 +44,8 @@ const fixtureStart: typeof startGeminiConnection = async options => {
     const gateway = await startDesktopCandidate({
       ...workspace, issuer: options.issuer, workspaceLabel: workspace.workspaceGrant.root.name,
       listenPort: options.port,
-      db: geminiPairingPath(options.profileDirectory, options.issuer, workspace.workspaceGrant.storageKey)
+      db: await geminiPairingDb(options.profileDirectory, options.issuer,
+        workspace.workspaceGrant.storageKey, workspace.legacyStorageKeys)
     });
     return {
       begin: gateway.begin, revoke: gateway.revoke, status: gateway.status,
@@ -266,7 +267,7 @@ test('same alias, two profiles: isolate first reads, multi-folder grants, restar
     const first = await open(a);
     try {
       const pair = await first.begin();
-      expect(await first.status?.()).toEqual({ paired: false, readSucceeded: false });
+      expect(await first.status?.()).toEqual({ paired: false, readSucceeded: false, accounts: { paired: 0, pending: 1, limit: 8 } });
       tokenA = await consent(first.base, pair, a.issuer);
       const listed = await (await first.rpc(tokenA, 'tools/list')).json();
       expect(toolNames(listed.result.tools)).toEqual(['read', 'view_image', 'find', 'apply_patch', 'files_patch_v1']);
@@ -274,9 +275,9 @@ test('same alias, two profiles: isolate first reads, multi-folder grants, restar
       expect(deniedJob.status).toBe(200);
       expect(await deniedJob.json()).toMatchObject({ error: { code: -32602 } });
       await noJobJournal(a.profileDirectory);
-      expect(await first.status?.()).toEqual({ paired: true, readSucceeded: false });
+      expect(await first.status?.()).toEqual({ paired: true, readSucceeded: false, accounts: { paired: 1, pending: 0, limit: 8 } });
       expect(await first.read(tokenA)).toContain('marker-first-projects');
-      expect(await first.status?.()).toEqual({ paired: true, readSucceeded: true });
+      expect(await first.status?.()).toEqual({ paired: true, readSucceeded: true, accounts: { paired: 1, pending: 0, limit: 8 } });
     } finally { await first.close(); }
 
     const second = await open(b);
@@ -297,7 +298,7 @@ test('same alias, two profiles: isolate first reads, multi-folder grants, restar
       await noJobJournal(b.profileDirectory);
       expect(await second.read(tokenB)).toBeNull();
       expect(await second.read(tokenB, 'other')).toBeNull();
-      expect(await second.status?.()).toEqual({ paired: true, readSucceeded: false });
+      expect(await second.status?.()).toEqual({ paired: true, readSucceeded: false, accounts: { paired: 1, pending: 0, limit: 8 } });
       expect(await second.read(tokenB, 'projects')).toContain('marker-second-projects');
       expect(await second.read(tokenB, 'extra')).toContain('marker-second-extra');
 
@@ -308,7 +309,7 @@ test('same alias, two profiles: isolate first reads, multi-folder grants, restar
       expect(await second.read(tokenB, 'extra')).toBeNull();
       expect(await second.read(tokenB, 'projects')).toContain('marker-second-projects');
       await second.revoke();
-      expect(await second.status?.()).toEqual({ paired: false, readSucceeded: false });
+      expect(await second.status?.()).toEqual({ paired: false, readSucceeded: false, accounts: { paired: 0, pending: 0, limit: 8 } });
       expect((await second.rpc(tokenB, 'tools/list')).status).toBe(401);
     } finally { await second.close(); }
 
@@ -317,7 +318,7 @@ test('same alias, two profiles: isolate first reads, multi-folder grants, restar
       const pair = await restarted.begin();
       expect(pair.reused).toBe(true);
       expect(Object.keys(pair).sort()).toEqual(['mcpUrl', 'reused', 'workspaceLabel']);
-      expect(await restarted.status?.()).toEqual({ paired: true, readSucceeded: false });
+      expect(await restarted.status?.()).toEqual({ paired: true, readSucceeded: false, accounts: { paired: 1, pending: 0, limit: 8 } });
       expect((await restarted.rpc(tokenB, 'tools/list')).status).toBe(401);
       expect(await restarted.read(tokenA)).toContain('marker-first-projects');
     } finally { await restarted.close(); }

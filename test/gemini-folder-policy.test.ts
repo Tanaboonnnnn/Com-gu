@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { defaultConfig, enabledRoots, getConfig, initConfigPath, loadConfig, saveConfig, updateConfig } from '../src/main/config.js';
-import { createGeminiWorkspaceCore, geminiPairingPath, revokeStoredGeminiPairing } from '../src/main/gemini-connection.js';
+import { createGeminiWorkspaceCore, geminiPairingDb, geminiPairingPath, revokeStoredGeminiPairing } from '../src/main/gemini-connection.js';
 import type { Root } from '../src/shared/types.js';
 
 let dir: string;
@@ -103,7 +103,9 @@ test('revoking a folder invalidates cached calls through off/on, without losing 
   expect((await core.callTool('read', { paths:['note.txt'] })).isError).toBe(true);
   expect(JSON.stringify(await core.callTool('read', { workspace:'docs', paths:['note.txt'] }))).toContain('docs original');
   expect((await core.listTools()).map((t: {name:string}) => t.name)).toEqual(['read', 'view_image', 'apply_patch', 'files_patch_v1', 'exec_command', 'write_stdin']);
-  expect((await pair()).workspaceGrant.storageKey).not.toBe(before);
+  // The pairing belongs to the primary folder, so the fresh pair keeps the same
+  // identity while the revoked folder's cached grant stays dead.
+  expect((await pair()).workspaceGrant.storageKey).toBe(before);
 });
 
 test('off/on revocation invalidates cached writes before fresh approval', async () => {
@@ -132,7 +134,63 @@ test('a revoked primary cannot be selected by a cached call; the other folder re
   expect((await core.callTool('files_patch_v1', edit('code'))).isError ?? false).toBe(false);
 });
 
-test('a stored disconnect only clears this profile, issuer and exact set, never creates a missing file', async () => {
+test('adding or removing another Gemini folder refreshes the served set without a new pairing identity', async () => {
+  await set('docs', 'edit');
+  const inner = await pair();
+  const { workspaceCore: core, workspaceGrant, refresh } = inner;
+  const before = workspaceGrant.storageKey;
+  expect(inner.workspaceNames).toEqual(['docs']);
+  expect((await core.callTool('read', { paths: ['note.txt'] })).isError ?? false).toBe(false);
+  await set('code', 'edit');
+  await refresh();
+  expect(inner.workspaceNames).toEqual(['docs', 'code']);
+  expect(workspaceGrant.storageKey).toBe(before);
+  expect(workspaceGrant.root.name).toBe('docs, code');
+  for (const tool of await core.listTools()) {
+    expect(tool.inputSchema.properties.workspace).toMatchObject({ enum: ['docs', 'code'] });
+  }
+  expect((await core.callTool('read', { paths: ['note.txt'] })).isError).toBe(true);
+  expect(JSON.stringify(await core.callTool('read', { workspace: 'code', paths: ['note.txt'] }))).toContain('code original');
+  expect((await core.callTool('files_patch_v1', edit('code'))).isError ?? false).toBe(false);
+  await set('code', 'off');
+  await refresh();
+  expect(inner.workspaceNames).toEqual(['docs']);
+  expect((await core.callTool('read', { workspace: 'code', paths: ['note.txt'] })).isError).toBe(true);
+  expect(JSON.stringify(await core.callTool('read', { paths: ['note.txt'] }))).toContain('docs original');
+});
+
+test('disabling the primary folder invalidates the connection even after it is re-enabled', async () => {
+  await set('docs', 'edit');
+  const { workspaceCore: core, unchanged, refresh } = await pair();
+  await set('docs', 'off');
+  expect(unchanged()).toBe(false);
+  await expect(refresh()).rejects.toThrow();
+  await set('docs', 'edit');
+  expect(unchanged()).toBe(false);
+  expect((await core.callTool('read', { paths: ['note.txt'] })).isError).toBe(true);
+});
+
+test('a legacy exact-set pairing file is migrated to the primary folder path', async () => {
+  await set('docs', 'edit');
+  await set('code', 'edit');
+  const { workspaceGrant, legacyStorageKeys } = await pair();
+  const issuer = 'https://issuer.example.test';
+  const legacyKey = legacyStorageKeys.find(key => key !== workspaceGrant.storageKey);
+  expect(legacyKey).toBeTruthy();
+  const legacyDb = geminiPairingPath(dir, issuer, legacyKey!);
+  const db = geminiPairingPath(dir, issuer, workspaceGrant.storageKey);
+  const original = { version: 1, issuer, redirect: null, pair: { tries: 0 } };
+  await writeFile(legacyDb, JSON.stringify(original));
+  expect(await geminiPairingDb(dir, issuer, workspaceGrant.storageKey, legacyStorageKeys)).toBe(db);
+  expect(JSON.parse(await readFile(db, 'utf8'))).toEqual(original);
+  await expect(readFile(legacyDb)).rejects.toMatchObject({ code: 'ENOENT' });
+  // An existing primary-folder pairing is never replaced by a legacy file.
+  await writeFile(legacyDb, JSON.stringify({ ...original, pair: { tries: 1 } }));
+  expect(await geminiPairingDb(dir, issuer, workspaceGrant.storageKey, legacyStorageKeys)).toBe(db);
+  expect(JSON.parse(await readFile(db, 'utf8'))).toEqual(original);
+});
+
+test('a stored disconnect only clears this profile, issuer and primary folder, never creates a missing file', async () => {
   await set('docs', 'edit', false);
   const options = { selectedRoot: 'docs', issuer: 'https://issuer.example.test', profileDirectory: dir };
   const { workspaceGrant } = await pair();
@@ -144,12 +202,16 @@ test('a stored disconnect only clears this profile, issuer and exact set, never 
   await expect(revokeStoredGeminiPairing({ ...options, profileDirectory: path.join(dir, 'private') })).rejects.toThrow();
   await revokeStoredGeminiPairing({ ...options, issuer: 'https://other.example.test' });
   expect(JSON.parse(await readFile(db, 'utf8'))).toEqual(original);
+  // The pairing belongs to the primary folder, so another Gemini folder shares it.
   await set('code', 'edit');
   await revokeStoredGeminiPairing(options);
-  expect(JSON.parse(await readFile(db, 'utf8'))).toEqual(original);
-  await set('code', 'off');
-  await revokeStoredGeminiPairing(options);
   expect(JSON.parse(await readFile(db, 'utf8'))).toEqual({ version: 1, issuer: options.issuer, redirect: null });
+  await writeFile(db, JSON.stringify(original));
+  // Disabling the primary folder removes the scope this disconnect would revoke.
+  await set('docs', 'off');
+  await expect(revokeStoredGeminiPairing(options)).rejects.toThrow();
+  expect(JSON.parse(await readFile(db, 'utf8'))).toEqual(original);
+  await set('docs', 'edit');
   const wrong = { ...original, issuer: 'https://other.example.test' };
   await writeFile(db, JSON.stringify(wrong));
   await expect(revokeStoredGeminiPairing(options)).rejects.toThrow();

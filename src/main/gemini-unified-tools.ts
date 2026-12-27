@@ -16,7 +16,7 @@ type Consent = {kind:'project'; root:string; task:Task};
 interface Options {
   driver(): DesktopDriver;
   confirm(value:Consent, signal?:AbortSignal): Promise<boolean>;
-  workspaceNames: readonly string[];
+  workspaceNames(): readonly string[];
   workspaceKey: string;
   workspace(name: string|undefined): Promise<Root>;
   caps(): Capabilities;
@@ -53,7 +53,6 @@ function object(x:unknown):x is Record<string,unknown>{
 /** Single Gemini-only scope. Host permissions and app pairing are the only gates; the
  * observe/computer tools are the same ones GPT's Desktop connector registers. */
 export function createGeminiUnifiedTools(options:Options){
-  let principal:string|undefined;
   let generation=0, closed=false, prompting=false, nextConsent=0;
   let registry:ReturnType<typeof createJobRegistry>|undefined;
   const windowDriver=options.driver;
@@ -63,13 +62,14 @@ export function createGeminiUnifiedTools(options:Options){
     privacyScreenshots:()=>options.privacyScreenshots()
   });
   let adapter=desktop();
-  const ids=new Map(options.workspaceNames.map(name=>[digest([options.workspaceKey,name]),name]));
-  const valid=async (auth:Auth)=>!closed&&auth.principal===principal&&options.writable()&&await auth.stillAuthorized();
+  const workspaceNames=()=>options.workspaceNames();
+  const ids=()=>new Map(workspaceNames().map(name=>[digest([options.workspaceKey,name]),name]));
+  const valid=async (auth:Auth)=>!closed&&options.writable()&&await auth.stillAuthorized();
   const allow=async (s:Scope)=> {
-    if(closed||s.principal!==principal||!options.writable()||!options.caps().command||!await options.principalCurrent(s.principal))return false;
-    const workspace=ids.get(s.grantId);
+    if(closed||!options.writable()||!options.caps().command||!await options.principalCurrent(s.principal))return false;
+    const workspace=ids().get(s.grantId);
     if(!workspace)return false;
-    try{await options.workspace(workspace);return !closed&&s.principal===principal&&options.writable()&&options.caps().command;}
+    try{await options.workspace(workspace);return !closed&&options.writable()&&options.caps().command;}
     catch{return false;}
   };
   async function confirm(x:Consent, current:()=>Promise<boolean>, signal?:AbortSignal){
@@ -81,9 +81,9 @@ export function createGeminiUnifiedTools(options:Options){
     }catch{return false;}
     finally{prompting=false;nextConsent=Date.now()+1500;}
   }
-  const jobSchemas = jobNames.map(name=>{
-    const multi=options.workspaceNames.length>1;
-    const properties={...scopeFields[name],...(multi?{workspace:{type:'string',enum:options.workspaceNames}}:{})};
+  const jobSchemas = () => jobNames.map(name=>{
+    const multi=workspaceNames().length>1;
+    const properties={...scopeFields[name],...(multi?{workspace:{type:'string',enum:workspaceNames()}}:{})};
     const write=name==='run_project_task'||name==='cancel_job';
     return {name,description:descriptions[name],inputSchema:{type:'object',properties,
       required:Object.keys(properties).filter(k=>k!=='cursor'),additionalProperties:false},
@@ -93,13 +93,13 @@ export function createGeminiUnifiedTools(options:Options){
     file:options.journal,authorize:allow,
     redact:(message:string)=>message==='Project task produced output (contents withheld).'?message:'[output withheld]',
     async approve({scope,spec,signal}:{scope:Scope;spec:{task:Task};signal:AbortSignal}){
-      const workspace=ids.get(scope.grantId);
+      const workspace=ids().get(scope.grantId);
       if(!workspace||!tasks.includes(spec.task)||!await allow(scope))return false;
       const root=await options.workspace(workspace);
       return confirm({kind:'project',root:root.name,task:spec.task},()=>allow(scope),signal);
     },
     async run({scope,spec,signal,onOutput}:{scope:Scope;spec:{task:Task};signal:AbortSignal;onOutput(chunk:string):void}){
-      const workspace=ids.get(scope.grantId);
+      const workspace=ids().get(scope.grantId);
       if(!workspace||!tasks.includes(spec.task)||!await allow(scope))throw new Error('JOB_DENIED');
       const root=await options.workspace(workspace);
       return options.runner({root:root.path,task:spec.task,scope,signal,authorize:allow,onOutput});
@@ -107,27 +107,26 @@ export function createGeminiUnifiedTools(options:Options){
   }));
   function revoke(){
     generation++;
-    principal=undefined;
     adapter.invalidate();
     adapter=desktop();
   }
   return {
     async listTools(){
       if(closed||!options.writable())return [];
-      const editable=options.caps().command?(await Promise.all(options.workspaceNames.map(async name=>{
+      const available=workspaceNames();
+      const editable=options.caps().command?(await Promise.all(available.map(async name=>{
         try{await options.workspace(name);return name;}catch{return null;}
       }))).filter((name):name is string=>name!==null):[];
       if(closed||!options.writable())return [];
       const visible=(await adapter.listTools()).filter(tool=>tool.name==='observe'||tool.name==='computer');
-      const jobs=editable.length&&options.caps().command?structuredClone(jobSchemas):[];
+      const jobs=editable.length&&options.caps().command?structuredClone(jobSchemas()):[];
       for(const tool of jobs){
-        if(options.workspaceNames.length>1)tool.inputSchema.properties.workspace={type:'string',enum:editable};
+        if(available.length>1)tool.inputSchema.properties.workspace={type:'string',enum:editable};
       }
       return [...visible,...jobs];
     },
     async callTool(name:string,args:unknown,auth:Auth){
       if(closed||!names.has(name)||!object(args)||!await auth.stillAuthorized())return fail('CAPABILITY_DENIED');
-      if(principal!==auth.principal){revoke();principal=auth.principal;}
       if(!await valid(auth))return fail('CAPABILITY_DENIED');
       if(name==='observe'||name==='computer'){
         const caps=options.caps();
@@ -136,12 +135,13 @@ export function createGeminiUnifiedTools(options:Options){
         if(!await valid(auth))return fail('CAPABILITY_DENIED');
         return adapter.callTool(name,args);
       }
-      const multi=options.workspaceNames.length>1;
+      const available=workspaceNames();
+      const multi=available.length>1;
       const fields=scopeFields[name]!;
       if(Object.keys(args).some(key=>!(Object.hasOwn(fields,key)||(multi&&key==='workspace')))||
           (multi&&typeof args.workspace!=='string'))return fail('INVALID_ARGUMENTS');
-      const selection=(multi?args.workspace:options.workspaceNames[0]) as string|undefined;
-      if(!selection||!options.workspaceNames.includes(selection))return fail('WORKSPACE_REQUIRED');
+      const selection=(multi?args.workspace:available[0]) as string|undefined;
+      if(!selection||!available.includes(selection))return fail('WORKSPACE_REQUIRED');
       const scope={principal:auth.principal,grantId:digest([options.workspaceKey,selection])};
       if(!await allow(scope))return fail('CAPABILITY_DENIED');
       if(name==='run_project_task'){

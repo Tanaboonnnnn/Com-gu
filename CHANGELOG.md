@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.3.0]
+
+- One Gemini route (Tailscale or zrok) now serves up to **8 Gemini accounts** at the same time. Each account is its own confidential OAuth client with its own Client ID, Client Secret, one-time pairing code, access token and refresh token; the first account stays in the original pairing fields so existing profiles keep their pairing after upgrade.
+- Setup gains **Add Gemini account** for both Tailscale and zrok: it arms another account without revoking the ones already paired, shows how many accounts are connected (N of 8), and refuses a ninth account with `GEMINI_PAIRING_LIMIT`. **Disconnect Gemini** and **Stop this zrok connection** still revoke every account on that route.
+- `observe`, `computer` and the project job tools work for several paired Gemini accounts side by side; each account's jobs stay scoped to that account.
+- Ticking or unticking Gemini on another folder now takes effect on an active Tailscale or zrok connection immediately: the folder joins or leaves Gemini's workspace list without re-verifying, re-pairing or restarting the route. The connection belongs to its primary folder (the one selected when the route was created); only disabling that primary folder still requires a new Verify. Existing pairings are migrated to the primary-folder key, so upgrading keeps the same OAuth client and tokens.
+- Lower idle memory and CPU: the renderer skips re-applying translations and repainting folder and permission lists when the pushed state has not changed.
+
 ## [4.2.0]
 
 - Tool parity: ChatGPT and Gemini now expose the same tools. Gemini gains `view_image`, `apply_patch`, `exec_command` and `write_stdin`, bounded by the same host permissions as ChatGPT Core. ChatGPT Core gains `files_patch_v1` and the project job tools `run_project_task`, `job_status`, `job_logs` and `cancel_job`.

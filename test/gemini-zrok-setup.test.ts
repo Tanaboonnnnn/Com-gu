@@ -1,4 +1,4 @@
-import { access, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -245,6 +245,43 @@ it('keeps OAuth/MCP admitted on capability narrowing but still rejects unapprove
   f.settings.capabilities.search = false;
   f.settings.roots[0]!.gemini = 'off';
   expect(isLive()).toBe(false);
+});
+
+it('keeps the zrok connection admitted when another Gemini folder is toggled, and resumes with a legacy exact-set digest', async t => {
+  const f = await fixture(t);
+  f.settings.roots.push({ name: 'extra', path: f.dir + '-extra', enabled: true, gemini: 'off' as 'off' | 'read' });
+  await f.setup.connectZrok(zrok);
+  const isLive = f.start.mock.calls[0]![0].stillAllowed!;
+  expect(isLive()).toBe(true);
+  f.settings.roots[1]!.gemini = 'read';
+  expect(isLive()).toBe(true);
+  expect((await f.setup.zrokStatus()).scopeChanged).toBeUndefined();
+  f.settings.roots[1]!.gemini = 'off';
+  expect(isLive()).toBe(true);
+  f.settings.roots[0]!.gemini = 'off';
+  expect(isLive()).toBe(false);
+});
+
+it('accepts a legacy exact-set resume digest once', async t => {
+  const f = await fixture(t);
+  await f.setup.connectZrok(zrok);
+  const intent = JSON.parse(await readFile(f.resumeFile, 'utf8'));
+  const workspace = JSON.stringify(f.settings.roots.map(r => [r.name, r.path, r.gemini, undefined, undefined]));
+  const ids = JSON.stringify(await Promise.all(f.settings.roots.map(async root => {
+    const canonical = await realpath(root.path);
+    const info = await stat(canonical, { bigint: true });
+    return [canonical, String(info.dev), String(info.ino), String(info.birthtimeNs)];
+  })));
+  const legacy = createHash('sha256').update(JSON.stringify([workspace, ids])).digest('hex');
+  expect(intent.scope).not.toBe(legacy);
+  await writeFile(f.resumeFile, JSON.stringify({ ...intent, scope: legacy }));
+  await f.setup.close();
+  const restarted = f.newSetup();
+  t.onTestFinished(() => restarted.close());
+  f.status.mockResolvedValue({ paired: true, readSucceeded: false });
+  await restarted.restoreZrok();
+  expect(f.start).toHaveBeenCalledTimes(2);
+  expect((await restarted.zrokStatus())).toMatchObject({ saved: zrok, listening: true, paired: true });
 });
 
 it('does not restore a legacy record with ambiguous Stop history, or a route explicitly stopped in this release', async t => {

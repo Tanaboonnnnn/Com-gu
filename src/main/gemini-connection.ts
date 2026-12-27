@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstat } from 'node:fs/promises';
+import { lstat, readdir, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { effectiveCapabilities, getConfig, mcpCredentialDirectory, onConfigCommitted } from './config.js';
@@ -64,15 +64,34 @@ function scope(selectedRoot: string) {
   }));
 }
 
+type ScopeEntry = ReturnType<typeof scope>[number];
+type Pin = { grant: Grant; entry: ScopeEntry };
+
+const pinIdentity = (entry: ScopeEntry) =>
+  JSON.stringify([entry.name, entry.path, entry.mode, entry.grantId, entry.editId]);
+
+/** The exact-set key older builds used for the pairing database filename. */
+function legacyStorageKey(pins: readonly Pin[], entries: readonly ScopeEntry[]) {
+  return pins.length === 1 && entries[0]!.mode === undefined ? pins[0]!.grant.storageKey :
+    createHash('sha256').update(JSON.stringify(pins.map((pin, i) =>
+      [pin.grant.storageKey, entries[i]!.mode, entries[i]!.grantId, entries[i]!.editId]))).digest('hex');
+}
+
 /** One trusted local approval, one immutable grant per exact folder, never a common ancestor. */
-async function pinScope(selectedRoot: string) {
+async function pinScope(selectedRoot: string, existing: readonly Pin[] = []) {
   const profile = mcpCredentialDirectory();
   const initial = scope(selectedRoot);
   if (!initial.length) throw denied();
+  const primary = initial[0]!;
+  // Adding or removing another Gemini folder refreshes the served set; only the
+  // primary folder (the route's own selection) can invalidate this listener.
   const unchanged = () => profile === mcpCredentialDirectory() &&
-    JSON.stringify(scope(selectedRoot)) === JSON.stringify(initial);
-  const pins = await Promise.all(initial.map(async original => {
+    JSON.stringify(scope(selectedRoot)[0] ?? null) === JSON.stringify(primary);
+  const pins: Pin[] = await Promise.all(initial.map(async original => {
     const { name, path: configured } = original;
+    const identity = pinIdentity(original);
+    const reused = existing.find(pin => pinIdentity(pin.entry) === identity);
+    if (reused) return reused;
     const grant: Grant = await approveWorkspace({
       selection: name,
       getState() {
@@ -86,26 +105,21 @@ async function pinScope(selectedRoot: string) {
         return { roots: [{ name, path: configured }], allowedTools: liveTools() };
       }
     });
-    return grant;
+    return { grant, entry: original };
   }));
   // Recheck after every directory identity has resolved. A partially approved set
   // must not become a listener even if the other directories remain valid.
-  if (!unchanged() || pins.some((grant, i) => pins.some((other, j) =>
-    i !== j && isContained(grant.root.path, other.root.path)))) throw denied();
-  // Preserve the existing database key only for the unchanged legacy selection.
-  const storageKey = pins.length === 1 && initial[0]!.mode === undefined ? pins[0]!.storageKey :
-    createHash('sha256').update(JSON.stringify(pins.map((pin, i) =>
-      [pin.storageKey, initial[i]!.mode, initial[i]!.grantId, initial[i]!.editId]))).digest('hex');
-  function invalidateChangedLegacyRoots() {
-    const current = scope(selectedRoot);
-    for (const [i, original] of initial.entries()) {
-      if (original.mode === undefined && (profile !== mcpCredentialDirectory() ||
-          !current.some(root => root.name === original.name && root.path === original.path && root.mode === undefined))) {
-        pins[i]!.invalidate();
-      }
-    }
-  }
-  return { pins, storageKey, unchanged, invalidateChangedLegacyRoots };
+  if (!unchanged() || pins.some((a, i) => pins.some((b, j) =>
+    i !== j && isContained(a.grant.root.path, b.grant.root.path)))) throw denied();
+  // The pairing belongs to the primary folder and issuer, so adding or removing
+  // another Gemini folder keeps the same OAuth client and tokens.
+  const storageKey = pins[0]!.grant.storageKey;
+  // Older builds bound the pairing file to the exact folder set (or to the
+  // primary folder's grant generation). Keep those keys only to migrate.
+  const legacyStorageKeys = [...new Set([
+    legacyStorageKey(pins, initial), legacyStorageKey([pins[0]!], [initial[0]!])
+  ])].filter(key => key !== storageKey);
+  return { pins, entries: initial, storageKey, legacyStorageKeys, unchanged };
 }
 
 function scopedCore(workspaceGrant: Grant) {
@@ -130,27 +144,38 @@ type Tool = { name: string; inputSchema: { properties: Record<string, unknown>; 
 
 /** Internal file tools only. No listener, route, or OAuth authority is created here. */
 export async function createGeminiWorkspaceCore(selectedRoot: string) {
-  const { pins, storageKey, unchanged, invalidateChangedLegacyRoots } = await pinScope(selectedRoot);
-  const primary = pins[0]!;
-  const multi = pins.length > 1;
-  const grants = new Map(pins.map(pin => [pin.root.name, pin]));
+  const profile = mcpCredentialDirectory();
+  let state = await pinScope(selectedRoot);
+  let closed = false;
+  const originalPrimary = JSON.stringify(state.entries[0]);
+  const unchanged = () => profile === mcpCredentialDirectory() &&
+    JSON.stringify(scope(selectedRoot)[0] ?? null) === originalPrimary;
   const cores = new Map<Grant, ReturnType<typeof scopedCore>>();
   const session = (pin: Grant) => {
     if (!cores.has(pin)) cores.set(pin, scopedCore(pin));
     return cores.get(pin)!.session;
   };
+  const primary = () => state.pins[0]!.grant;
+  const multi = () => state.pins.length > 1;
+  const grants = () => new Map(state.pins.map(pin => [pin.grant.root.name, pin.grant]));
   function choose(workspace: unknown) {
-    if (workspace === undefined && !multi) return primary;
-    return typeof workspace === 'string' ? grants.get(workspace) : undefined;
+    if (workspace === undefined && !multi()) return primary();
+    return typeof workspace === 'string' ? grants().get(workspace) : undefined;
   }
-  async function permissions() {
-    return Promise.all(pins.map(async pin => ({ name: pin.root.name, tools: await pin.allowedTools() })));
-  }
-  const levels = (await permissions()).map(({ name, tools }) => name + ': ' + tools.join(', ')).join('; ');
+  const permissionsOf = (pins: readonly Pin[]) =>
+    Promise.all(pins.map(async pin => ({ name: pin.grant.root.name, tools: await pin.grant.allowedTools() })));
+  const permissions = () => permissionsOf(state.pins);
+  const levelsOf = async (pins: readonly Pin[]) =>
+    (await permissionsOf(pins)).map(({ name, tools }) => name + ': ' + tools.join(', ')).join('; ');
+  let levels = await levelsOf(state.pins);
   if (!unchanged()) throw denied();
   const workspaceGrant = {
-    ...primary, storageKey, levels,
-    root: multi ? { name: Array.from(grants.keys()).join(', '), path: '' } : primary.root,
+    get root() {
+      return multi() ? { name: state.pins.map(pin => pin.grant.root.name).join(', '), path: '' } : primary().root;
+    },
+    get configuredPath() { return primary().configuredPath; },
+    get storageKey() { return state.storageKey; },
+    get levels() { return levels; },
     async allowedTools() {
       return [...new Set((await permissions()).flatMap(item => item.tools))];
     },
@@ -159,7 +184,9 @@ export async function createGeminiWorkspaceCore(selectedRoot: string) {
       if (!pin) throw denied();
       return pin.requireTool(name);
     },
-    invalidate() { for (const pin of pins) pin.invalidate(); }
+    async requireWorkspace() { return primary().requireWorkspace(); },
+    assertStillEnabled(name: string) { primary().assertStillEnabled(name); },
+    invalidate() { for (const pin of state.pins) pin.grant.invalidate(); }
   };
   const workspaceCore = {
     async listTools() {
@@ -167,11 +194,11 @@ export async function createGeminiWorkspaceCore(selectedRoot: string) {
       if (!allowed.some(item => item.tools.length)) return [];
       // Only the tool schemas are common; never forward a call to a default root
       // when a multi-folder client omitted its selector, even after revocation.
-      const schemas: Tool[] = await session(primary).listTools();
+      const schemas: Tool[] = await session(primary()).listTools();
       return schemas.flatMap(tool => {
         const names = allowed.filter(item => item.tools.includes(tool.name)).map(item => item.name);
         if (!names.length) return [];
-        if (!multi) return [tool];
+        if (!multi()) return [tool];
         const schema = tool.inputSchema;
         return [{ ...tool, inputSchema: {
           ...schema, required: [...(schema.required ?? []), 'workspace'],
@@ -190,15 +217,66 @@ export async function createGeminiWorkspaceCore(selectedRoot: string) {
       return session(pin).callTool(name, input);
     }
   };
+  async function runRefresh() {
+    if (closed) return;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const previous = state;
+      const before = JSON.stringify(scope(selectedRoot));
+      if (before === '[]') {
+        for (const pin of previous.pins) pin.grant.invalidate();
+        throw denied();
+      }
+      let next: Awaited<ReturnType<typeof pinScope>>;
+      try {
+        next = await pinScope(selectedRoot, previous.pins);
+      } catch (error) {
+        if (JSON.stringify(scope(selectedRoot)) !== before) continue;
+        for (const pin of previous.pins) pin.grant.invalidate();
+        throw error;
+      }
+      const fresh = next.pins.filter(pin => !previous.pins.includes(pin));
+      if (closed || JSON.stringify(next.entries[0] ?? null) !== originalPrimary) {
+        for (const pin of [...previous.pins, ...fresh]) pin.grant.invalidate();
+        if (closed) return;
+        throw denied();
+      }
+      if (JSON.stringify(scope(selectedRoot)) !== JSON.stringify(next.entries)) {
+        for (const pin of fresh) pin.grant.invalidate();
+        continue;
+      }
+      for (const pin of previous.pins) {
+        if (!next.pins.includes(pin)) pin.grant.invalidate();
+      }
+      for (const [pin, core] of cores) {
+        if (!next.pins.some(item => item.grant === pin)) {
+          cores.delete(pin);
+          void core.close().catch(() => undefined);
+        }
+      }
+      levels = await levelsOf(next.pins);
+      state = next;
+      return;
+    }
+    for (const pin of state.pins) pin.grant.invalidate();
+    throw denied();
+  }
+  let queue: Promise<void> = Promise.resolve();
+  function refresh(): Promise<void> {
+    const run = queue.then(runRefresh);
+    queue = run.catch(() => undefined);
+    return run;
+  }
   return {
-    workspaceCore, workspaceGrant, unchanged, invalidateChangedLegacyRoots,
-    workspaceNames: [...grants.keys()],
+    workspaceCore, workspaceGrant, unchanged, refresh,
+    get workspaceNames() { return state.pins.map(pin => pin.grant.root.name); },
+    get legacyStorageKeys() { return state.legacyStorageKeys; },
     async requireExtensionWorkspace(name: string | undefined) {
       const pin=choose(name);
       if(!pin||!unchanged())throw denied();
       return pin.requireWorkspace();
     },
     async close() {
+      closed = true;
       workspaceGrant.invalidate();
       await Promise.all([...cores.values()].map(core => core.close()));
     }
@@ -210,24 +288,66 @@ export function geminiPairingPath(profileDirectory: string, issuer: string, stor
     .update(JSON.stringify([issuer, storageKey])).digest('hex') + '.json');
 }
 
-/** Revoke a dormant pair only in this profile and exact current workspace set. */
+async function existingPairingFile(file: string) {
+  const stat = await lstat(file).catch(error => {
+    if (error.code === 'ENOENT') return undefined;
+    throw denied();
+  });
+  if (!stat) return undefined;
+  if (!stat.isFile() || stat.nlink !== 1) throw denied();
+  return file;
+}
+
+/** Older builds left one pairing file per folder set. The newest resumable one is the last pair. */
+async function pairingCandidates(profileDirectory: string, issuer: string) {
+  const names = await readdir(profileDirectory).catch(() => [] as string[]);
+  const found: { file: string; mtime: number }[] = [];
+  for (const name of names) {
+    if (!/^gemini-[0-9a-f]{64}\.json$/.test(name)) continue;
+    const file = path.join(profileDirectory, name);
+    const stat = await lstat(file).catch(() => undefined);
+    if (!stat?.isFile() || stat.nlink !== 1) continue;
+    const pairing = await createPairing({ db: file, issuer, acceptRedirect: () => false });
+    if (await pairing.canResume().catch(() => false)) found.push({ file, mtime: stat.mtimeMs });
+  }
+  return found.sort((a, b) => b.mtime - a.mtime).map(item => item.file);
+}
+
+/** Find the pairing for this primary folder, including legacy exact-set files. */
+async function storedGeminiPairingPath(profileDirectory: string, issuer: string, storageKey: string, legacyStorageKeys: readonly string[]) {
+  const db = geminiPairingPath(profileDirectory, issuer, storageKey);
+  if (await existingPairingFile(db)) return db;
+  for (const legacyKey of legacyStorageKeys) {
+    const legacy = await existingPairingFile(geminiPairingPath(profileDirectory, issuer, legacyKey));
+    if (legacy) return legacy;
+  }
+  return (await pairingCandidates(profileDirectory, issuer))[0];
+}
+
+/** Resolve the pairing database, migrating a legacy exact-set file to the primary folder. */
+export async function geminiPairingDb(profileDirectory: string, issuer: string, storageKey: string, legacyStorageKeys: readonly string[] = []) {
+  const db = geminiPairingPath(profileDirectory, issuer, storageKey);
+  if (await lstat(db).catch(() => undefined)) return db;
+  const legacy = await storedGeminiPairingPath(profileDirectory, issuer, storageKey, legacyStorageKeys);
+  if (!legacy) return db;
+  await rename(legacy, db).catch(() => undefined);
+  return db;
+}
+
+/** Revoke a dormant pair only in this profile and primary folder. */
 export async function revokeStoredGeminiPairing(options: Omit<Options, 'port'>) {
   if (options.profileDirectory !== mcpCredentialDirectory()) throw denied();
-  const { storageKey, unchanged, pins } = await pinScope(options.selectedRoot);
+  const { storageKey, legacyStorageKeys, unchanged, pins } = await pinScope(options.selectedRoot);
   try {
     const issuer = options.issuer;
-    const db = geminiPairingPath(options.profileDirectory, issuer, storageKey);
-    const stat = await lstat(db).catch(error => {
-      if (error.code !== 'ENOENT') throw denied();
-    });
-    if (!stat) return;
-    if (!stat.isFile() || stat.nlink !== 1) throw denied();
+    const db = await storedGeminiPairingPath(options.profileDirectory, issuer, storageKey, legacyStorageKeys);
+    if (!db) return;
     const pairing = await createPairing({ db, issuer, acceptRedirect: () => false });
     // canResume reads and validates the issuer and pairing format, without arming.
     await pairing.canResume();
     if (!unchanged()) throw denied();
     await pairing.revoke();
-  } finally { pins.forEach(pin => pin.invalidate()); }
+  } finally { pins.forEach(pin => pin.grant.invalidate()); }
 }
 
 // Local main-process entry point only. Selection must come from explicit local UI
@@ -246,7 +366,9 @@ export async function startGeminiConnection(options: Options) {
   }
   const workspace = await createGeminiWorkspaceCore(options.selectedRoot);
   const { workspaceGrant, workspaceCore } = workspace;
-  const db = geminiPairingPath(options.profileDirectory, options.issuer, workspaceGrant.storageKey);
+  const db = await geminiPairingDb(options.profileDirectory, options.issuer,
+    workspaceGrant.storageKey, workspace.legacyStorageKeys);
+  const workspaceKey = workspaceGrant.storageKey;
   let currentPrincipal: ((principal: string) => boolean) | undefined;
   const startedReadOnly = getConfig().readOnly;
   let activeScope = true;
@@ -259,8 +381,8 @@ export async function startGeminiConnection(options: Options) {
   }
   const extensions = createGeminiUnifiedTools({
     driver: windowsDesktopDriver,
-    workspaceNames: workspace.workspaceNames,
-    workspaceKey: workspaceGrant.storageKey,
+    workspaceNames: () => workspace.workspaceNames,
+    workspaceKey,
     workspace: workspace.requireExtensionWorkspace,
     caps: () => effectiveCapabilities(getConfig()),
     privacyScreenshots: () => getConfig().ui.privacyScreenshots,
@@ -280,21 +402,28 @@ export async function startGeminiConnection(options: Options) {
     }
   });
   const stopWatching = onConfigCommitted(() => {
-    // A root invalidation is irreversible for this listener, including legacy
-    // profiles with no persisted grant ID. Observe the commit even if the
-    // remote client made no call between disable and restore.
-    workspace.invalidateChangedLegacyRoots();
+    // The primary folder owns this listener: disabling it is irreversible, even
+    // if no remote call happened between disable and restore. Other Gemini
+    // folders can be added or removed while it runs, so refresh the served set.
     if (!scopeStillActive() || getConfig().readOnly) {
+      workspaceGrant.invalidate();
       activeExtensions = false;
       void extensions.close().catch(() => undefined);
+      return;
     }
+    void workspace.refresh().catch(() => {
+      workspaceGrant.invalidate();
+      activeScope = false;
+      activeExtensions = false;
+      void extensions.close().catch(() => undefined);
+    });
   });
   try {
     const candidate = await startDesktopCandidate({
       issuer: options.issuer,
-      // Pairing belongs to this exact workspace and issuer, not another HTTPS route.
+      // Pairing belongs to this primary folder and issuer, not another HTTPS route.
       db,
-      workspaceLabel: workspaceGrant.root.name,
+      workspaceLabel: () => workspaceGrant.root.name,
       listenPort: options.port,
       onWorkspaceActivity: (message: string) => logInfo('Gemini ' + message),
       workspaceCore, workspaceGrant, extendedTools: extensions,
@@ -312,13 +441,13 @@ export async function startGeminiConnection(options: Options) {
             scopeStillActive() && await candidate.canResume() && scopeStillActive();
         } : undefined
       } as {
-        status?: () => Promise<{ paired: boolean; readSucceeded: boolean }>;
+        status?: () => Promise<{ paired: boolean; readSucceeded: boolean; accounts?: { paired: number; pending: number; limit: number } }>;
         proveZrok?: (stillCurrent: () => Promise<boolean>) => Promise<void>;
         canResume?: () => Promise<boolean>;
       }),
-      async begin() {
+      async begin(options?: { add?: boolean }) {
         if (!scopeStillActive()) throw new Error('GEMINI_CANDIDATE_NOT_READY');
-        const result = await candidate.begin();
+        const result = await candidate.begin(options);
         if (!scopeStillActive()) throw new Error('GEMINI_CANDIDATE_NOT_READY');
         return result;
       },

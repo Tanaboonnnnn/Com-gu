@@ -256,17 +256,18 @@ type LocalGeminiSetup = {
   saveRoute?: (route: GeminiRouteInput) => Promise<GeminiSetupStatus>;
   connectDraft?: (route: GeminiRouteInput) => Promise<LocalGeminiPairing & { setup: GeminiSetupStatus }>;
   disconnect?: () => Promise<void>;
-  begin: () => Promise<LocalGeminiPairing>;
+  begin: (options?: { add?: boolean }) => Promise<LocalGeminiPairing>;
   zrokStatus?: () => Promise<GeminiZrokStatus>;
   connectZrok?: (route: GeminiZrokInput) => Promise<LocalGeminiPairing & { setup: GeminiZrokStatus }>;
   renewZrokPairing?: () => Promise<LocalGeminiPairing & { setup: GeminiZrokStatus }>;
+  addZrokAccount?: () => Promise<LocalGeminiPairing & { setup: GeminiZrokStatus }>;
   stopZrok?: () => Promise<void>;
 };
 function safeGeminiPairError(error: unknown): Error {
   // Filesystem, OAuth and listener errors may contain private details.
   const code = error instanceof Error ? error.message : '';
   if (['GEMINI_ROUTE_INVALID', 'GEMINI_ROUTE_NOT_READY', 'GEMINI_EXTERNAL_FUNNEL', 'GEMINI_PATH_UNCERTAIN',
-    'GEMINI_CANCELLED', 'GEMINI_ZROK_BUSY'].includes(code))
+    'GEMINI_CANCELLED', 'GEMINI_ZROK_BUSY', 'GEMINI_PAIRING_LIMIT'].includes(code))
     return new Error(code);
   return new Error(code === 'Gemini connection was not approved' ? 'GEMINI_CANCELLED' : 'GEMINI_PAIR_FAILED');
 }
@@ -634,8 +635,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
     }
   }, geminiSender);
   handle('gemini-candidate:begin', async payload => {
-    if (payload !== undefined || !geminiCandidateSetup) throw new Error('GEMINI_PAIR_FAILED');
-    try { return await geminiCandidateSetup.begin(); }
+    const options = z.object({ add: z.literal(true) }).strict().optional().safeParse(payload);
+    if (!options.success || !geminiCandidateSetup) throw new Error('GEMINI_PAIR_FAILED');
+    try { return options.data ? await geminiCandidateSetup.begin(options.data) : await geminiCandidateSetup.begin(); }
     catch (error) { throw safeGeminiPairError(error); }
   }, geminiSender);
   handle('gemini-candidate:connect-draft', async payload => {
@@ -669,6 +671,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
   handle('gemini-zrok:renew', async payload => {
     if (payload !== undefined || !geminiCandidateSetup?.renewZrokPairing) throw new Error('GEMINI_PAIR_FAILED');
     try { return await geminiCandidateSetup.renewZrokPairing(); }
+    catch (error) { throw safeGeminiPairError(error); }
+  }, geminiSender);
+  handle('gemini-zrok:add-account', async payload => {
+    if (payload !== undefined || !geminiCandidateSetup?.addZrokAccount) throw new Error('GEMINI_PAIR_FAILED');
+    try { return await geminiCandidateSetup.addZrokAccount(); }
     catch (error) { throw safeGeminiPairError(error); }
   }, geminiSender);
   handle('gemini-zrok:stop', async payload => {
