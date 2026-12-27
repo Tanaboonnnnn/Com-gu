@@ -89,6 +89,9 @@ pub struct HostedZrokStatus {
     pub saved_ready: bool,
     pub saved_route: bool,
     pub startup_approved: bool,
+    /// Explicit owner startup-verification consent exists for this exact
+    /// route, scope and capabilities, either active or retained across Stop.
+    pub startup_consent: bool,
     pub proof_ready: bool,
     pub paired: bool,
     pub resumable: bool,
@@ -161,8 +164,8 @@ mod platform {
         RunningGateway,
         crypto::hex,
         issuer::{
-            encode_zrok_resume_stopped, parse_zrok_resume, parse_zrok_route, route_identity,
-            scope_digest,
+            encode_zrok_resume_stopped, encode_zrok_resume_stopped_with_consent, parse_zrok_resume,
+            parse_zrok_route, route_identity, scope_digest,
         },
     };
     #[cfg(windows)]
@@ -170,7 +173,9 @@ mod platform {
     use comgu_profile::ProfileLease;
     #[cfg(windows)]
     use comgu_profile::{HeldZrokRecordStore, HostedZrokRecord};
-    use comgu_tunnel::{LoopbackTarget, ZROK_LOOPBACK_PORT, ZrokResumeIntent, ZrokSavedRoute};
+    use comgu_tunnel::{
+        LoopbackTarget, ZROK_LOOPBACK_PORT, ZrokResumeIntent, ZrokResumeRecord, ZrokSavedRoute,
+    };
     #[cfg(target_os = "linux")]
     use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
     #[cfg(target_os = "linux")]
@@ -204,6 +209,22 @@ mod platform {
                 .transpose()
                 .map_err(|_| Fault::UnsafeState)
         }
+        fn bound_for(
+            route_bytes: &[u8],
+            route: &ZrokSavedRoute,
+            record: &ZrokResumeRecord,
+            issuer: &str,
+            root: &str,
+            scope: &str,
+            caps: u8,
+        ) -> bool {
+            route.canonical_issuer() == issuer
+                && route.selected_root() == root
+                && record.route() == route
+                && hex(record.route_identity()) == route_identity(route_bytes)
+                && hex(record.scope()) == scope_digest(scope)
+                && record.capabilities() == caps
+        }
         fn active_for(&self, issuer: &str, root: &str, scope: &str, caps: u8) -> bool {
             let (Some(route_bytes), Some(intent_bytes)) = (&self.route, &self.intent) else {
                 return false;
@@ -214,16 +235,30 @@ mod platform {
             ) else {
                 return false;
             };
-            route.canonical_issuer() == issuer
-                && route.selected_root() == root
-                && intent.route() == &route
-                && hex(intent.route_identity()) == route_identity(route_bytes)
-                && hex(intent.scope()) == scope_digest(scope)
-                && intent.capabilities() == caps
+            Self::bound_for(route_bytes, &route, &intent, issuer, root, scope, caps)
         }
         fn startup_approved(&self) -> bool {
             matches!(self.intent.as_deref().map(parse_zrok_resume),
                 Some(Ok(ZrokResumeIntent::Active(record))) if record.startup_proof())
+        }
+        fn startup_consent_for(&self, issuer: &str, root: &str, scope: &str, caps: u8) -> bool {
+            let (Some(route_bytes), Some(intent_bytes)) = (&self.route, &self.intent) else {
+                return false;
+            };
+            let (Ok(route), Ok(intent)) = (
+                parse_zrok_route(route_bytes),
+                parse_zrok_resume(intent_bytes),
+            ) else {
+                return false;
+            };
+            let record = match intent {
+                ZrokResumeIntent::Active(record) | ZrokResumeIntent::StoppedWithConsent(record) => {
+                    record
+                }
+                ZrokResumeIntent::Stopped => return false,
+            };
+            record.startup_proof()
+                && Self::bound_for(route_bytes, &route, &record, issuer, root, scope, caps)
         }
         fn validate(&self) -> Result<(), Fault> {
             self.parsed_route()?;
@@ -231,6 +266,18 @@ mod platform {
                 parse_zrok_resume(bytes).map_err(|_| Fault::UnsafeState)?;
             }
             Ok(())
+        }
+    }
+
+    fn stopped_intent_bytes(intent: Option<&[u8]>) -> Vec<u8> {
+        match intent.map(parse_zrok_resume) {
+            Some(Ok(ZrokResumeIntent::Active(record))) if record.startup_proof() => {
+                encode_zrok_resume_stopped_with_consent(&record)
+            }
+            Some(Ok(ZrokResumeIntent::StoppedWithConsent(record))) => {
+                encode_zrok_resume_stopped_with_consent(&record)
+            }
+            _ => encode_zrok_resume_stopped(),
         }
     }
 
@@ -393,14 +440,17 @@ mod platform {
             Ok(snapshot)
         }
         fn stop_intent(&self) -> Result<(), Fault> {
-            self.snapshot()?;
-            write_owner_zrok_state(&self.path().join(INTENT), &encode_zrok_resume_stopped())
+            let before = self.snapshot()?;
+            let bytes = stopped_intent_bytes(before.intent.as_deref());
+            write_owner_zrok_state(&self.path().join(INTENT), &bytes)
                 .map_err(|_| Fault::Persistence)?;
             self.fd.sync_all().map_err(|_| Fault::Persistence)?;
             let snapshot = self.snapshot()?;
             if !matches!(
                 snapshot.intent.as_deref().map(parse_zrok_resume),
-                Some(Ok(ZrokResumeIntent::Stopped))
+                Some(Ok(
+                    ZrokResumeIntent::Stopped | ZrokResumeIntent::StoppedWithConsent(_)
+                ))
             ) {
                 return Err(Fault::Persistence);
             }
@@ -471,17 +521,16 @@ mod platform {
         }
         fn stop_intent(&self) -> Result<(), Fault> {
             let before = self.snapshot()?;
+            let bytes = stopped_intent_bytes(before.intent.as_deref());
             self.records
-                .write(
-                    HostedZrokRecord::Resume,
-                    before.intent.as_deref(),
-                    &encode_zrok_resume_stopped(),
-                )
+                .write(HostedZrokRecord::Resume, before.intent.as_deref(), &bytes)
                 .map_err(|_| Fault::Persistence)?;
             self.sync()?;
             if !matches!(
                 self.snapshot()?.intent.as_deref().map(parse_zrok_resume),
-                Some(Ok(ZrokResumeIntent::Stopped))
+                Some(Ok(
+                    ZrokResumeIntent::Stopped | ZrokResumeIntent::StoppedWithConsent(_)
+                ))
             ) {
                 return Err(Fault::Persistence);
             }
@@ -930,6 +979,13 @@ mod platform {
                         self.inner.caps,
                     );
                 status.startup_approved = status.saved_ready && snapshot.startup_approved();
+                status.startup_consent = status.saved_route
+                    && snapshot.startup_consent_for(
+                        route.canonical_issuer(),
+                        route.selected_root(),
+                        &self.scope(),
+                        self.inner.caps,
+                    );
             }
             status.retry_wait = status.saved_ready
                 && slot.is_none()
@@ -1015,8 +1071,12 @@ mod platform {
             let (Some(route_bytes), Some(intent_bytes)) = (&saved.route, &saved.intent) else {
                 return Ok(StartupClass::Skipped("route_missing"));
             };
-            let Ok(ZrokResumeIntent::Active(intent)) = parse_zrok_resume(intent_bytes) else {
-                return Ok(StartupClass::Skipped("consent_off"));
+            let intent = match parse_zrok_resume(intent_bytes) {
+                Ok(ZrokResumeIntent::Active(intent)) => intent,
+                Ok(ZrokResumeIntent::Stopped | ZrokResumeIntent::StoppedWithConsent(_)) => {
+                    return Ok(StartupClass::Skipped("stopped"));
+                }
+                Err(_) => return Ok(StartupClass::Skipped("consent_off")),
             };
             if !intent.startup_proof() {
                 return Ok(StartupClass::Skipped("consent_off"));
@@ -1067,7 +1127,7 @@ mod platform {
                         "Gemini connector pairing was revoked because the Gemini grant changed — re-pair",
                     ),
                 ),
-                "consent_off" => self.set_status(
+                "consent_off" | "stopped" => self.set_status(
                     ConnectionStatus::stopped("saved route is not running — verify again"),
                     self.current_gateway(),
                 ),
@@ -1940,7 +2000,7 @@ mod platform {
                     .intent
                     .as_deref()
                     .map(parse_zrok_resume),
-                Some(Ok(ZrokResumeIntent::Stopped))
+                Some(Ok(ZrokResumeIntent::StoppedWithConsent(record))) if record.startup_proof()
             ));
         }
 
@@ -2269,6 +2329,121 @@ mod platform {
             );
             assert_eq!(states.gateway, ConnectionStatus::not_configured());
             assert!(!restarted.shutdown());
+        }
+
+        #[test]
+        fn stop_retains_startup_consent_only_for_the_same_bound_route_and_scope() {
+            let _fixture = HOSTED_INGRESS_FIXTURE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let profile = Scratch::new();
+            let workspace = Scratch::new();
+            let extra = Scratch::new();
+            let settings = settings(&profile.0, &workspace.0);
+            let lease = Arc::new(ProfileLease::try_acquire(&profile.0).unwrap());
+            let issuer = "https://owner.shares.zrok.io";
+            let prove = |gateway: &RunningGateway, current: Arc<dyn Fn() -> bool + Send + Sync>| {
+                assert!(current());
+                let challenge = gateway.zrok_begin_proof().unwrap();
+                assert_eq!(
+                    local_get(gateway, &challenge.path)
+                        .split_once("\r\n\r\n")
+                        .unwrap()
+                        .1,
+                    challenge.response
+                );
+                gateway.zrok_complete_proof(true).unwrap();
+                Ok(())
+            };
+            // One-shot verification never becomes startup consent, even after Stop.
+            let one_shot = owner(&profile.0, &lease, &settings);
+            one_shot
+                .connect_checked(issuer, "docs", false, Restart::Fresh, || true, prove)
+                .unwrap();
+            assert!(!one_shot.status().startup_consent);
+            one_shot.stop().unwrap();
+            assert!(!one_shot.status().startup_consent);
+            let area = Area::open(&profile.0, &lease, false).unwrap().unwrap();
+            assert!(matches!(
+                area.snapshot()
+                    .unwrap()
+                    .intent
+                    .as_deref()
+                    .map(parse_zrok_resume),
+                Some(Ok(ZrokResumeIntent::Stopped))
+            ));
+            assert!(!one_shot.shutdown());
+            drop(one_shot);
+
+            // Explicit startup consent survives Stop for the same route/scope/caps,
+            // but Stop still suppresses automatic startup.
+            let opted_in = owner(&profile.0, &lease, &settings);
+            opted_in
+                .connect_checked(issuer, "docs", true, Restart::Fresh, || true, prove)
+                .unwrap();
+            assert!(opted_in.status().startup_approved && opted_in.status().startup_consent);
+            opted_in.stop().unwrap();
+            let stopped = opted_in.status();
+            assert!(stopped.saved_route && !stopped.saved_ready);
+            assert!(!stopped.startup_approved && stopped.startup_consent);
+            let area = Area::open(&profile.0, &lease, false).unwrap().unwrap();
+            assert!(matches!(
+                area.snapshot()
+                    .unwrap()
+                    .intent
+                    .as_deref()
+                    .map(parse_zrok_resume),
+                Some(Ok(ZrokResumeIntent::StoppedWithConsent(record))) if record.startup_proof()
+            ));
+            // Stop is idempotent for the retained consent.
+            opted_in.stop().unwrap();
+            assert!(opted_in.status().startup_consent);
+            assert!(!opted_in.shutdown());
+            drop(opted_in);
+
+            let restarted = owner(&profile.0, &lease, &settings);
+            assert!(restarted.status().startup_consent);
+            assert!(restarted.restart_candidate().unwrap().is_none());
+            restarted.schedule_startup_proof_with(prove);
+            assert!(restarted.inner.restart_cancel.lock().unwrap().is_none());
+            let log = std::fs::read_to_string(profile.0.join("core.log")).unwrap();
+            assert!(log.contains("zrok_startup_skipped reason=stopped"), "{log}");
+            // A later explicit Verify for the same route/scope/caps reuses the
+            // retained consent and writes schema 2 active again.
+            restarted
+                .connect_checked(issuer, "docs", true, Restart::Fresh, || true, prove)
+                .unwrap();
+            assert!(restarted.status().startup_approved && restarted.status().startup_consent);
+            let area = Area::open(&profile.0, &lease, false).unwrap().unwrap();
+            assert!(matches!(
+                area.snapshot()
+                    .unwrap()
+                    .intent
+                    .as_deref()
+                    .map(parse_zrok_resume),
+                Some(Ok(ZrokResumeIntent::Active(record))) if record.startup_proof()
+            ));
+            restarted.stop().unwrap();
+            assert!(restarted.status().startup_consent);
+            assert!(!restarted.shutdown());
+            drop(restarted);
+
+            // A changed grant scope invalidates the retained consent: the owner
+            // must explicitly opt in again for the new scope.
+            let json = serde_json::json!({"version":1, "read_only":false,
+                "approved_roots":[
+                    {"alias":"docs","path":workspace.0,"chatgpt":true},
+                    {"alias":"more","path":extra.0,"chatgpt":true}
+                ],"connections":{"gemini_gateway":false,"tailscale":false,"zrok2":false,"openai_tunnel":false}});
+            let settings_path = profile.0.join("settings.json");
+            std::fs::write(&settings_path, serde_json::to_vec(&json).unwrap()).unwrap();
+            std::fs::set_permissions(&settings_path, std::fs::Permissions::from_mode(0o600))
+                .unwrap();
+            let changed_settings = Settings::load(&profile.0).unwrap();
+            let changed = owner(&profile.0, &lease, &changed_settings);
+            assert!(!changed.status().startup_consent);
+            assert!(changed.restart_candidate().unwrap().is_none());
+            assert!(!changed.shutdown());
         }
 
         #[test]

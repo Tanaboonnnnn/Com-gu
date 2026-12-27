@@ -596,6 +596,40 @@ pub fn encode_zrok_resume_stopped() -> Vec<u8> {
     .unwrap_or_default()
 }
 
+/// Stopped intent that retains the owner's explicit startup-verification
+/// consent for the exact bound route, scope and capabilities. It never starts
+/// a route by itself; a later explicit Verify may reuse it.
+pub fn encode_zrok_resume_stopped_with_consent(record: &ZrokResumeRecord) -> Vec<u8> {
+    if !record.startup_proof() {
+        return encode_zrok_resume_stopped();
+    }
+    #[derive(Serialize)]
+    struct Raw<'a> {
+        schema: u8,
+        active: bool,
+        #[serde(rename = "verifyOnStartup")]
+        startup_proof: bool,
+        issuer: &'a str,
+        #[serde(rename = "selectedRoot")]
+        selected_root: &'a str,
+        #[serde(rename = "routeIdentity")]
+        route_identity: String,
+        scope: String,
+        capabilities: u8,
+    }
+    serde_json::to_vec(&Raw {
+        schema: 2,
+        active: false,
+        startup_proof: true,
+        issuer: record.route().canonical_issuer(),
+        selected_root: record.route().selected_root(),
+        route_identity: crate::crypto::hex(record.route_identity()),
+        scope: crate::crypto::hex(record.scope()),
+        capabilities: record.capabilities(),
+    })
+    .unwrap_or_default()
+}
+
 /// Opaque route-file identity used by the zrok2 resume record.
 #[must_use]
 pub fn route_identity(route_bytes: &[u8]) -> String {
@@ -848,7 +882,7 @@ mod tests {
         let opt_in_bytes = encode_zrok_resume_active(&opted_in);
         assert_eq!(
             parse_zrok_resume(&opt_in_bytes),
-            Ok(ZrokResumeIntent::Active(opted_in))
+            Ok(ZrokResumeIntent::Active(opted_in.clone()))
         );
         let opt_in_json = String::from_utf8(opt_in_bytes).unwrap();
         for wrong in [
@@ -865,13 +899,24 @@ mod tests {
                 assert_eq!(parsed.capabilities(), 3);
                 assert_eq!(crate::crypto::hex(parsed.route_identity()), identity);
             }
-            ZrokResumeIntent::Stopped => panic!("expected active intent"),
+            ZrokResumeIntent::Stopped | ZrokResumeIntent::StoppedWithConsent(_) => {
+                panic!("expected active intent")
+            }
         }
         let stopped = encode_zrok_resume_stopped();
         assert!(matches!(
             parse_zrok_resume(&stopped).unwrap(),
             ZrokResumeIntent::Stopped
         ));
+        let stopped_with_consent = encode_zrok_resume_stopped_with_consent(&opted_in);
+        assert_eq!(
+            parse_zrok_resume(&stopped_with_consent),
+            Ok(ZrokResumeIntent::StoppedWithConsent(opted_in.clone()))
+        );
+        assert_eq!(
+            encode_zrok_resume_stopped_with_consent(&record),
+            encode_zrok_resume_stopped()
+        );
     }
 
     #[test]

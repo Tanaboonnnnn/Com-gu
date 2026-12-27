@@ -725,6 +725,23 @@ test('saved zrok address can be verified from Connect Gemini without retyping or
   assert.match(d.querySelector('#native-zrok').textContent,/not currently proven/);
 });
 
+test('stopped zrok route keeps the startup-verification choice visible for the same saved route', async t => {
+  const hosted={available:true,saved_route:true,startup_approved:false,startup_consent:true,saved_ready:false,proof_ready:false,
+    paired:false,resumable:false,busy:false};
+  const {d,calls}=await setup(t,false,false,{responses:{
+    folder_list:()=>({roots:[{alias:'work',path:'/work',chatgpt:true}],hosted_zrok:hosted}),
+    connect_hosted_zrok:()=>false,
+  }});
+  d.querySelector('nav [data-page=connections]').click();await settle();
+  chooseRoute(d,'zrok2');await settle();
+  assert.equal(d.querySelector('#native-zrok input[name=resumeOnStartup]').checked,true);
+  assert.ok(d.querySelector('#native-zrok [data-focus=hosted-zrok-resume]'));
+  d.querySelector('#geminiPair').click();await settle();
+  const requests=calls.filter(c=>c.command==='connect_hosted_zrok');
+  assert.equal(requests.length,1);
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[0].args)),{issuer:'',selectedRoot:''});
+});
+
 test('hosted zrok2 owner UI cannot widen a selected Gemini root or invent readiness when unavailable', async t => {
   const status={available:false,saved_ready:false,proof_ready:false,paired:false,resumable:false};
   const roots=[{alias:'one',path:'/fixture/one',chatgpt:true}];

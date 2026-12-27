@@ -319,9 +319,13 @@ fn hex_nibble(byte: u8) -> Option<u8> {
 
 /// Saved resume intent: explicit Stop or an active record. A missing or
 /// legacy intent is represented by the caller as `None`, never as Start.
+/// `StoppedWithConsent` is an explicit Stop that retains the owner's prior
+/// startup-verification consent for the exact bound route, scope and
+/// capabilities; it never starts a route by itself.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ZrokResumeIntent {
     Stopped,
+    StoppedWithConsent(ZrokResumeRecord),
     Active(ZrokResumeRecord),
 }
 
@@ -356,7 +360,7 @@ impl ZrokResumeIntent {
             .map_err(|_| ZrokRecordError::Malformed)?;
         if !matches!(
             (raw.schema, raw.startup_proof, raw.active),
-            (1, None, _) | (2, Some(true), true)
+            (1, None, _) | (2, Some(true), _)
         ) {
             return Err(ZrokRecordError::UnsupportedShape);
         }
@@ -365,7 +369,7 @@ impl ZrokResumeIntent {
             || raw.route_identity.is_some()
             || raw.scope.is_some()
             || raw.capabilities.is_some();
-        if !raw.active {
+        if !raw.active && raw.schema == 1 {
             return if extra {
                 Err(ZrokRecordError::UnsupportedShape)
             } else {
@@ -388,14 +392,18 @@ impl ZrokResumeIntent {
         else {
             return Err(ZrokRecordError::UnsupportedShape);
         };
-        ZrokResumeRecord::parse(
+        let record = ZrokResumeRecord::parse(
             &issuer,
             &selected_root,
             &route_identity,
             &scope,
             capabilities,
-        )
-        .map(|record| Self::Active(record.with_startup_proof(raw.schema == 2)))
+        )?;
+        if raw.active {
+            Ok(Self::Active(record.with_startup_proof(raw.schema == 2)))
+        } else {
+            Ok(Self::StoppedWithConsent(record.with_startup_proof(true)))
+        }
     }
 }
 

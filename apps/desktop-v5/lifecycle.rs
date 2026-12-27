@@ -1444,7 +1444,7 @@ pub async fn folder_list(
             // client id prefix and timestamps. Recheck the in-process
             // incarnation after the status snapshot.
             lifecycle.hosted_zrok_current(&marker, false).then(|| {
-                serde_json::json!({"available":status.available, "busy":status.busy, "retry_wait":status.retry_wait, "saved_ready":status.saved_ready,"saved_route":status.saved_route,"startup_approved":status.startup_approved,
+                serde_json::json!({"available":status.available, "busy":status.busy, "retry_wait":status.retry_wait, "saved_ready":status.saved_ready,"saved_route":status.saved_route,"startup_approved":status.startup_approved,"startup_consent":status.startup_consent,
                     "proof_ready":status.proof_ready, "paired":status.paired, "resumable":status.resumable,
                     "accounts":accounts, "max_accounts":comgu_core_runtime::MAX_ACCOUNTS})
             })
@@ -2177,13 +2177,13 @@ pub async fn connect_hosted_zrok(
             let scope = owner
                 .confirmation_scope(&issuer, &root)
                 .map_err(hosted_zrok_error)?;
-            Ok::<_, String>((issuer, root, scope, owner.status().startup_approved))
+            Ok::<_, String>((issuer, root, scope, owner.status().startup_consent))
         })
         .await
         .map_err(|_| "Could not validate reserved route.".to_owned())??;
     let resume_on_startup = resume_on_startup.unwrap_or(saved && prior_auto);
     let persistence = if resume_on_startup {
-        "Also permit fresh verification after each ComGu start for this exact share, primary folder and unchanged grants. If the share is temporarily unreachable ComGu may retry with backoff, then at most hourly, with up to 30 days of retry delays per Core launch. Only successful proof reopens OAuth for existing authorized clients. Stop revokes this permission."
+        "Also permit fresh verification after each ComGu start for this exact share, primary folder and unchanged grants. If the share is temporarily unreachable ComGu may retry with backoff, then at most hourly, with up to 30 days of retry delays per Core launch. Only successful proof reopens OAuth for existing authorized clients. Stop closes the local route and suppresses the next startup; your next Verify for the same route and grants can reuse this permission."
     } else {
         "This verification is for this Core run only. ComGu will not automatically reopen the route next time."
     };
@@ -2237,7 +2237,7 @@ pub async fn stop_hosted_zrok(
     let (marker, _) = lifecycle.hosted_zrok_session()?;
     if !hosted_zrok_dialog(window, lifecycle.clone(), Arc::clone(&marker),
         "Stop hosted zrok2 Gemini route",
-        "Stop ComGu's local OAuth listener and persist its stopped intent? This does not stop or release your external zrok share.".into(),
+        "Stop ComGu's local OAuth listener and persist its stopped intent? This does not stop or release your external zrok share. Your startup-verification preference is kept for the next Verify of the same route and grants.".into(),
         OwnerDialogKind::Confirm, false).await? {
         return Ok(false);
     }

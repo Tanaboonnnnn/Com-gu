@@ -279,7 +279,7 @@
       'route.zrokHostedRoot': 'Primary Gemini workspace',
       'route.zrokHostedIssuer': 'Your existing HTTPS Reserved Name issuer',
       'route.zrokHostedRootNeeded': 'Share at least one folder with Gemini on Home before verifying this connection.',
-      'route.zrokHostedNote': 'Prepare your existing reserved .shares.zrok.io HTTPS share to forward to loopback HTTP address 127.0.0.1, port 43829, using your own zrok setup. Confirm once in ComGu to verify this exact address; choose whether to reconnect it on startup. Stop withdraws consent. No zrok password is required.',
+      'route.zrokHostedNote': 'Prepare your existing reserved .shares.zrok.io HTTPS share to forward to loopback HTTP address 127.0.0.1, port 43829, using your own zrok setup. Confirm once in ComGu to verify this exact address; choose whether to reconnect it on startup. Stop closes the local route and suppresses the next startup; your next Verify for the same route and grants can reuse that startup choice. No zrok password is required.',
       'route.zrokHostedVerify': 'Verify existing Reserved Name…',
       'route.zrokHostedUnverified': 'The hosted route is not currently proven. Verification is required before OAuth.',
       'route.zrokHostedProven': 'The current public route proof succeeded. Gemini OAuth and actual client access are separate.',
@@ -737,7 +737,7 @@
       'route.zrokHostedRoot': 'โฟลเดอร์หลักของ Gemini',
       'route.zrokHostedIssuer': 'HTTPS Reserved Name ของคุณที่มีอยู่แล้ว',
       'route.zrokHostedRootNeeded': 'เลือกแชร์อย่างน้อยหนึ่งโฟลเดอร์กับ Gemini ที่หน้าแรกก่อนยืนยันการเชื่อมต่อ',
-      'route.zrokHostedNote': 'ตั้งค่า share HTTPS .shares.zrok.io เดิมของคุณให้ส่งต่อผ่าน HTTP ไปยัง 127.0.0.1 พอร์ต 43829 ในเครื่อง ผ่าน zrok ที่คุณจัดการเอง ยืนยันที่หน้าต่างของ ComGu เพื่อตรวจที่อยู่นี้และเลือกว่าจะให้เชื่อมต่ออีกครั้งเมื่อเริ่มระบบหรือไม่ กดหยุดเพื่อถอนการอนุญาต ไม่ต้องใช้รหัสผ่าน zrok',
+      'route.zrokHostedNote': 'ตั้งค่า share HTTPS .shares.zrok.io เดิมของคุณให้ส่งต่อผ่าน HTTP ไปยัง 127.0.0.1 พอร์ต 43829 ในเครื่อง ผ่าน zrok ที่คุณจัดการเอง ยืนยันที่หน้าต่างของ ComGu เพื่อตรวจที่อยู่นี้และเลือกว่าจะให้เชื่อมต่ออีกครั้งเมื่อเริ่มระบบหรือไม่ การหยุดจะปิดเส้นทางในเครื่องและระงับการเริ่มครั้งถัดไป แต่การยืนยันครั้งต่อไปสำหรับเส้นทางและสิทธิ์เดิมสามารถใช้ตัวเลือกเดิมต่อได้ ไม่ต้องใช้รหัสผ่าน zrok',
       'route.zrokHostedVerify': 'ตรวจ Reserved Name ที่มีอยู่แล้ว…',
       'route.zrokHostedUnverified': 'เส้นทาง hosted ยังไม่ได้รับการยืนยันในขณะนี้ ต้องตรวจก่อนเริ่ม OAuth',
       'route.zrokHostedProven': 'ตรวจเส้นทางสาธารณะปัจจุบันสำเร็จแล้ว การจับคู่ OAuth และการใช้ Gemini จริงเป็นคนละขั้นตอน',
@@ -2354,7 +2354,7 @@
     // New setup: show persistence prominently and let the owner opt out. The
     // native confirmation is still required. Never turn an old manual route
     // into a persistent route just by rendering/reopening this form.
-    resume.defaultChecked = status.saved_route === true ? status.startup_approved === true : !status.saved_ready;
+    resume.defaultChecked = status.saved_route === true ? (status.startup_approved === true || status.startup_consent === true) : !status.saved_ready;
     resume.checked = resume.defaultChecked;
     const resumeLabel = document.createElement('label');
     resumeLabel.append(resume, ' ', t('route.zrokResume'));
