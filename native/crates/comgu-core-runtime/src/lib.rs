@@ -581,10 +581,16 @@ impl CoreRuntime {
             }
         }
 
+        let mut exec_config = config.exec.clone();
+        if exec_config.confinement == comgu_exec::ConfinementMode::Default
+            && exec_config.confinement_scope.is_none()
+        {
+            exec_config.confinement_scope = Some(config.profile.clone());
+        }
         let exec = match ExecManager::from_shared_profile_lease(
             Arc::clone(&roots),
             Arc::clone(&lease),
-            config.exec.clone(),
+            exec_config,
         ) {
             Ok(exec) => {
                 let log_sink = log.clone();

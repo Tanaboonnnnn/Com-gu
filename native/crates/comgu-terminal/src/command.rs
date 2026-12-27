@@ -130,6 +130,7 @@ pub struct CommandSpec {
     env: Vec<(OsString, OsString)>,
     size: TerminalSize,
     confinement: Option<ConfinementPolicy>,
+    confinement_scope: Option<PathBuf>,
 }
 
 impl CommandSpec {
@@ -162,6 +163,7 @@ impl CommandSpec {
             env: Vec::new(),
             size: TerminalSize::default(),
             confinement: None,
+            confinement_scope: None,
         })
     }
 
@@ -192,6 +194,16 @@ impl CommandSpec {
         self
     }
 
+    /// Associates the confinement policy with a profile-scoped capability
+    /// identity. On Windows the engine reuses the profile's stable capability
+    /// SID instead of granting and revoking a fresh SID per session. Callers
+    /// that pass an explicit narrower policy should leave the scope unset so
+    /// its grants stay per-session.
+    pub fn with_confinement_scope(mut self, scope: impl Into<PathBuf>) -> Self {
+        self.confinement_scope = Some(scope.into());
+        self
+    }
+
     pub fn program(&self) -> &Path {
         &self.program
     }
@@ -214,6 +226,10 @@ impl CommandSpec {
 
     pub fn confinement(&self) -> Option<&ConfinementPolicy> {
         self.confinement.as_ref()
+    }
+
+    pub fn confinement_scope(&self) -> Option<&Path> {
+        self.confinement_scope.as_deref()
     }
 }
 

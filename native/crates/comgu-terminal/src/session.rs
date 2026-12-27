@@ -343,6 +343,7 @@ impl<'lease> TerminalEngine<'lease> {
             env: EnvPolicy::child_environment(std::env::vars_os(), cfg!(windows), spec.env()),
             size,
             confinement: spec.confinement().cloned(),
+            confinement_scope: spec.confinement_scope().map(|path| path.to_path_buf()),
         };
         let (platform, reader) = PlatformSession::spawn(request)?;
         let platform = Arc::new(platform);

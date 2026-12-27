@@ -18,14 +18,19 @@
 //! Platform backends:
 //!
 //! - **Windows**: a write-restricted token created with `CreateRestrictedToken`
-//!   (privileges stripped; a per-instance capability SID, Everyone and the
-//!   logon SID in the restricting list; the capability and logon SIDs in the
-//!   token default DACL) plus a Job Object carrying process and memory limits,
-//!   UI restrictions and kill-on-close. Write roots receive an inheritable ACE
-//!   for the capability SID while the confinement is alive. Enforced:
-//!   write-root filesystem confinement, process count, memory, privilege
-//!   stripping, UI restrictions. Not enforced: read-root confinement (reads
-//!   follow the caller's token) and network denial.
+//!   (privileges stripped; a capability SID, Everyone and the logon SID in the
+//!   restricting list; the capability and logon SIDs in the token default
+//!   DACL) plus a Job Object carrying process and memory limits, UI
+//!   restrictions and kill-on-close. Write roots receive an inheritable ACE
+//!   for the capability SID. `PreparedConfinement::prepare_scoped` uses a
+//!   stable per-profile capability SID stored in the private profile
+//!   directory, grants each write root once and reuses the grant across
+//!   sessions; `reconcile_write_roots` revokes grants for roots that are no
+//!   longer approved. `PreparedConfinement::prepare` keeps the per-session
+//!   capability SID and revokes on drop. Enforced: write-root filesystem
+//!   confinement, process count, memory, privilege stripping, UI restrictions.
+//!   Not enforced: read-root confinement (reads follow the caller's token) and
+//!   network denial.
 //! - **Linux**: Landlock filesystem rules (read and write roots, plus the
 //!   confined process's own `/proc/self` directory added in the child before
 //!   enforcement) plus a seccomp-BPF filter (network socket families and
@@ -39,7 +44,9 @@
 mod platform;
 mod policy;
 
-pub use platform::{ConfinementError, Enforcement, Platform, PreparedConfinement};
+pub use platform::{
+    ConfinementError, Enforcement, Platform, PreparedConfinement, reconcile_write_roots,
+};
 pub use policy::{
     ConfinementPolicy, DEFAULT_MAX_MEMORY_BYTES, DEFAULT_MAX_PROCESSES, MAX_MEMORY_BYTES,
     MAX_PROCESSES, MAX_ROOT_BYTES, MAX_ROOTS, MIN_MEMORY_BYTES, MIN_PROCESSES, NetworkPolicy,

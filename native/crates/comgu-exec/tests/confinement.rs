@@ -394,3 +394,83 @@ fn default_confinement_runs_common_shell_commands() {
     }
     confined.shutdown();
 }
+
+#[cfg(windows)]
+#[test]
+fn scoped_confinement_reuses_the_profile_capability_sid() {
+    let scratch = Scratch::new("confinement-scoped");
+    let root = scratch.dir("project");
+    let scope = scratch.dir("scope");
+    let roots = Arc::new(ApprovedRoots::new());
+    roots.add_root("project", &root).unwrap();
+    let fixture = fixture_in(&root);
+    let confined = manager(
+        Arc::clone(&roots),
+        ExecConfig::default().with_confinement_scope(&scope),
+    );
+    let first = root.join("first.txt");
+    let response = confined
+        .exec_command(&json!({
+            "cmd": command(&fixture, &format!("write {} ok", quote_if_needed(&first.display().to_string()))),
+            "shell": shell_name(),
+            "workdir": "/project",
+        }))
+        .unwrap();
+    assert_eq!(response.structured["exit_code"], 0, "{}", response.text);
+    assert_eq!(response.structured["confinement"], "enforced");
+    assert_eq!(fs::read_to_string(&first).unwrap(), "ok");
+    let state_path = scope.join("confinement-capability-v1");
+    let state = fs::read_to_string(&state_path).expect("capability state");
+    let sid_line = state
+        .lines()
+        .find(|line| line.starts_with("sid "))
+        .expect("sid line");
+    let sid_values: Vec<u32> = sid_line
+        .split_whitespace()
+        .skip(1)
+        .map(|value| u32::from_str_radix(value, 16).expect("hex sid"))
+        .collect();
+    assert_eq!(sid_values.len(), 3);
+    let sid = format!(
+        "S-1-0-{}-{}-{}",
+        sid_values[0], sid_values[1], sid_values[2]
+    );
+    let acl = String::from_utf8_lossy(
+        &std::process::Command::new("icacls")
+            .arg(&root)
+            .output()
+            .expect("run icacls")
+            .stdout,
+    )
+    .into_owned();
+    assert_eq!(acl.matches(&sid).count(), 1, "{acl}");
+    let second = root.join("second.txt");
+    let response = confined
+        .exec_command(&json!({
+            "cmd": command(&fixture, &format!("write {} ok", quote_if_needed(&second.display().to_string()))),
+            "shell": shell_name(),
+            "workdir": "/project",
+        }))
+        .unwrap();
+    assert_eq!(response.structured["exit_code"], 0, "{}", response.text);
+    assert_eq!(fs::read_to_string(&second).unwrap(), "ok");
+    assert_eq!(
+        fs::read_to_string(&state_path).unwrap(),
+        state,
+        "capability state must be stable across sessions"
+    );
+    let acl = String::from_utf8_lossy(
+        &std::process::Command::new("icacls")
+            .arg(&root)
+            .output()
+            .expect("run icacls")
+            .stdout,
+    )
+    .into_owned();
+    assert_eq!(
+        acl.matches(&sid).count(),
+        1,
+        "second session must not duplicate the ACE: {acl}"
+    );
+    confined.shutdown();
+}

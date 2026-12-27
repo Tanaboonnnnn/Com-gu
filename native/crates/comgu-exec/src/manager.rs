@@ -30,7 +30,7 @@ use crate::text::{
     status_response,
 };
 use comgu_confinement::ConfinementPolicy;
-use comgu_files::{ApprovedRoots, OWNER_AUTHORITY_REVOKED, OwnerAuthority};
+use comgu_files::{ApprovedRoots, OWNER_AUTHORITY_REVOKED, OwnerAuthority, RootAuthority};
 use comgu_jobs::model::MAX_TIMEOUT_MS;
 use comgu_jobs::{EffectClass, JobCompletion, JobRuntime, SubmitRequest};
 use comgu_profile::ProfileLease;
@@ -81,6 +81,7 @@ pub struct ExecConfig {
     pub output_limit: usize,
     pub post_exit_grace_ms: u64,
     pub confinement: ConfinementMode,
+    pub confinement_scope: Option<PathBuf>,
 }
 
 impl Default for ExecConfig {
@@ -90,6 +91,7 @@ impl Default for ExecConfig {
             output_limit: OUTPUT_LIMIT_BYTES,
             post_exit_grace_ms: POST_EXIT_GRACE_MS,
             confinement: ConfinementMode::Default,
+            confinement_scope: None,
         }
     }
 }
@@ -99,6 +101,17 @@ impl ExecConfig {
     /// policy must be enforceable: a preparation failure refuses the spawn.
     pub fn with_confinement(mut self, policy: ConfinementPolicy) -> Self {
         self.confinement = ConfinementMode::Policy(policy);
+        self
+    }
+
+    /// Associates the default confinement policy with a profile-scoped
+    /// capability identity. On Windows the profile's stable capability SID is
+    /// granted once per write root and reused across sessions instead of being
+    /// granted and revoked per session. Explicit `with_confinement` policies
+    /// keep the per-session capability SID so a narrower policy is not widened
+    /// by grants shared across sessions.
+    pub fn with_confinement_scope(mut self, scope: impl Into<PathBuf>) -> Self {
+        self.confinement_scope = Some(scope.into());
         self
     }
 
@@ -573,11 +586,40 @@ impl ExecManager {
             }
         }
         let env = build_child_env();
-        let spec = build_shell_spec(&prepared.spawn_argv, &workdir, &env)
+        let confinement_scope = if self.config.confinement == ConfinementMode::Default {
+            self.config.confinement_scope.as_ref()
+        } else {
+            None
+        };
+        let mut spec = build_shell_spec(&prepared.spawn_argv, &workdir, &env)
             .map_err(|error| format!("exec_command failed: {error}"))?;
+        if let Some(scope) = confinement_scope {
+            spec = spec.with_confinement_scope(scope.clone());
+        }
         let program = spec.program().to_path_buf();
         let plan = plan_command(spec, &self.config.confinement, &workdir.roots, &program)
             .map_err(|error| format!("exec_command failed: {error}"))?;
+        if let Some(scope) = confinement_scope
+            && let Some(policy) = plan.spec.confinement()
+        {
+            if !authority.as_ref().is_none_or(|current| current()) {
+                return Err(OWNER_AUTHORITY_REVOKED.to_owned());
+            }
+            let snapshot = self.roots.snapshot();
+            let approved: Vec<PathBuf> = snapshot
+                .aliases()
+                .iter()
+                .filter_map(|alias| snapshot.root_path(alias).map(Path::to_path_buf))
+                .collect();
+            if comgu_confinement::reconcile_write_roots(scope, &approved, policy.write_roots())
+                .is_err()
+            {
+                log_confinement_unavailable(self.event_log.as_ref());
+                return Err(
+                    "exec_command failed: the confinement policy could not be enforced".to_owned(),
+                );
+            }
+        }
         let yield_ms = clamp_exec_yield(args.yield_time_ms);
         let start = Instant::now();
         let entry = self.start_session(

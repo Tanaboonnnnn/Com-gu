@@ -99,9 +99,14 @@ impl PlatformSession {
     pub(crate) fn spawn(
         request: SpawnRequest,
     ) -> Result<(Self, Box<dyn Read + Send>), TerminalError> {
-        let prepared = match &request.confinement {
-            Some(policy) => Some(PreparedConfinement::prepare(policy).map_err(confinement_error)?),
-            None => None,
+        let prepared = match (&request.confinement, &request.confinement_scope) {
+            (Some(policy), Some(scope)) => Some(
+                PreparedConfinement::prepare_scoped(policy, scope).map_err(confinement_error)?,
+            ),
+            (Some(policy), None) => {
+                Some(PreparedConfinement::prepare(policy).map_err(confinement_error)?)
+            }
+            (None, _) => None,
         };
         let (in_read, in_write) = create_pipe()?;
         let (out_read, out_write) = create_pipe()?;
