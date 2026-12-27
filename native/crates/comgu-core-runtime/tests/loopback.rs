@@ -199,11 +199,12 @@ fn loopback_core_serves_tools_read_exec_and_activity_then_shuts_down_bounded() {
                 .iter()
                 .all(|surface| surface.tools.is_empty())
         );
+        // Core, Desktop and Gemini share the same configured command grant.
         assert!(
             tools
                 .surfaces
                 .iter()
-                .all(|surface| surface.capabilities.command == (surface.surface != "gemini"))
+                .all(|surface| surface.capabilities.command)
         );
         assert!(
             tools

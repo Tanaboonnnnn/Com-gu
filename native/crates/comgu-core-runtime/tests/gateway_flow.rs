@@ -1434,9 +1434,7 @@ fn oauth_revoke_mid_forward_withholds_core_tool_results() {
                     ToolOutcome {
                         content: vec![ToolContent::Text("secret-patch-response".into())],
                         is_error: false,
-                        structured_content: Some(
-                            json!({"status":"updated","path":"secret-path","sha256":"secret-digest"}),
-                        ),
+                        structured_content: Some(json!({"status":"updated"})),
                     }
                 } else if image {
                     ToolOutcome {
