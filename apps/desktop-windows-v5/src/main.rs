@@ -174,7 +174,6 @@ fn main() -> std::process::ExitCode {
                 .resizable(true)
                 .decorations(true)
                 .fullscreen(false)
-                .visible(false)
                 .devtools(false)
                 .on_navigation(|url| origin::is_packaged_document(url.as_str()))
                 .on_new_window(|_, _| NewWindowResponse::Deny)

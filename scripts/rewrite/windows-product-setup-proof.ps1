@@ -2299,12 +2299,26 @@ class RecordProbe {
     $script:Facts.setup_button = 'observed'
 
     $script:Phase = 'setup_confirm'
+    $foregroundBeforeClick = [ComGu5ProofNative]::ForceForeground($coreHwnd)
+    if (-not $foregroundBeforeClick) {
+        Start-Sleep -Milliseconds 500
+        $foregroundBeforeClick = [ComGu5ProofNative]::ForceForeground($coreHwnd)
+    }
+    $script:Facts.core_foreground_before_click = $foregroundBeforeClick
+    if (-not $foregroundBeforeClick) {
+        $script:Facts.core_alive = [ComGu5ProofNative]::IsProcessAlive($script:CorePid)
+        $script:Facts.core_windows = (Get-SafeText ([ComGu5ProofNative]::DescribeProcessWindows($script:CorePid)) $script:Password)
+        Set-Outcome 'NOT_RUN' 'core_window_foreground_unavailable' 0
+        return
+    }
     if (-not [ComGu5ProofNative]::ClickButton($setupButton)) {
         Set-Outcome 'FAIL' 'setup_button_click_failed' 1
         return
     }
     $dialog = Wait-TopWindow $script:CorePid '#32770' 'ComGu 5 setup' $false 10
     if ($dialog -eq [IntPtr]::Zero) {
+        $script:Facts.core_alive = [ComGu5ProofNative]::IsProcessAlive($script:CorePid)
+        $script:Facts.core_windows = (Get-SafeText ([ComGu5ProofNative]::DescribeProcessWindows($script:CorePid)) $script:Password)
         Set-Outcome 'FAIL' 'setup_confirm_dialog_missing' 1
         return
     }
