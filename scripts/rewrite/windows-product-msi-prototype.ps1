@@ -193,14 +193,14 @@ try {
     [void](Hold-Read $pwsh 32MB $heldInputs)
 
     $pin = [ordered]@{
-        'scripts/rewrite/windows-product-desktop-link-only.ps1' = 'c2c018aeb2185f61416221a50582e743f0c29f4bd11722276c8d69b798398551'
+        'scripts/rewrite/windows-product-desktop-link-only.ps1' = 'f8c87e28e99c916243c9e9c93f1aa2adc0df8782b74e787fca72cb8dba01cb93'
         'scripts/rewrite/stage-openai-provider.py' = 'afce5b8463e95f393d6063292f0cbb9462299822075585a49b86cf7721a4916a'
         'scripts/rewrite/openai-provider-v0012.json' = 'd9799be565c0117aa21cfa41ff427b14b37ed40fefb9d8e48fef8635a0b0dce5'
         'native/packaging/windows-v5/stage_product_payloads.psm1' = '90377675294b27a4370a0cd39f8f5357aceaf873701c11c7a4aa0b977c8c99cb'
         'native/packaging/windows-v5/ProductCabinetMember.cs' = '6cc4b1ca13f5547cbfb217dbee2effc0438891cd3ec8c5878945ec214e2e5349'
         'native/packaging/windows-v5/ReadProductMsiEvidence.cs' = 'b25e1a6cd85ff14532f7dbec30d88b9af07c70969ea6468c58fa6d178ad4abd3'
         'native/packaging/windows-v5/verify_product_msi_readback.mjs' = 'eae9955172b245aa7604801ff7006086d1b7b51057c486aa32c411245730949a'
-        'native/packaging/windows-v5/ProductMsiPrototypeTools.cs' = 'd65ca92982cf3a8883b319e041f22e7d6d45b74a895a89b8744bc54e40e72405'
+        'native/packaging/windows-v5/ProductMsiPrototypeTools.cs' = '68a5d3ca166335deab0a60b05723a5c8299584f3995a32614764c4cd4e11d7dd'
         'apps/desktop-windows-v5/icons/icon.ico' = '2a791f66eb377226590d89df175420ef63e5b96e7cdd8caf45ab59692728f718'
         'native/packaging/windows-v5/ComGu5.wxs' = '24f95e066e25ea0f50e12cc5838f487aa45543788ed6db92f63f13e6e3dcf47f'
         'native/packaging/windows-v5/verify_static_evidence.mjs' = '2cc7d3cc4aa4fdf220f9bed65bf051b22e4f6beb5327f4470732c08f15fcf486'
@@ -289,7 +289,7 @@ try {
     $phase = 'held_msi_open'
     $msi = Hold-Read (Inspect-Plain (Join-Path $work.FullName 'ComGu5.msi') $false) 65MB $heldInputs
     $phase = 'typed_msi_cab_readback'
-    $model = [ComGuProductMsiReadback]::Collect($msi, $stage.Holds, $stage.Payloads, $productCode, '5.0.5')
+    $model = [ComGuProductMsiReadback]::Collect($msi, $stage.Holds, $stage.Payloads, $productCode, '5.0.6')
 
     $phase = 'fixed_projection_serialization'
     $wire = ConvertTo-Json -InputObject $model -Depth 12 -Compress

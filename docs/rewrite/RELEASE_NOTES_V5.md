@@ -1,13 +1,24 @@
-# ComGu 5.0.5 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb
+# ComGu 5.0.6 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb
 
-ComGu 5.0.5 is the native rewrite of ComGu: a Rust/Tokio Core, a native
+ComGu 5.0.6 is the native rewrite of ComGu: a Rust/Tokio Core, a native
 ComGu-CLI and a thin Tauri 2 desktop app using the system WebView. Neither
 Electron nor a bundled Node.js runtime is part of the production Core. This
 release ships the Windows x64 per-user MSI and the Ubuntu 24.04 amd64 `.deb`;
 macOS is Core-only in V1 and has no installer in this release. The native CLI
 is built from the native workspace and is not included in these installers.
 
-## What's new in 5.0.5
+## What's new in 5.0.6
+
+- **Fast Windows `exec_command` on large approved folders.** Windows `exec_command` confinement now uses one stable per-profile capability SID with a grant ledger. Each approved write root is granted once and reused across sessions instead of propagating and revoking inheritable ACLs on every session, and core shutdown no longer waits on ACL revocation. This fixes the 40–65s `exec_command` latency and the ~58s core shutdown observed with large approved roots (for example a 110k-file OneDrive folder). The first command after upgrading, or after approving a new root, still pays one recursive ACL propagation; later commands and core restarts reuse the grant.
+- **zrok startup-verification consent survives Stop and re-verify.** The owner's "Automatically verify this connection when ComGu restarts" choice (`verifyOnStartup`) is preserved when a hosted zrok route is stopped and verified again for the same saved route, scope and capabilities, so a re-paired Gemini route no longer falls back to `consent_off` after the next core restart. Stop still suppresses automatic startup; a changed route, scope or capabilities invalidates the retained consent, and one-shot routes never gain consent.
+
+## Upgrade notes from 5.0.5
+
+- **Gemini connector verification.** After upgrading, the Gemini connector may need one Verify with "Automatically verify this connection when ComGu restarts" checked so the saved zrok route keeps starting automatically after each ComGu start. A route re-paired on 5.0.5 without that consent starts as `consent_off`; verifying it once with the option checked restores the consent for the same route, scope and capabilities.
+- **Windows moved-in files.** Files or folders moved into an approved root from outside (including a same-volume move) keep their old DACL with inheritance disabled, so they do not receive the profile capability ACE and confined writes to them fail with access denied; reads still follow the caller token. Re-enable inheritance on the moved path with `icacls <moved-path> /inheritance:e` (add `/T` for a directory) or grant the profile capability SID directly with `icacls <moved-path> /grant *<SID>:(OI)(CI)M` (`(M)` for a file, `/T` for a directory). The SID is in `<profile>/confinement-capability-v1` on the `sid` line as three hex sub-authorities; the SID string is `S-1-0-<magic>-<hi>-<lo>` in decimal (`magic` = `0x43475535` = `1128748341`). Re-approving the root does not repair a moved-in file.
+- **First command after upgrade.** The first confined `exec_command` after upgrading, or after approving a new root, performs one recursive ACL propagation over that root; later commands and core restarts reuse the stable grant. Old per-session SID ACEs left by 5.0.5 are inert and are not cleaned up.
+
+## Retained from 5.0.5
 
 - **Pair up to eight Gemini accounts.** The Gemini gateway pairs up to 8 accounts at once. State schema v2 stores per-client registrations, codes and token digests, migrates existing v1 pairings in place, and enforces the account cap at arming, registration and exchange. The Gemini panel lists paired accounts with paired/last-used times, revokes one account without disconnecting the others, and adds another account through a fresh five-minute pairing window.
 - **Gemini connector parity.** ComGu Gemini exposes the same Core and Desktop tools and grants as ChatGPT: `read`, `view_image`, `find`, `apply_patch`, `exec_command`, `write_stdin`, `observe` and `computer` share one folder and permission scope, with no Gemini-only approvals. Legacy Gemini-only fields parse but are inert and are stripped on edit. After authorization loss the gateway withholds results with data-free receipts for every tool.
@@ -78,9 +89,12 @@ is built from the native workspace and is not included in these installers.
   Linux uses Landlock + seccomp + rlimits with read roots narrowed to system
   directories/files and the approved roots (`/dev/null` writable, child-only
   `/proc/self`); Windows uses a restricted token,
-  Job Object and write-root ACLs (write roots, process/memory limits,
-  privilege stripping and UI restrictions; reads follow the caller token and
-  network denial is not enforced); macOS reports `UnsupportedPlatform`.
+  Job Object and write-root ACLs with one stable per-profile capability SID
+  and a grant ledger (each approved root is granted once and reused across
+  sessions; write roots, process/memory limits, privilege stripping and UI
+  restrictions; reads follow the caller token and network denial is not
+  enforced; moved-in files need `icacls <path> /inheritance:e`); macOS reports
+  `UnsupportedPlatform`.
 - **CUA desktop tools wired**: the shipped Core wires the CUA desktop backend.
   `observe` and `computer` are live when the sibling `comgu-cua-driver[.exe]`
   sidecar is present and return `TOOL_UNAVAILABLE` when it is absent
@@ -101,11 +115,11 @@ is built from the native workspace and is not included in these installers.
 | Asset | Platform | What it is |
 | --- | --- | --- |
 | `ComGu5.msi` | Windows x64 | Per-user MSI (`InstallScope="perUser"`, `InstallPrivileges="limited"`, `Platform="x64"`) that installs `ComGu5Desktop.exe` (the single app, which hosts Core in-process) and `comgu-cua-driver.exe` (the CUA desktop driver sidecar) into `%LOCALAPPDATA%\ComGu5NativeProgram`, alongside the four pinned provider files in its `provider/` subdirectory. `<MajorUpgrade>` replaces older ComGu 5 MSIs that share the fixed UpgradeCode and refuses downgrades. Includes a Start Menu shortcut and branded ARP icon; no custom actions, services, elevation or automatic launch. Unsigned. |
-| `comgu5_5.0.5_amd64.deb` | Ubuntu 24.04 amd64 | Provisional package with `/usr/bin/comgu5-desktop` (the single app, which hosts Core in-process), `/usr/bin/comgu-cua-driver` (the CUA driver sidecar), four provider files under `/usr/lib/comgu5/provider/`, `/usr/share/applications/com.comgu.v5.desktop` and `/usr/share/doc/comgu5/copyright`. Runtime `Depends` include the verified dynamic application dependencies and `libsecret-tools`. Unsigned. |
+| `comgu5_5.0.6_amd64.deb` | Ubuntu 24.04 amd64 | Provisional package with `/usr/bin/comgu5-desktop` (the single app, which hosts Core in-process), `/usr/bin/comgu-cua-driver` (the CUA driver sidecar), four provider files under `/usr/lib/comgu5/provider/`, `/usr/share/applications/com.comgu.v5.desktop` and `/usr/share/doc/comgu5/copyright`. Runtime `Depends` include the verified dynamic application dependencies and `libsecret-tools`. Unsigned. |
 | `SHA256SUMS.txt` | all | SHA-256 checksums for every attached asset. Verify before running anything. |
 | `comgu5-windows-x64.cdx.json` | Windows x64 | CycloneDX-style SBOM (deterministic, no timestamp) with the MSI identity (`comgu:windows:msi:sha256` / `:bytes`) and MSI authoring source hashes. |
 | `comgu5-linux-x64.cdx.json` | Ubuntu 24.04 amd64 | CycloneDX-style SBOM with the `.deb` identity (`comgu:linux:deb:sha256` / `:bytes`) and packaging metadata. |
-| `comgu5_5.0.5_amd64.receipt.json` | Ubuntu 24.04 amd64 | `.deb` build/readback receipt (control fields, derived `Depends`, role ELF hashes, archive members, `.deb` hash). |
+| `comgu5_5.0.6_amd64.receipt.json` | Ubuntu 24.04 amd64 | `.deb` build/readback receipt (control fields, derived `Depends`, role ELF hashes, archive members, `.deb` hash). |
 | `ComGu-CLI-windows-x64.zip` | Windows x64 | Separate native CLI archive. |
 | `ComGu-CLI-linux-x64.tar.gz` | Ubuntu 24.04 amd64 | Separate native CLI archive. |
 
@@ -139,7 +153,7 @@ is built from the native workspace and is not included in these installers.
 - **Release creation**: the workflow creates or updates an unpublished GitHub
   release and re-checks that it is still unpublished; it has no publish step,
   no tag push and no `--latest`. Publishing the release and tag is a manual
-  owner step. The tag `comgu5-5.0.5` does not start with `v`, so it does not
+  owner step. The tag `comgu5-5.0.6` does not start with `v`, so it does not
   trigger the v4 `publish.yml` `v*` tag workflow.
 
 The exact run id, source commit, run URL and per-asset hashes for the build are
@@ -170,9 +184,12 @@ recorded in the generated build record section of the release body.
   `SHA256SUMS.txt`, and installs only on an explicit Install action. It never
   detects or removes v4; artifacts remain unsigned.
 - **Confinement limits**: on Windows, reads follow the caller token and
-  network denial is not enforced; on Linux, device `ioctl` is not restricted;
-  on platforms without a supported mechanism, the default mode refuses
-  execution rather than falling back to an unconfined child.
+  network denial is not enforced, and files or folders moved into an approved
+  root from outside keep their old DACL with inheritance disabled, so they do
+  not receive the capability ACE until repaired (`icacls <moved-path>
+  /inheritance:e`, add `/T` for a directory); on Linux, device `ioctl` is not
+  restricted; on platforms without a supported mechanism, the default mode
+  refuses execution rather than falling back to an unconfined child.
 - **Settings secrets**: the owner-scoped secure store is required for reusable provider credentials. A pre-existing unsealed credential cannot be sent by its affected provider if migration fails. Unlock the same account's store and restart; ComGu does not remove backups made elsewhere.
 - **macOS is Core-only in V1**: no macOS packaging exists and no macOS
   installer or artifact is attached; macOS runtime is NOT_RUN.
@@ -205,10 +222,10 @@ recorded in the generated build record section of the release body.
 ## Install and verify
 
 1. Download the assets for your platform from the release page (tag
-   `comgu5-5.0.5`): `ComGu5.msi` for Windows x64,
-   `comgu5_5.0.5_amd64.deb` for Ubuntu 24.04 amd64, and `SHA256SUMS.txt`. The
+   `comgu5-5.0.6`): `ComGu5.msi` for Windows x64,
+   `comgu5_5.0.6_amd64.deb` for Ubuntu 24.04 amd64, and `SHA256SUMS.txt`. The
    SBOMs (`comgu5-windows-x64.cdx.json`, `comgu5-linux-x64.cdx.json`), the
-   `.deb` receipt (`comgu5_5.0.5_amd64.receipt.json`) and separate Windows/Linux CLI archives are attached to the same release.
+   `.deb` receipt (`comgu5_5.0.6_amd64.receipt.json`) and separate Windows/Linux CLI archives are attached to the same release.
    macOS packaging is NOT_RUN.
 2. Verify the checksums first: download the assets you need plus
    `SHA256SUMS.txt` into one directory and run
@@ -221,7 +238,7 @@ recorded in the generated build record section of the release body.
    Core in-process on the installed profile, shows only the Tauri window (the
    native Core window appears only for first-run Setup consent) and opens on
    Connections. The artifacts are unsigned.
-4. **Ubuntu 24.04 amd64**: `sudo apt install ./comgu5_5.0.5_amd64.deb` (or
+4. **Ubuntu 24.04 amd64**: `sudo apt install ./comgu5_5.0.6_amd64.deb` (or
    `sudo dpkg -i` followed by `sudo apt-get -f install`). When
    `COMGU_V5_DATA_HOME` is set it must be an explicit absolute, owned,
    non-symlink, mode-0700 directory with a literal `comgu5` component; when it

@@ -31,7 +31,7 @@ sudo -n /usr/bin/true || not_run hosted_package_privilege_unavailable
 # Never remove/update an already installed package on an unknown host.
 [[ "$(dpkg-query -W -f='${db:Status-Status}' comgu5 2>/dev/null || true)" != installed ]] ||
   not_run existing_comgu5_package
-candidate="$RUNNER_TEMP/comgu5-release/linux-x64/comgu5_5.0.5_amd64.deb"
+candidate="$RUNNER_TEMP/comgu5-release/linux-x64/comgu5_5.0.6_amd64.deb"
 cli="$RUNNER_TEMP/comgu-linux-roles-build/target/release/comgu-v5-cli-foundation"
 receipt="$candidate.sha256"
 [[ -f "$candidate" && ! -L "$candidate" && -f "$receipt" && ! -L "$receipt" &&
@@ -39,7 +39,7 @@ receipt="$candidate.sha256"
 phase=artifact_identity
 (cd "$(dirname "$candidate")" && sha256sum --check --strict "$(basename "$receipt")")
 [[ "$(dpkg-deb -f "$candidate" Package)" == comgu5 &&
-   "$(dpkg-deb -f "$candidate" Version)" == 5.0.5 &&
+   "$(dpkg-deb -f "$candidate" Version)" == 5.0.6 &&
    "$(dpkg-deb -f "$candidate" Architecture)" == amd64 ]]
 candidate_hash="$(sha256sum "$candidate" | cut -d' ' -f1)"
 scratch="$(mktemp -d /tmp/comgu5-release-proof-XXXXXXXX)"
@@ -78,7 +78,7 @@ fi
 phase=fresh_install
 owned=1
 sudo -n apt-get install -y --no-install-recommends --no-remove "$candidate"
-[[ "$(dpkg-query -W -f='${Version}' comgu5)" == 5.0.5 &&
+[[ "$(dpkg-query -W -f='${Version}' comgu5)" == 5.0.6 &&
    -x /usr/bin/comgu5-desktop && -x /usr/bin/comgu-cua-driver &&
    ! -e /usr/lib/comgu5/comgu5-core ]]
 # Read back exact installed role bytes against the actual qualified archive.
@@ -107,7 +107,7 @@ phase=prior_runtime
 /usr/bin/python3 -B scripts/rewrite/linux-release-installed-proof.py old-init "$scratch" "$cli"
 phase=package_upgrade
 sudo -n apt-get install -y --no-install-recommends --no-remove "$candidate"
-[[ "$(dpkg-query -W -f='${Version}' comgu5)" == 5.0.5 &&
+[[ "$(dpkg-query -W -f='${Version}' comgu5)" == 5.0.6 &&
    ! -e /usr/lib/comgu5/comgu5-core ]]
 cmp -s /usr/bin/comgu5-desktop "$scratch/exact/usr/bin/comgu5-desktop"
 cmp -s /usr/bin/comgu-cua-driver "$scratch/exact/usr/bin/comgu-cua-driver"
