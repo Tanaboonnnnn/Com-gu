@@ -29,8 +29,8 @@ pub mod tools;
 pub use comgu_mcp_discovery_cache::EffectiveCapabilities;
 pub use request_id::normalize_request_id;
 pub use server::{
-    McpServer, McpServerConfig, RunningServer, ServerError, SharedOriginAccess,
-    SurfaceProjectionHandle,
+    AuthenticatedGatewayHandle, McpServer, McpServerConfig, RunningServer, ServerError,
+    SharedOriginAccess, SurfaceProjectionHandle,
 };
 pub use tools::{
     BoxFuture, CoreBackend, CoreTool, DesktopBackend, DesktopOwnerAuthority, DesktopTool,

@@ -218,7 +218,10 @@ mod retained_route {
         });
         let target =
             LoopbackTarget::parse(server.gemini_url()).map_err(|_| GatewayError::InvalidRoute)?;
-        let proxy: Arc<dyn McpProxy> = Arc::new(CoreMcpProxy::new(target, exact_grant));
+        let proxy: Arc<dyn McpProxy> = Arc::new(
+            CoreMcpProxy::new(target, exact_grant)
+                .with_authenticated_gateway(Some(server.authenticated_gateway())),
+        );
         RunningGateway::restore_retained_owner_route(
             &owned_path,
             &record.selected_root,
@@ -261,7 +264,10 @@ impl GatewayProvider {
             );
             return None;
         };
-        let proxy: Arc<dyn McpProxy> = Arc::new(CoreMcpProxy::new(target, grant));
+        let proxy: Arc<dyn McpProxy> = Arc::new(
+            CoreMcpProxy::new(target, grant)
+                .with_authenticated_gateway(Some(server.authenticated_gateway())),
+        );
         let state_dir = profile.join(GATEWAY_STATE_DIR);
         let result = match config.route {
             Some(route) => {
@@ -411,17 +417,31 @@ fn gateway_reason(error: GatewayError) -> &'static str {
 
 /// Loopback HTTP proxy from the gateway's authenticated `/mcp` endpoint to
 /// the Core MCP server's Gemini combined surface. Gemini exposes the same
-/// Core and Desktop tools as ChatGPT, so every authenticated request is
-/// forwarded to the raw Gemini route with the OAuth session authority checked
-/// before dispatch and after the response.
+/// Core and Desktop tools as ChatGPT. Core tool calls are forwarded to the raw
+/// Gemini route with the OAuth session authority checked before dispatch and
+/// after the response; Desktop calls dispatch in-process so the shared native
+/// backend rechecks that same authority at every queued action boundary.
 pub(crate) struct CoreMcpProxy {
     target: LoopbackTarget,
     grant: PairingGrant,
+    authenticated_gateway: Option<comgu_mcp_server::AuthenticatedGatewayHandle>,
 }
 
 impl CoreMcpProxy {
     pub(crate) fn new(target: LoopbackTarget, grant: PairingGrant) -> Self {
-        Self { target, grant }
+        Self {
+            target,
+            grant,
+            authenticated_gateway: None,
+        }
+    }
+
+    pub(crate) fn with_authenticated_gateway(
+        mut self,
+        handle: Option<comgu_mcp_server::AuthenticatedGatewayHandle>,
+    ) -> Self {
+        self.authenticated_gateway = handle;
+        self
     }
 }
 
@@ -438,6 +458,31 @@ impl McpProxy for CoreMcpProxy {
         request: ProxyRequest,
         authority: AuthenticatedProxyAuthority,
     ) -> BoxFuture<'static, ProxyResponse> {
+        if let Some(handle) = self.authenticated_gateway.clone()
+            && desktop_tool_call(&request)
+        {
+            let headers = match comgu_mcp_server::http::parse_head(
+                proxy_request_head(&self.target, &request).as_bytes(),
+            ) {
+                Ok(head) => head.headers,
+                Err(_) => {
+                    return Box::pin(async {
+                        ProxyResponse::json(400, &serde_json::json!({"error":"bad_request"}))
+                    });
+                }
+            };
+            let grant = self.grant.clone();
+            let matching_principal = authority.principal() == request.principal;
+            let session_current: comgu_files::OwnerAuthority =
+                Arc::new(move || matching_principal && authority.is_current_for(&grant));
+            return Box::pin(async move {
+                into_proxy_response(
+                    handle
+                        .dispatch(&headers, &request.body, session_current)
+                        .await,
+                )
+            });
+        }
         self.forward_authenticated_workspace(request, authority)
     }
 }
@@ -487,6 +532,25 @@ impl CoreMcpProxy {
             }
         })
     }
+}
+
+fn desktop_tool_call(request: &ProxyRequest) -> bool {
+    if request.method != "POST" {
+        return false;
+    }
+    let Ok(value) = comgu_mcp_server::strict_json::parse(&request.body) else {
+        return false;
+    };
+    if value.get("method").and_then(serde_json::Value::as_str) != Some("tools/call") {
+        return false;
+    }
+    matches!(
+        value
+            .get("params")
+            .and_then(|params| params.get("name"))
+            .and_then(serde_json::Value::as_str),
+        Some("observe" | "computer")
+    )
 }
 
 fn into_proxy_response(response: comgu_mcp_server::http::Response) -> ProxyResponse {

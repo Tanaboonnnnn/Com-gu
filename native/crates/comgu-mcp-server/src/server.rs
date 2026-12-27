@@ -133,6 +133,7 @@ pub struct RunningServer {
     port: u16,
     endpoints: [SurfaceEndpoint; 3],
     shared_origin: Option<SharedOriginAccess>,
+    authenticated_gateway: AuthenticatedGatewayHandle,
     caches: Arc<[Mutex<ExposureCache>; 3]>,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -260,6 +261,15 @@ impl RunningServer {
     #[must_use]
     pub fn shared_origin_access(&self) -> Option<SharedOriginAccess> {
         self.shared_origin.clone()
+    }
+
+    /// Trusted in-process OAuth dispatch, never a raw HTTP route. Only the
+    /// gateway proxy holds this handle; it carries the per-request OAuth
+    /// session and hosted-publication authority into the shared Core/Desktop
+    /// dispatch so queued native actions recheck it at each execution boundary.
+    #[must_use]
+    pub fn authenticated_gateway(&self) -> AuthenticatedGatewayHandle {
+        self.authenticated_gateway.clone()
     }
 
     /// True only for a wired dedicated Desktop backend with at least one
@@ -519,7 +529,7 @@ impl McpServer {
                 });
             })
             .map_err(|_| ServerError::Thread)?;
-        let (port, shared_port, _context) = match ready_rx.recv() {
+        let (port, shared_port, context) = match ready_rx.recv() {
             Ok(Ok(ready)) => ready,
             Ok(Err(error)) => {
                 let _ = thread.join();
@@ -551,6 +561,10 @@ impl McpServer {
                     }),
             }
         });
+        let authenticated_gateway = AuthenticatedGatewayHandle {
+            context,
+            listener_live: Arc::clone(&listener_live),
+        };
         Ok(RunningServer {
             listener_live,
             desktop_live,
@@ -558,6 +572,7 @@ impl McpServer {
             port,
             endpoints,
             shared_origin,
+            authenticated_gateway,
             caches,
             shutdown: Some(shutdown_tx),
             thread: Some(thread),
@@ -698,6 +713,71 @@ impl ConnectionContext {
             result: Arc::clone(&serialized),
         });
         serialized
+    }
+}
+
+/// Trusted in-process OAuth dispatch for the gateway proxy. It carries the
+/// per-request OAuth session and hosted-publication authority into the shared
+/// Core/Desktop dispatch so queued native actions recheck that authority at
+/// each execution boundary, not only before and after the HTTP response.
+#[derive(Clone)]
+pub struct AuthenticatedGatewayHandle {
+    context: Arc<ConnectionContext>,
+    listener_live: Arc<AtomicBool>,
+}
+
+struct AuthenticatedGatewayScope {
+    authority: comgu_files::OwnerAuthority,
+}
+
+impl AuthenticatedGatewayHandle {
+    /// Dispatch one authenticated gateway request in-process. `session_current`
+    /// is the gateway's live OAuth session and hosted-publication predicate;
+    /// it is rechecked at every native dispatch boundary, including queued
+    /// Desktop actions, not only before and after the response.
+    pub async fn dispatch(
+        &self,
+        headers: &Headers,
+        body: &[u8],
+        session_current: comgu_files::OwnerAuthority,
+    ) -> Response {
+        if body.len() > self.context.config.body_limit {
+            return Response::json_error(413, "payload_too_large");
+        }
+        if let Some(response) = ambiguous_headers(headers) {
+            return response;
+        }
+        let listener = Arc::clone(&self.listener_live);
+        let session = Arc::clone(&session_current);
+        let retired = AtomicBool::new(false);
+        let authority: comgu_files::OwnerAuthority = Arc::new(move || {
+            if retired.load(Ordering::Acquire) {
+                return false;
+            }
+            let valid =
+                listener.load(Ordering::Acquire) && session() && listener.load(Ordering::Acquire);
+            if !valid {
+                retired.store(true, Ordering::Release);
+            }
+            valid && !retired.load(Ordering::Acquire)
+        });
+        let check = Arc::clone(&authority);
+        if !tokio::task::spawn_blocking(move || check())
+            .await
+            .unwrap_or(false)
+        {
+            return Response::json_error(401, "invalid_token");
+        }
+        let scope = AuthenticatedGatewayScope { authority };
+        handle_mcp(
+            &self.context,
+            Surface::Gemini,
+            headers,
+            body,
+            Some(&scope),
+            false,
+        )
+        .await
     }
 }
 
@@ -890,6 +970,29 @@ async fn shared_origin_current(context: &ConnectionContext, filtered: bool) -> b
         .unwrap_or(false)
 }
 
+async fn authenticated_current(authenticated: Option<&AuthenticatedGatewayScope>) -> bool {
+    let Some(scope) = authenticated else {
+        return true;
+    };
+    let guard = Arc::clone(&scope.authority);
+    tokio::task::spawn_blocking(move || guard())
+        .await
+        .unwrap_or(false)
+}
+
+fn live_owner_authority(
+    guard: comgu_files::OwnerAuthority,
+    live: Arc<dyn Fn() -> LiveContext + Send + Sync>,
+) -> DesktopOwnerAuthority {
+    Arc::new(move || {
+        if guard() {
+            live().capabilities
+        } else {
+            EffectiveCapabilities::default()
+        }
+    })
+}
+
 async fn handle_request(
     context: &ConnectionContext,
     stream: &mut TcpStream,
@@ -1015,8 +1118,15 @@ async fn handle_request(
     if !shared_origin_current(context, filtered).await {
         return (Response::json_error(404, "not_found"), Vec::new());
     }
-    let mut response =
-        handle_mcp(context, admitted.surface(), &head.headers, &body, filtered).await;
+    let mut response = handle_mcp(
+        context,
+        admitted.surface(),
+        &head.headers,
+        &body,
+        None,
+        filtered,
+    )
+    .await;
     if wants_keep_alive && !response.drain {
         response.keep_alive = true;
         (response, remaining)
@@ -1388,6 +1498,7 @@ async fn handle_mcp(
     surface: Surface,
     headers: &Headers,
     body: &[u8],
+    authenticated: Option<&AuthenticatedGatewayScope>,
     filtered: bool,
 ) -> Response {
     let value = match strict_json::parse(body) {
@@ -1410,7 +1521,16 @@ async fn handle_mcp(
     }
     let params = object.get("params").and_then(Value::as_object);
     if method == "tools/call" {
-        return handle_tools_call(context, surface, headers, id, params, filtered).await;
+        return handle_tools_call(
+            context,
+            surface,
+            headers,
+            id,
+            params,
+            authenticated,
+            filtered,
+        )
+        .await;
     }
     if object
         .get("params")
@@ -1494,6 +1614,8 @@ async fn handle_mcp(
     };
     if !shared_origin_current(context, filtered).await {
         Response::json_error(404, "not_found")
+    } else if !authenticated_current(authenticated).await {
+        Response::json_error(401, "invalid_token")
     } else {
         response
     }
@@ -1707,6 +1829,7 @@ async fn handle_tools_call(
     headers: &Headers,
     id: Option<Id<'_>>,
     params: Option<&serde_json::Map<String, Value>>,
+    authenticated: Option<&AuthenticatedGatewayScope>,
     filtered: bool,
 ) -> Response {
     let ValidToolCall {
@@ -1737,6 +1860,7 @@ async fn handle_tools_call(
             Prerequisite::NeedsDispatchAuthorization => {
                 if !core_grant_current(context, surface).await
                     || !shared_origin_current(context, filtered).await
+                    || !authenticated_current(authenticated).await
                 {
                     return rpc_success_outcome(
                         id,
@@ -1758,6 +1882,7 @@ async fn handle_tools_call(
                 let durable = crate::OwnerObservations::durable(tool.name(), &outcome);
                 let outcome = if !core_grant_current(context, surface).await
                     || !shared_origin_current(context, filtered).await
+                    || !authenticated_current(authenticated).await
                 {
                     withheld_core_outcome(tool, &outcome)
                 } else {
@@ -1778,7 +1903,9 @@ async fn handle_tools_call(
                 rpc_success_outcome(id, &outcome, modern, server_info)
             }
             Prerequisite::NeedsDispatchAuthorization => {
-                if !shared_origin_current(context, filtered).await {
+                if !shared_origin_current(context, filtered).await
+                    || !authenticated_current(authenticated).await
+                {
                     return rpc_success_outcome(
                         id,
                         &ToolOutcome::error(comgu_files::OWNER_AUTHORITY_REVOKED),
@@ -1788,19 +1915,22 @@ async fn handle_tools_call(
                 }
                 // The existing native Desktop backend intersects this
                 // optional authority with its own owner ceiling at every
-                // dispatched action. A retired filtered origin cannot make
-                // a newly queued native click/clipboard action admissible.
-                let owner_authority: Option<DesktopOwnerAuthority> = filtered.then(|| {
-                    let guard = Arc::clone(&context.shared_origin_guard);
-                    let live = Arc::clone(&context.live);
-                    Arc::new(move || {
-                        if guard() {
-                            live().capabilities
-                        } else {
-                            EffectiveCapabilities::default()
-                        }
-                    }) as DesktopOwnerAuthority
-                });
+                // dispatched action. A retired filtered origin or revoked
+                // OAuth session cannot make a newly queued native
+                // click/clipboard action admissible.
+                let owner_authority: Option<DesktopOwnerAuthority> = if filtered {
+                    Some(live_owner_authority(
+                        Arc::clone(&context.shared_origin_guard),
+                        Arc::clone(&context.live),
+                    ))
+                } else {
+                    authenticated.map(|scope| {
+                        live_owner_authority(
+                            Arc::clone(&scope.authority),
+                            Arc::clone(&context.live),
+                        )
+                    })
+                };
                 let started = context.observations.begin(surface);
                 let request_id = request_id_header(headers);
                 let outcome = context
@@ -1813,7 +1943,9 @@ async fn handle_tools_call(
                         owner_authority,
                     })
                     .await;
-                let outcome = if !shared_origin_current(context, filtered).await {
+                let outcome = if !shared_origin_current(context, filtered).await
+                    || !authenticated_current(authenticated).await
+                {
                     revoked_desktop_result(tool, arguments, &outcome)
                 } else {
                     outcome

@@ -1272,6 +1272,7 @@ impl ConnectionManager {
         roots: &[(String, std::path::PathBuf)],
         caps: crate::EffectiveCapabilities,
         target: comgu_tunnel::LoopbackTarget,
+        authenticated_gateway: Option<comgu_mcp_server::AuthenticatedGatewayHandle>,
     ) {
         if self.gateway.is_none() && self.zrok.is_none() {
             match crate::HostedZrokOwner::new(
@@ -1282,6 +1283,7 @@ impl ConnectionManager {
                 roots,
                 caps,
                 target,
+                authenticated_gateway,
                 Arc::clone(&self.state),
                 self.log.clone(),
             ) {
@@ -1310,6 +1312,7 @@ impl ConnectionManager {
         roots: &[(String, std::path::PathBuf)],
         caps: crate::EffectiveCapabilities,
         target: comgu_tunnel::LoopbackTarget,
+        authenticated_gateway: Option<comgu_mcp_server::AuthenticatedGatewayHandle>,
     ) {
         if self.gateway.is_none() && self.zrok.is_none() && self.tailscale.is_none() {
             match crate::HostedTailscaleOwner::new(
@@ -1320,6 +1323,7 @@ impl ConnectionManager {
                 roots,
                 caps,
                 target,
+                authenticated_gateway,
                 Arc::clone(&self.state),
                 self.log.clone(),
             ) {

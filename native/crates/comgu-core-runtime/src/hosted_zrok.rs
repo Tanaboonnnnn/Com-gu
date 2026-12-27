@@ -708,6 +708,7 @@ mod platform {
         folders: Vec<(String, String, bool)>,
         caps: u8,
         target: LoopbackTarget,
+        authenticated_gateway: Option<comgu_mcp_server::AuthenticatedGatewayHandle>,
         alive: Arc<AtomicBool>,
         slot: Mutex<Option<Session>>,
         stop_epoch: Arc<std::sync::atomic::AtomicU64>,
@@ -735,6 +736,7 @@ mod platform {
             roots: &[(String, PathBuf)],
             caps: EffectiveCapabilities,
             target: LoopbackTarget,
+            authenticated_gateway: Option<comgu_mcp_server::AuthenticatedGatewayHandle>,
             states: Arc<Mutex<ConnectionsState>>,
             log: BoundedLog,
         ) -> Result<Self, &'static str> {
@@ -787,6 +789,7 @@ mod platform {
                     folders,
                     caps,
                     target,
+                    authenticated_gateway,
                     alive: Arc::new(AtomicBool::new(true)),
                     slot: Mutex::new(None),
                     stop_epoch: Arc::default(),
@@ -1314,10 +1317,10 @@ mod platform {
                 area.path(),
             )
             .with_pin_style(PinStyle::Grouped);
-            let proxy = Arc::new(CoreMcpProxy::new(
-                self.inner.target.clone(),
-                self.inner.grant.clone(),
-            ));
+            let proxy = Arc::new(
+                CoreMcpProxy::new(self.inner.target.clone(), self.inner.grant.clone())
+                    .with_authenticated_gateway(self.inner.authenticated_gateway.clone()),
+            );
             let publication = Arc::new(move || publication.load(Ordering::Acquire));
             #[cfg(target_os = "linux")]
             let gateway = RunningGateway::start_owner_zrok(config, proxy, publication)
@@ -1674,6 +1677,7 @@ mod platform {
                 &[],
                 cap,
                 LoopbackTarget::parse("http://127.0.0.1:9/mcp/gemini/synthetic").unwrap(),
+                None,
                 Arc::new(Mutex::new(ConnectionsState::all_not_configured())),
                 BoundedLog::open(profile, 16 * 1024),
             )
@@ -2448,6 +2452,7 @@ mod platform {
             struct Pause {
                 reached: mpsc::SyncSender<()>,
                 inspect: mpsc::Receiver<()>,
+                checked: mpsc::SyncSender<bool>,
                 finish: mpsc::Receiver<()>,
             }
             struct Desktop {
@@ -2464,10 +2469,12 @@ mod platform {
                             if let Some(pause) = pause {
                                 pause.reached.send(()).unwrap();
                                 pause.inspect.recv_timeout(Duration::from_secs(5)).unwrap();
+                                let current = authority().control;
+                                pause.checked.send(current).unwrap();
                                 pause.finish.recv_timeout(Duration::from_secs(5)).unwrap();
                                 // Even restoring the synthetic publication gate
-                                // cannot revive this admitted request's result.
-                                authority().control
+                                // cannot revive this admitted request.
+                                current && authority().control
                             } else {
                                 authority().control
                             }
@@ -2594,10 +2601,12 @@ mod platform {
                 .clone();
             let (reached_tx, reached_rx) = mpsc::sync_channel(1);
             let (inspect_tx, inspect_rx) = mpsc::sync_channel(1);
+            let (checked_tx, checked_rx) = mpsc::sync_channel(1);
             let (finish_tx, finish_rx) = mpsc::sync_channel(1);
             *pause.lock().unwrap() = Some(Pause {
                 reached: reached_tx,
                 inspect: inspect_rx,
+                checked: checked_tx,
                 finish: finish_rx,
             });
             let queued_token = tokens.access.clone();
@@ -2626,6 +2635,10 @@ mod platform {
                     .listening
             );
             inspect_tx.send(()).unwrap();
+            assert!(!checked_rx.recv_timeout(Duration::from_secs(5)).unwrap());
+            // Local synthetic fixture only: restore gate to exercise sticky
+            // retirement and continue the already existing revoke tests.
+            publication.store(true, Ordering::Release);
             finish_tx.send(()).unwrap();
             let withheld = queued.join().unwrap().rpc();
             assert_eq!(withheld["result"]["isError"], true);
@@ -2634,12 +2647,9 @@ mod platform {
                     .to_string()
                     .contains("hosted synthetic foreground action")
             );
-            // The admitted action may have executed before publication was
-            // withdrawn; its result is withheld and no new request is admitted.
-            assert_eq!(calls.load(Ordering::SeqCst), 2);
-            // Local synthetic fixture only: restore the publication gate to
-            // continue the already existing revoke tests.
-            publication.store(true, Ordering::Release);
+            // The queued action rechecked the revoked publication before it
+            // could execute; only the result is withheld.
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
             // Explicit OAuth disconnect retires the proof even while ingress
             // is still published. The later owner opt-out also hides the
             // entire old public route before OAuth can run.
@@ -2656,7 +2666,7 @@ mod platform {
                 client.mcp(Some(&tokens.access), &call, &headers).status,
                 401
             );
-            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
             let renewed = host.arm_pairing().unwrap();
             let tokens = gw::authorize_and_exchange(
                 &client,
@@ -2678,7 +2688,7 @@ mod platform {
             .unwrap();
             let refused = client.mcp(Some(&tokens.access), &call, &headers).status;
             assert!(matches!(refused, 401 | 404), "{refused}");
-            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
             assert!(runtime.shutdown().completed());
         }
 

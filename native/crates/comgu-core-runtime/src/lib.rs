@@ -700,6 +700,7 @@ impl CoreRuntime {
                 &roots_config,
                 capabilities,
                 target.clone(),
+                Some(mcp.authenticated_gateway()),
             );
             connections.install_hosted_zrok(
                 &config.profile,
@@ -709,6 +710,7 @@ impl CoreRuntime {
                 &roots_config,
                 capabilities,
                 target,
+                Some(mcp.authenticated_gateway()),
             );
         }
         #[cfg(not(any(target_os = "linux", windows)))]

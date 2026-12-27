@@ -31,6 +31,7 @@ struct Owner {
     roots: Vec<PathBuf>,
     target: LoopbackTarget,
     desktop_grant: EffectiveCapabilities,
+    authenticated_gateway: Option<comgu_mcp_server::AuthenticatedGatewayHandle>,
     alive: AtomicBool,
     managed: Mutex<Option<ManagedTailscale>>,
     states: Arc<Mutex<ConnectionsState>>,
@@ -81,6 +82,7 @@ impl HostedTailscaleOwner {
         roots: &[(String, PathBuf)],
         caps: EffectiveCapabilities,
         target: LoopbackTarget,
+        authenticated_gateway: Option<comgu_mcp_server::AuthenticatedGatewayHandle>,
         states: Arc<Mutex<ConnectionsState>>,
         log: BoundedLog,
     ) -> Result<Self, &'static str> {
@@ -112,6 +114,7 @@ impl HostedTailscaleOwner {
             roots: roots.iter().map(|(_, path)| path.clone()).collect(),
             target,
             desktop_grant,
+            authenticated_gateway,
             alive: AtomicBool::new(true),
             managed: Mutex::new(None),
             states,
@@ -356,10 +359,10 @@ impl HostedTailscaleOwner {
             self.0.profile.clone(),
         )
         .with_pin_style(PinStyle::Grouped);
-        let proxy = Arc::new(CoreMcpProxy::new(
-            self.0.target.clone(),
-            self.0.grant.clone(),
-        ));
+        let proxy = Arc::new(
+            CoreMcpProxy::new(self.0.target.clone(), self.0.grant.clone())
+                .with_authenticated_gateway(self.0.authenticated_gateway.clone()),
+        );
         let records: Arc<dyn HostedOwnerRecords> = records;
         let outcome = match ticket {
             None => ManagedTailscale::open(config, proxy, records, current.clone(), root),
