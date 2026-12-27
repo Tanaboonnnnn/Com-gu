@@ -1,7 +1,8 @@
 # ComGu 5 (native) changelog
 
-## Unreleased — 5.0.6
+## [5.0.6]
 - Windows `exec_command` reuses one stable per-profile capability SID and grants each approved root once instead of propagating and revoking ACLs per session; core shutdown no longer waits on ACL revocation. Files moved into an approved folder from outside keep their old DACL with inheritance disabled, so they do not receive the capability ACE; re-enable inheritance on the moved path (`icacls <path> /inheritance:e`, add `/T` for a folder) or grant the profile capability SID directly to repair confined writes.
+- Preserve the owner's zrok startup-verification consent (`verifyOnStartup`) across Stop and re-verify for the same saved route, scope and capabilities, so a re-paired Gemini route no longer falls back to `consent_off` after the next core restart; Stop still suppresses automatic startup, and a changed route, scope or capabilities invalidates the retained consent.
 
 ## Unreleased — 5.0.5
 - Pair the Gemini gateway with up to 8 accounts at once. State schema v2 stores per-client registrations, codes and token digests, migrates existing v1 pairings in place, and enforces the account cap at arming, registration and exchange. The Gemini panel lists paired accounts with paired/last-used times, revokes one account without disconnecting the others, and adds another account through a fresh five-minute pairing window.
