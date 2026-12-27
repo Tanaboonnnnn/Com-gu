@@ -1,8 +1,8 @@
 mod support;
 
 use comgu_gemini_gateway::{
-    ACCESS_TTL_MS, GatewayConfig, GatewayError, MAX_ACCOUNTS, PinStyle, REFRESH_TTL_MS,
-    RestoreOptions, RouteSpec, RunningGateway,
+    ACCESS_TTL_MS, GatewayConfig, GatewayError, MAX_ACCOUNTS, McpProxy, PAIR_TTL_MS, PinStyle,
+    REFRESH_TTL_MS, RestoreOptions, RouteSpec, RunningGateway,
 };
 use serde_json::Value;
 use support::*;
@@ -1329,6 +1329,109 @@ fn http_head_and_mcp_body_limits_are_enforced() {
 
     let normal = client.get("/.well-known/oauth-authorization-server");
     assert_eq!(normal.status, 200);
+}
+
+#[test]
+fn adding_account_after_window_expiry_keeps_existing_account_authority() {
+    let dir = TempDir::new("add-account-authority");
+    let clock = TestClock::new(1_700_000_000_000);
+    let proxy = StubProxy::new();
+    let gateway = manual_gateway(&dir, &clock, &proxy);
+    let client = TestClient::new(gateway.port());
+    let armed = gateway.arm_manual().expect("arm manual pairing");
+    let manual = armed.client.clone().expect("manual client");
+    let tokens = authorize_and_exchange(
+        &client,
+        MANUAL_ISSUER,
+        &manual.client_id,
+        &manual.client_secret,
+        &armed.pin,
+        "client_secret_basic",
+        &[],
+        &[],
+    );
+    assert_eq!(
+        client
+            .mcp(Some(&tokens.access), &mcp_rpc(1, "tools/list"), &[])
+            .status,
+        200
+    );
+    let admitted = proxy.authorities().pop().expect("admitted authority");
+    let grant = proxy.pairing_grant();
+    assert!(admitted.lifetime_current_for(&grant));
+    assert!(admitted.is_current_for(&grant));
+    clock.advance(PAIR_TTL_MS + 1);
+    let added = gateway.arm_manual().expect("add another account");
+    assert!(added.client.is_some());
+    assert!(
+        admitted.lifetime_current_for(&grant),
+        "adding an account must not retire an existing account's running command"
+    );
+    assert!(admitted.is_current_for(&grant));
+    let registered = register_client(&client, &[], "client_secret_post");
+    assert_eq!(registered.status, 201, "register: {}", registered.text());
+    clock.advance(ACCESS_TTL_MS);
+    assert!(!admitted.is_current_for(&grant));
+    assert!(
+        admitted.lifetime_current_for(&grant),
+        "existing account keeps its monitored lifetime after access expiry"
+    );
+    assert_eq!(
+        client
+            .mcp(Some(&tokens.access), &mcp_rpc(2, "tools/list"), &[])
+            .status,
+        401
+    );
+    assert_eq!(gateway.accounts().unwrap().len(), 1);
+}
+
+#[test]
+fn registering_second_client_keeps_first_authorizable() {
+    let dir = TempDir::new("pending-dcr-order");
+    let clock = TestClock::new(1_700_000_000_000);
+    let proxy = StubProxy::new();
+    let gateway = manual_gateway(&dir, &clock, &proxy);
+    let client = TestClient::new(gateway.port());
+    let armed = gateway.arm().expect("arm pairing");
+    let first = register_client(&client, &[], "client_secret_post").json();
+    let second = register_client(&client, &[], "client_secret_post").json();
+    let first_id = first["client_id"].as_str().unwrap().to_owned();
+    let first_secret = first["client_secret"].as_str().unwrap().to_owned();
+    let second_id = second["client_id"].as_str().unwrap().to_owned();
+    let second_secret = second["client_secret"].as_str().unwrap().to_owned();
+    let first_tokens = authorize_and_exchange(
+        &client,
+        MANUAL_ISSUER,
+        &first_id,
+        &first_secret,
+        &armed.pin,
+        "client_secret_post",
+        &[],
+        &[],
+    );
+    let second_tokens = authorize_and_exchange(
+        &client,
+        MANUAL_ISSUER,
+        &second_id,
+        &second_secret,
+        &armed.pin,
+        "client_secret_post",
+        &[],
+        &[],
+    );
+    assert_eq!(
+        client
+            .mcp(Some(&first_tokens.access), &mcp_rpc(1, "tools/list"), &[])
+            .status,
+        200
+    );
+    assert_eq!(
+        client
+            .mcp(Some(&second_tokens.access), &mcp_rpc(2, "tools/list"), &[])
+            .status,
+        200
+    );
+    assert_eq!(gateway.accounts().unwrap().len(), 2);
 }
 
 #[test]

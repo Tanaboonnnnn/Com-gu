@@ -781,7 +781,13 @@ fn resumable(state: &State, now: u64) -> bool {
     })
 }
 
-fn prune_unpaired_clients(state: &mut State) {
+fn prune_unpaired_clients(state: &mut State, now: u64) {
+    // A live pairing window may hold several clients that registered before
+    // any of them authorized. Keep all of them until the window expires or
+    // the owner explicitly replaces it; MAX_CLIENTS still bounds the list.
+    if window_open(state, now) {
+        return;
+    }
     let pending = state
         .pair
         .as_ref()
@@ -999,7 +1005,12 @@ pub struct PairingStore {
     // revoke announces its epoch before waiting for an older writer, then
     // durably blanks state under this same gate.
     mutation: Mutex<()>,
+    // Global revocation epoch: retires proxy proofs, tokens and monitored
+    // jobs. Pairing-window re-arms must not advance it.
     revoke_epoch: Arc<AtomicU64>,
+    // Pairing-window generation: retires only pairing requests and tickets
+    // so adding an account never cancels existing accounts' running work.
+    pairing_epoch: Arc<AtomicU64>,
     revoke_failed: AtomicBool,
     volatile_pair: Arc<Mutex<VolatilePair>>,
 }
@@ -1035,6 +1046,7 @@ impl PairingStore {
             clock,
             mutation: Mutex::new(()),
             revoke_epoch: Arc::new(AtomicU64::new(0)),
+            pairing_epoch: Arc::new(AtomicU64::new(0)),
             revoke_failed: AtomicBool::new(false),
             volatile_pair: Default::default(),
         }
@@ -1154,10 +1166,20 @@ impl PairingStore {
         self.revoke_epoch.load(Ordering::Acquire)
     }
 
+    pub(crate) fn current_pairing_epoch(&self) -> u64 {
+        self.pairing_epoch.load(Ordering::Acquire)
+    }
+
     pub(crate) fn epoch_current(&self, epoch: u64) -> bool {
         epoch & 1 == 0
             && !self.revoke_failed.load(Ordering::Acquire)
             && self.current_epoch() == epoch
+    }
+
+    pub(crate) fn pairing_epoch_current(&self, epoch: u64) -> bool {
+        epoch & 1 == 0
+            && !self.revoke_failed.load(Ordering::Acquire)
+            && self.current_pairing_epoch() == epoch
     }
 
     // Capture the expected epoch BEFORE queueing for this gate. An owner
@@ -1177,6 +1199,21 @@ impl PairingStore {
         Ok(guard)
     }
 
+    fn begin_pairing_mutation(
+        &self,
+        epoch: u64,
+        rejection: Rejection,
+    ) -> Result<MutexGuard<'_, ()>, Failure> {
+        if !self.pairing_epoch_current(epoch) {
+            return Err(rejection.into());
+        }
+        let guard = self.mutation.lock().map_err(|_| StateError::Io)?;
+        if !self.pairing_epoch_current(epoch) {
+            return Err(rejection.into());
+        }
+        Ok(guard)
+    }
+
     // The caller holds the transaction gate. Check current owner authority
     // and exact epoch before writing and recheck the epoch afterwards. If
     // revoke starts during the atomic write, it waits for this guard, then
@@ -1187,6 +1224,28 @@ impl PairingStore {
         }
         self.save(state)?;
         if !self.epoch_current(epoch) || !self.grant.is_current() || !self.epoch_current(epoch) {
+            return Err(rejection.into());
+        }
+        Ok(())
+    }
+
+    fn save_current_pairing(
+        &self,
+        state: &State,
+        epoch: u64,
+        rejection: Rejection,
+    ) -> Result<(), Failure> {
+        if !self.pairing_epoch_current(epoch)
+            || !self.grant.is_current()
+            || !self.pairing_epoch_current(epoch)
+        {
+            return Err(rejection.into());
+        }
+        self.save(state)?;
+        if !self.pairing_epoch_current(epoch)
+            || !self.grant.is_current()
+            || !self.pairing_epoch_current(epoch)
+        {
             return Err(rejection.into());
         }
         Ok(())
@@ -1312,7 +1371,9 @@ impl PairingStore {
     }
 
     fn ticket(&self, state: &State, epoch: u64) -> Option<PendingPairTicket> {
-        if !window_open(state, self.now()) || !self.grant.is_current() || !self.epoch_current(epoch)
+        if !window_open(state, self.now())
+            || !self.grant.is_current()
+            || !self.pairing_epoch_current(epoch)
         {
             return None;
         }
@@ -1322,7 +1383,7 @@ impl PairingStore {
         }
         let pair = state.pair.as_ref()?;
         Some(PendingPairTicket {
-            instance: Arc::downgrade(&self.revoke_epoch),
+            instance: Arc::downgrade(&self.pairing_epoch),
             presentation_hint: Arc::new(AtomicU8::new(0)),
             presentation_deadline: std::time::Instant::now()
                 + std::time::Duration::from_millis(
@@ -1340,16 +1401,18 @@ impl PairingStore {
     /// Returns only a native witness for Replace confirmation. The durable store, not
     /// a WebView-supplied clock, ID or cached URL, is authoritative for each observation.
     pub fn pending_pair_ticket(&self) -> Result<Option<PendingPairTicket>, Failure> {
-        let epoch = self.current_epoch();
-        let _guard = self.begin_mutation(epoch, Rejection::WindowInactive)?;
+        let epoch = self.current_pairing_epoch();
+        let _guard = self.begin_pairing_mutation(epoch, Rejection::WindowInactive)?;
         Ok(self.ticket(&self.load()?, epoch))
     }
 
     /// Remaining lifetime of this exact durable generation. Clamp to the original
     /// monotonic deadline as well, so moving the OS clock back never extends a PIN.
     pub fn pending_pair_remaining_ms(&self, expected: &PendingPairTicket) -> Option<u64> {
-        let epoch = self.current_epoch();
-        let _guard = self.begin_mutation(epoch, Rejection::WindowInactive).ok()?;
+        let epoch = self.current_pairing_epoch();
+        let _guard = self
+            .begin_pairing_mutation(epoch, Rejection::WindowInactive)
+            .ok()?;
         let stamp = self.ticket(&self.load().ok()?, epoch)?;
         if !stamp.same(expected) {
             return None;
@@ -1378,7 +1441,7 @@ impl PairingStore {
         if let Ok(slot) = self.volatile_pair.lock()
             && let Some((ticket, _, _)) = slot.bundle.as_ref()
             && ticket.epoch == epoch
-            && self.epoch_current(epoch)
+            && self.pairing_epoch_current(epoch)
         {
             ticket.presentation_hint.store(hint, Ordering::Relaxed);
         }
@@ -1389,6 +1452,7 @@ impl PairingStore {
             && let Some((ticket, _, _)) = slot.bundle.as_ref()
             && ticket.epoch == epoch
             && ticket.id == client_id
+            && self.pairing_epoch_current(epoch)
         {
             ticket.presentation_hint.store(0, Ordering::Relaxed);
         }
@@ -1454,8 +1518,8 @@ impl PairingStore {
         &self,
         replace: Option<&PendingPairTicket>,
     ) -> Result<(Armed, PendingPairTicket), Failure> {
-        let epoch = self.current_epoch();
-        let _guard = self.begin_mutation(epoch, Rejection::WindowInactive)?;
+        let epoch = self.current_pairing_epoch();
+        let _guard = self.begin_pairing_mutation(epoch, Rejection::WindowInactive)?;
         let state = self.load()?;
         let now = self.now();
         let current = self.ticket(&state, epoch);
@@ -1502,7 +1566,7 @@ impl PairingStore {
                     armed.pin.clone()
                 };
                 let mut next = state;
-                prune_unpaired_clients(&mut next);
+                prune_unpaired_clients(&mut next, now);
                 if next.clients.len() >= MAX_CLIENTS {
                     return Err(Rejection::AccountLimit.into());
                 }
@@ -1518,7 +1582,7 @@ impl PairingStore {
                 if let Some(pair) = next.pair.as_mut() {
                     pair.pending_client = Some(client_id.clone());
                 }
-                self.save_current(&next, epoch, Rejection::WindowInactive)?;
+                self.save_current_pairing(&next, epoch, Rejection::WindowInactive)?;
                 let armed = Armed {
                     pin,
                     client: Some(ClientCredentials {
@@ -1546,8 +1610,8 @@ impl PairingStore {
         if manual {
             return self.owner_pair(None).map(|(pair, _)| pair);
         }
-        let epoch = self.current_epoch();
-        let _mutation = self.begin_mutation(epoch, Rejection::WindowInactive)?;
+        let epoch = self.current_pairing_epoch();
+        let _mutation = self.begin_pairing_mutation(epoch, Rejection::WindowInactive)?;
         if self.ticket(&self.load()?, epoch).is_some() {
             return Err(Rejection::WindowInactive.into());
         }
@@ -1571,13 +1635,14 @@ impl PairingStore {
             PinStyle::Grouped => grouped_pin()?,
         };
         state.codes.clear();
+        state.pair = None;
+        prune_unpaired_clients(&mut state, now);
         state.pair = Some(PairWindow {
             pin: pin_digest(self.pin_style, &pin),
             until: now + PAIR_TTL_MS,
             tries: 0,
             pending_client: None,
         });
-        prune_unpaired_clients(&mut state);
         if state.clients.len() >= MAX_CLIENTS {
             return Err(Rejection::AccountLimit.into());
         }
@@ -1600,11 +1665,12 @@ impl PairingStore {
                 client_secret,
             });
         }
-        self.save_current(&state, epoch, Rejection::WindowInactive)?;
+        self.save_current_pairing(&state, epoch, Rejection::WindowInactive)?;
         // Re-arming is a new intentional pairing window, including when
-        // the old window had no tokens. Retire requests queued under the
-        // earlier window before releasing the shared transaction gate.
-        self.revoke_epoch
+        // the old window had no tokens. Retire pairing requests queued under
+        // the earlier window without retiring existing accounts' request or
+        // job lifetimes.
+        self.pairing_epoch
             .compare_exchange(epoch, epoch + 2, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| Rejection::WindowInactive)?;
         Ok(Armed { pin, client })
@@ -1615,7 +1681,7 @@ impl PairingStore {
         redirects: &[String],
         auth_method: &str,
     ) -> Result<RegisteredClient, Failure> {
-        self.register_at_epoch(redirects, auth_method, self.current_epoch())
+        self.register_at_epoch(redirects, auth_method, self.current_pairing_epoch())
     }
 
     pub(crate) fn register_at_epoch(
@@ -1624,7 +1690,7 @@ impl PairingStore {
         auth_method: &str,
         epoch: u64,
     ) -> Result<RegisteredClient, Failure> {
-        let _mutation = self.begin_mutation(epoch, Rejection::WindowInactive)?;
+        let _mutation = self.begin_pairing_mutation(epoch, Rejection::WindowInactive)?;
         let now = self.now();
         let mut state = self.load()?;
         if state.tokens.len() >= MAX_ACCOUNTS {
@@ -1648,7 +1714,7 @@ impl PairingStore {
                 return Err(Rejection::MetadataInvalid.into());
             }
         }
-        prune_unpaired_clients(&mut state);
+        prune_unpaired_clients(&mut state, now);
         if state.clients.len() >= MAX_CLIENTS {
             return Err(Rejection::AccountLimit.into());
         }
@@ -1665,7 +1731,7 @@ impl PairingStore {
             manual: false,
             redirects: redirects.to_vec(),
         });
-        self.save_current(&state, epoch, Rejection::WindowInactive)?;
+        self.save_current_pairing(&state, epoch, Rejection::WindowInactive)?;
         Ok(RegisteredClient {
             client_id,
             client_secret,
@@ -1699,7 +1765,7 @@ impl PairingStore {
     }
 
     pub fn authorize(&self, request: &AuthRequest, pin: &str) -> Result<String, Failure> {
-        self.authorize_at_epoch(request, pin, self.current_epoch())
+        self.authorize_at_epoch(request, pin, self.current_pairing_epoch())
     }
 
     pub(crate) fn authorize_at_epoch(
@@ -1708,7 +1774,7 @@ impl PairingStore {
         pin: &str,
         epoch: u64,
     ) -> Result<String, Failure> {
-        let _mutation = self.begin_mutation(epoch, Rejection::WindowInactive)?;
+        let _mutation = self.begin_pairing_mutation(epoch, Rejection::WindowInactive)?;
         let now = self.now();
         let mut state = self.load()?;
         if !window_open(&state, now) {
@@ -1744,7 +1810,7 @@ impl PairingStore {
         if !ct_eq(pair.pin.as_bytes(), digest.as_bytes()) {
             pair.tries = pair.tries.saturating_add(1);
             let locked = pair.tries >= 5;
-            self.save_current(&state, epoch, Rejection::WindowInactive)?;
+            self.save_current_pairing(&state, epoch, Rejection::WindowInactive)?;
             if locked {
                 self.clear_pair_details();
             }
@@ -1769,7 +1835,7 @@ impl PairingStore {
             redirect: request.redirect_uri.clone(),
             until: now + CODE_TTL_MS,
         });
-        self.save_current(&state, epoch, Rejection::WindowInactive)?;
+        self.save_current_pairing(&state, epoch, Rejection::WindowInactive)?;
         self.note_authorize_accepted(epoch, &client.id);
         Ok(code)
     }
@@ -2077,12 +2143,30 @@ impl PairingStore {
         // public PairingStore API and RunningGateway share this same epoch,
         // so direct owner callers retire queued and in-flight proxy proofs.
         let before = self.current_epoch();
-        if before & 1 != 0 || before >= u64::MAX - 1 {
+        let pairing_before = self.current_pairing_epoch();
+        if before & 1 != 0
+            || before >= u64::MAX - 1
+            || pairing_before & 1 != 0
+            || pairing_before >= u64::MAX - 1
+        {
             return Err(StateError::Io);
         }
-        self.revoke_epoch
-            .compare_exchange(before, before + 1, Ordering::AcqRel, Ordering::Acquire)
+        self.pairing_epoch
+            .compare_exchange(
+                pairing_before,
+                pairing_before + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
             .map_err(|_| StateError::Io)?;
+        if self
+            .revoke_epoch
+            .compare_exchange(before, before + 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            self.pairing_epoch.store(pairing_before, Ordering::Release);
+            return Err(StateError::Io);
+        }
         struct FinishEpoch<'a>(&'a AtomicU64, u64);
         impl Drop for FinishEpoch<'_> {
             fn drop(&mut self) {
@@ -2090,6 +2174,7 @@ impl PairingStore {
             }
         }
         let _finish = FinishEpoch(&self.revoke_epoch, before + 2);
+        let _finish_pairing = FinishEpoch(&self.pairing_epoch, pairing_before + 2);
         // If persistence fails, never authenticate restored old tokens in
         // this running instance. An explicit successful revoke may retry.
         self.revoke_failed.store(true, Ordering::Release);
@@ -2158,11 +2243,11 @@ mod tests {
         let dir = temp_dir("old-register-epoch");
         let store = store(&dir, Arc::new(AtomicU64::new(1_000_000)));
         store.arm(false).unwrap();
-        let old_epoch = store.current_epoch();
+        let old_epoch = store.current_pairing_epoch();
         // New owner arm must retire the previous window even without a
         // separate revoke. The earlier request carries the original epoch.
         store.arm(false).unwrap();
-        let rearmed_epoch = store.current_epoch();
+        let rearmed_epoch = store.current_pairing_epoch();
         assert_ne!(old_epoch, rearmed_epoch);
         store.revoke().unwrap();
         store.arm(false).unwrap();
@@ -2232,7 +2317,7 @@ mod tests {
         clock.fetch_add(240_000, Ordering::SeqCst);
         let (view, same) = store.owner_pair(None).unwrap();
         assert!(same.same(&stamp) && view == first);
-        store.note_authorize_rejection(store.current_epoch(), Rejection::ClientMismatch);
+        store.note_authorize_rejection(store.current_pairing_epoch(), Rejection::ClientMismatch);
         assert!(same.authorization_hint().contains("different client ID"));
         assert_eq!(fs::read(store.path()).unwrap(), saved);
         let left = store.pending_pair_remaining_ms(&stamp).unwrap();
@@ -3180,10 +3265,12 @@ mod tests {
             "client_secret_basic",
             &armed.pin,
         );
-        let old_epoch = store.current_epoch();
+        let old_epoch = store.current_pairing_epoch();
+        let revoke_epoch = store.current_epoch();
         let armed_dcr = store.arm(false).unwrap();
-        let new_epoch = store.current_epoch();
+        let new_epoch = store.current_pairing_epoch();
         assert_ne!(old_epoch, new_epoch);
+        assert_eq!(store.current_epoch(), revoke_epoch);
         assert_eq!(
             store
                 .register_at_epoch(&redirects(), "client_secret_post", old_epoch)
@@ -3218,11 +3305,108 @@ mod tests {
             Failure::Rejected(Rejection::WindowInactive)
         );
         let before_revoke = store.current_epoch();
+        let pairing_before_revoke = store.current_pairing_epoch();
         store.revoke().unwrap();
         assert_ne!(store.current_epoch(), before_revoke);
+        assert_ne!(store.current_pairing_epoch(), pairing_before_revoke);
         assert!(!store.verify(&refreshed.access_token).unwrap());
         assert!(!store.verify(&second_tokens.access_token).unwrap());
         assert!(!store.status().unwrap().paired);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adding_account_keeps_existing_account_lifetime_and_retires_old_pairing_requests() {
+        let dir = temp_dir("add-account-lifetime");
+        let clock = Arc::new(AtomicU64::new(1_000_000));
+        let store = store(&dir, clock.clone());
+        let (armed, ticket) = store.owner_pair(None).unwrap();
+        let client = armed.client.clone().unwrap();
+        let tokens = authorize_exchange(
+            &store,
+            &client.client_id,
+            &client.client_secret,
+            "client_secret_basic",
+            &armed.pin,
+        );
+        let principal = store.principal(&tokens.access_token).unwrap().unwrap();
+        let revoke_epoch = store.current_epoch();
+        let pairing_epoch = store.current_pairing_epoch();
+        clock.fetch_add(PAIR_TTL_MS + 1, Ordering::SeqCst);
+        let added = store.arm(true).unwrap();
+        assert!(added.client.is_some());
+        assert_eq!(store.current_epoch(), revoke_epoch);
+        assert_ne!(store.current_pairing_epoch(), pairing_epoch);
+        assert!(store.verify(&tokens.access_token).unwrap());
+        assert!(store.principal_lifetime_current(&principal, revoke_epoch));
+        assert!(!ticket.may_wait_for_presentation());
+        assert_eq!(
+            store
+                .register_at_epoch(&redirects(), "client_secret_post", pairing_epoch)
+                .unwrap_err(),
+            Failure::Rejected(Rejection::WindowInactive)
+        );
+        assert!(store.register(&redirects(), "client_secret_post").is_ok());
+        assert_eq!(store.accounts().unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn registering_second_client_keeps_first_awaiting_authorization() {
+        let dir = temp_dir("pending-dcr-order");
+        let clock = Arc::new(AtomicU64::new(1_000_000));
+        let store = store(&dir, clock);
+        let armed = store.arm(false).unwrap();
+        let first = store.register(&redirects(), "client_secret_post").unwrap();
+        let second = store.register(&redirects(), "client_secret_post").unwrap();
+        let first_tokens = authorize_exchange(
+            &store,
+            &first.client_id,
+            &first.client_secret,
+            "client_secret_post",
+            &armed.pin,
+        );
+        assert!(store.verify(&first_tokens.access_token).unwrap());
+        let second_tokens = authorize_exchange(
+            &store,
+            &second.client_id,
+            &second.client_secret,
+            "client_secret_post",
+            &armed.pin,
+        );
+        assert!(store.verify(&second_tokens.access_token).unwrap());
+        assert_eq!(store.accounts().unwrap().len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pending_client_cap_refuses_without_deleting_awaiting_clients() {
+        let dir = temp_dir("pending-client-cap");
+        let clock = Arc::new(AtomicU64::new(1_000_000));
+        let store = store(&dir, clock);
+        let armed = store.arm(false).unwrap();
+        let mut first = None;
+        for _ in 0..MAX_CLIENTS {
+            let client = store.register(&redirects(), "client_secret_post").unwrap();
+            if first.is_none() {
+                first = Some(client);
+            }
+        }
+        assert_eq!(
+            store
+                .register(&redirects(), "client_secret_post")
+                .unwrap_err(),
+            Failure::Rejected(Rejection::AccountLimit)
+        );
+        let first = first.unwrap();
+        let tokens = authorize_exchange(
+            &store,
+            &first.client_id,
+            &first.client_secret,
+            "client_secret_post",
+            &armed.pin,
+        );
+        assert!(store.verify(&tokens.access_token).unwrap());
         let _ = fs::remove_dir_all(&dir);
     }
 

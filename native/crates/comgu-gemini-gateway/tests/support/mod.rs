@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use comgu_gemini_gateway::crypto::{base64_standard_encode, digest_b64, opaque_token};
-use comgu_gemini_gateway::{BoxFuture, Clock, McpProxy, ProxyRequest, ProxyResponse};
+use comgu_gemini_gateway::{BoxFuture, Clock, McpProxy, PairingGrant, ProxyRequest, ProxyResponse};
 use serde_json::{Value, json};
 
 pub const REDIRECT: &str = "https://oauth-redirect.googleusercontent.com/r/test-app";
@@ -86,10 +86,21 @@ impl TestClock {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct StubProxy {
     inner: Arc<Mutex<Vec<ProxyRequest>>>,
     authorities: Arc<Mutex<Vec<comgu_gemini_gateway::gateway::AuthenticatedProxyAuthority>>>,
+    grant: PairingGrant,
+}
+
+impl Default for StubProxy {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(Vec::new())),
+            authorities: Arc::new(Mutex::new(Vec::new())),
+            grant: PairingGrant::new([1; 32], || true),
+        }
+    }
 }
 
 impl StubProxy {
@@ -111,8 +122,8 @@ impl StubProxy {
 }
 
 impl McpProxy for StubProxy {
-    fn pairing_grant(&self) -> comgu_gemini_gateway::PairingGrant {
-        comgu_gemini_gateway::PairingGrant::new([1; 32], || true)
+    fn pairing_grant(&self) -> PairingGrant {
+        self.grant.clone()
     }
     fn forward_authenticated(
         &self,

@@ -1519,8 +1519,15 @@ async fn handle_request(
     // Bind pairing writes to the epoch at ingress, before blocking queue,
     // hosted proof work or other transactions can delay this request.
     let admitted_epoch = context.revoke_epoch.load(Ordering::Acquire);
+    let admitted_pairing_epoch = context.store.current_pairing_epoch();
     match tokio::task::spawn_blocking(move || {
-        prepare_request(&context, &head, body, admitted_epoch)
+        prepare_request(
+            &context,
+            &head,
+            body,
+            admitted_epoch,
+            admitted_pairing_epoch,
+        )
     })
     .await
     {
@@ -1552,6 +1559,7 @@ fn prepare_request(
     head: &RequestHead,
     body: Vec<u8>,
     admitted_epoch: u64,
+    admitted_pairing_epoch: u64,
 ) -> Result<(ProxyRequest, AuthenticatedProxyAuthority), Response> {
     let info = &context.info;
     if info.guarded_host().is_some() || context.tailscale.is_some() {
@@ -1733,24 +1741,40 @@ fn prepare_request(
         if info.confidential() {
             return Err(not_found());
         }
-        return Err(pairing_response(context, admitted_epoch, false, || {
-            handle_register(context, head, &body, &phase, admitted_epoch)
-        }));
+        return Err(pairing_response(
+            context,
+            admitted_pairing_epoch,
+            true,
+            false,
+            || handle_register(context, head, &body, &phase, admitted_pairing_epoch),
+        ));
     }
     if head.method == "GET" && path == "/authorize" {
-        return Err(pairing_response(context, admitted_epoch, false, || {
-            handle_authorize_get(context, query.as_deref(), &phase, admitted_epoch)
-        }));
+        return Err(pairing_response(
+            context,
+            admitted_pairing_epoch,
+            true,
+            false,
+            || handle_authorize_get(context, query.as_deref(), &phase, admitted_pairing_epoch),
+        ));
     }
     if head.method == "POST" && path == "/authorize" && query.is_none() {
-        return Err(pairing_response(context, admitted_epoch, false, || {
-            handle_authorize_post(context, head, &body, &phase, admitted_epoch)
-        }));
+        return Err(pairing_response(
+            context,
+            admitted_pairing_epoch,
+            true,
+            false,
+            || handle_authorize_post(context, head, &body, &phase, admitted_pairing_epoch),
+        ));
     }
     if head.method == "POST" && path == "/token" && query.is_none() {
-        return Err(pairing_response(context, admitted_epoch, true, || {
-            handle_token(context, head, &body, &phase, admitted_epoch)
-        }));
+        return Err(pairing_response(
+            context,
+            admitted_epoch,
+            false,
+            true,
+            || handle_token(context, head, &body, &phase, admitted_epoch),
+        ));
     }
     if path == "/mcp" {
         return prepare_mcp(
@@ -1770,6 +1794,7 @@ fn prepare_request(
 fn pairing_response(
     context: &GatewayContext,
     epoch: u64,
+    pairing: bool,
     token: bool,
     response: impl FnOnce() -> Response,
 ) -> Response {
@@ -1783,7 +1808,14 @@ fn pairing_response(
             },
         )
     };
-    if !context.store.epoch_current(epoch)
+    let current = || {
+        if pairing {
+            context.store.pairing_epoch_current(epoch)
+        } else {
+            context.store.epoch_current(epoch)
+        }
+    };
+    if !current()
         || context
             .tailscale
             .as_ref()
@@ -1792,7 +1824,7 @@ fn pairing_response(
         return rejected();
     }
     let response = response();
-    if !context.store.epoch_current(epoch)
+    if !current()
         || context
             .tailscale
             .as_ref()
@@ -1808,7 +1840,7 @@ fn handle_register(
     head: &RequestHead,
     body: &[u8],
     phase: &str,
-    admitted_epoch: u64,
+    admitted_pairing_epoch: u64,
 ) -> Response {
     let content_type = head.headers.get("content-type").unwrap_or("");
     if !media_type(content_type).eq_ignore_ascii_case("application/json") {
@@ -1871,7 +1903,7 @@ fn handle_register(
     }
     match context
         .store
-        .register_at_epoch(&redirects, auth_method, admitted_epoch)
+        .register_at_epoch(&redirects, auth_method, admitted_pairing_epoch)
     {
         Ok(client) => {
             context.log.record(phase, &[("accepted", json!(true))]);
@@ -1899,7 +1931,7 @@ fn handle_authorize_get(
     context: &GatewayContext,
     query: Option<&str>,
     phase: &str,
-    admitted_epoch: u64,
+    admitted_pairing_epoch: u64,
 ) -> Response {
     let Some(query) = query else {
         log_reject(context, phase, Rejection::AuthorizationInvalid);
@@ -1966,7 +1998,7 @@ fn handle_authorize_get(
     if let Some(rejection) = rejection {
         context
             .store
-            .note_authorize_rejection(admitted_epoch, rejection);
+            .note_authorize_rejection(admitted_pairing_epoch, rejection);
         log_reject(context, phase, rejection);
         return Response::json_error(400, "invalid_request");
     }
@@ -1985,7 +2017,7 @@ fn handle_authorize_post(
     head: &RequestHead,
     body: &[u8],
     phase: &str,
-    admitted_epoch: u64,
+    admitted_pairing_epoch: u64,
 ) -> Response {
     let origins = head.headers.all("origin");
     let origin_mode = match origins.first() {
@@ -2079,7 +2111,7 @@ fn handle_authorize_post(
     let pin = param(&params, "pin").unwrap_or("");
     match context
         .store
-        .authorize_at_epoch(&request, pin, admitted_epoch)
+        .authorize_at_epoch(&request, pin, admitted_pairing_epoch)
     {
         Ok(code) => {
             context.log.record(phase, &[("accepted", json!(true))]);
@@ -2095,7 +2127,7 @@ fn handle_authorize_post(
             if let Failure::Rejected(reason) = failure {
                 context
                     .store
-                    .note_authorize_rejection(admitted_epoch, reason);
+                    .note_authorize_rejection(admitted_pairing_epoch, reason);
             }
             log_failure(context, phase, failure);
             if context.pin_style == PinStyle::Grouped
