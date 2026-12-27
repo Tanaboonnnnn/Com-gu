@@ -487,10 +487,7 @@ impl HostedTailscaleOwner {
         let slot = self.0.managed.try_lock().map_err(|_| BUSY.to_owned())?;
         let tunnel = slot.as_ref().ok_or(REFUSED)?;
         let status = tunnel.status().map_err(|error| error.to_string())?;
-        // The paired bit is historical, not liveness. An expired refresh
-        // record can remain paired; PairingStore enforces exact expiry
-        // and refuses a still-live or otherwise occupied pairing.
-        if !may_request_pairing(status.listening, status.resumable) {
+        if !may_request_pairing(status.listening) {
             return Err(REFUSED.into());
         }
         let (arm, ticket) = tunnel
@@ -512,6 +509,37 @@ impl HostedTailscaleOwner {
             },
             ticket,
         ))
+    }
+
+    pub fn accounts(&self) -> Result<Vec<comgu_gemini_gateway::PairedAccount>, String> {
+        if !self.current() {
+            return Err(REFUSED.into());
+        }
+        let slot = self.0.managed.try_lock().map_err(|_| BUSY.to_owned())?;
+        let tunnel = slot.as_ref().ok_or(REFUSED)?;
+        tunnel.accounts().map_err(|error| error.to_string())
+    }
+
+    pub fn revoke_account(&self, account_id: &str) -> Result<bool, String> {
+        if !self.current() {
+            return Err(REFUSED.into());
+        }
+        let slot = self.0.managed.try_lock().map_err(|_| BUSY.to_owned())?;
+        let tunnel = slot.as_ref().ok_or(REFUSED)?;
+        tunnel
+            .revoke_account(account_id)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn revoke_client(&self, client_id: &str) -> Result<bool, String> {
+        if !self.current() {
+            return Err(REFUSED.into());
+        }
+        let slot = self.0.managed.try_lock().map_err(|_| BUSY.to_owned())?;
+        let tunnel = slot.as_ref().ok_or(REFUSED)?;
+        tunnel
+            .revoke_client(client_id)
+            .map_err(|error| error.to_string())
     }
 
     pub fn stop(&self) -> Result<(), String> {
@@ -538,8 +566,8 @@ impl HostedTailscaleOwner {
     }
 }
 
-fn may_request_pairing(listening: bool, resumable: bool) -> bool {
-    listening && !resumable
+fn may_request_pairing(listening: bool) -> bool {
+    listening
 }
 
 #[cfg(test)]
@@ -554,12 +582,11 @@ mod tests {
     use std::sync::Mutex;
 
     #[test]
-    fn an_expired_previously_paired_tailscale_session_may_request_native_repair() {
-        // Durable paired bit is deliberately not used to decide whether to
-        // show a repair prompt; the underlying provider still checks expiry.
-        assert!(may_request_pairing(true, false));
-        assert!(!may_request_pairing(true, true));
-        assert!(!may_request_pairing(false, false));
+    fn a_listening_tailscale_session_may_request_native_pairing() {
+        // Existing paired accounts do not block adding another account; the
+        // underlying store enforces the account cap and exact window state.
+        assert!(may_request_pairing(true));
+        assert!(!may_request_pairing(false));
     }
 
     #[cfg(target_os = "linux")]

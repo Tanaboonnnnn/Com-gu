@@ -178,7 +178,9 @@ fn gateway_pairs_proxies_to_core_mcp_and_refreshes_without_repairing() {
 
     let state_dir = profile.join(GATEWAY_STATE_DIR);
     let state = state_json(&state_dir);
-    let stored = state["tokens"].as_object().expect("tokens object");
+    assert_eq!(state["version"], 2);
+    let stored = state["tokens"][0].as_object().expect("token record");
+    assert_eq!(stored["clientId"], client_id);
     assert_eq!(stored["access"].as_str().unwrap().len(), 43);
     assert_eq!(stored["refresh"].as_str().unwrap().len(), 43);
     assert_eq!(

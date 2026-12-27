@@ -17,10 +17,18 @@ pub enum HostedZrokOwnerError {
     Proof(HostedZrokProofError),
     Persistence,
     PairingUnavailable,
+    AccountLimit,
     Closed,
 }
 impl fmt::Display for HostedZrokOwnerError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if matches!(self, Self::AccountLimit) {
+            return write!(
+                out,
+                "All {} Gemini account slots are in use. Revoke an account before adding another.",
+                comgu_gemini_gateway::MAX_ACCOUNTS
+            );
+        }
         let message = match self {
             Self::Unavailable => "Verified hosted zrok owner storage is unavailable.",
             Self::Busy => "Hosted zrok owner is busy.",
@@ -63,6 +71,7 @@ impl fmt::Display for HostedZrokOwnerError {
                 "Hosted zrok intent persistence could not be confirmed; route remains closed."
             }
             Self::PairingUnavailable => "A new local OAuth pairing window is unavailable.",
+            Self::AccountLimit => "All Gemini account slots are in use.",
             Self::Closed => "The owner Core is stopped.",
         };
         out.write_str(message)
@@ -1498,14 +1507,17 @@ mod platform {
             self.lease()?;
             let session = slot.as_ref().ok_or(Fault::Unavailable)?;
             let details = Self::details(session)?;
-            if details.resumable {
-                return Err(Fault::PairingUnavailable);
-            }
-            let (armed, ticket) = session
-                .gateway
-                .store()
-                .owner_pair(replace)
-                .map_err(|_| Fault::PairingUnavailable)?;
+            let (armed, ticket) =
+                session
+                    .gateway
+                    .store()
+                    .owner_pair(replace)
+                    .map_err(|failure| match failure {
+                        comgu_gemini_gateway::Failure::Rejected(
+                            comgu_gemini_gateway::Rejection::AccountLimit,
+                        ) => Fault::AccountLimit,
+                        _ => Fault::PairingUnavailable,
+                    })?;
             let client = armed.client.ok_or(Fault::PairingUnavailable)?;
             if !session.gateway.zrok_ready() {
                 return Err(Fault::ScopeChanged);
@@ -1519,6 +1531,42 @@ mod platform {
                 },
                 ticket,
             ))
+        }
+
+        pub fn accounts(&self) -> Result<Vec<comgu_gemini_gateway::PairedAccount>, Fault> {
+            let slot = self.inner.slot.try_lock().map_err(|_| Fault::Busy)?;
+            self.lease()?;
+            let session = slot.as_ref().ok_or(Fault::Unavailable)?;
+            if !session.gateway.zrok_ready() {
+                return Err(Fault::ScopeChanged);
+            }
+            session.gateway.accounts().map_err(|_| Fault::UnsafeState)
+        }
+
+        pub fn revoke_account(&self, account_id: &str) -> Result<bool, Fault> {
+            let slot = self.inner.slot.try_lock().map_err(|_| Fault::Busy)?;
+            self.lease()?;
+            let session = slot.as_ref().ok_or(Fault::Unavailable)?;
+            if !session.gateway.zrok_ready() {
+                return Err(Fault::ScopeChanged);
+            }
+            session
+                .gateway
+                .revoke_account(account_id)
+                .map_err(|_| Fault::UnsafeState)
+        }
+
+        pub fn revoke_client(&self, client_id: &str) -> Result<bool, Fault> {
+            let slot = self.inner.slot.try_lock().map_err(|_| Fault::Busy)?;
+            self.lease()?;
+            let session = slot.as_ref().ok_or(Fault::Unavailable)?;
+            if !session.gateway.zrok_ready() {
+                return Err(Fault::ScopeChanged);
+            }
+            session
+                .gateway
+                .revoke_client(client_id)
+                .map_err(|_| Fault::UnsafeState)
         }
 
         pub fn stop(&self) -> Result<(), Fault> {
@@ -1968,17 +2016,38 @@ mod platform {
                 .connect_checked(issuer, "docs", true, Restart::Fresh, || true, prove)
                 .unwrap();
             assert!(upgrade.status().resumable);
-            assert!(matches!(
-                upgrade.arm_pairing(),
-                Err(Fault::PairingUnavailable)
-            ));
             assert_eq!(std::fs::read(&state_path).unwrap(), old_pairing);
             assert!(upgrade.shutdown());
 
-            // Expire only the synthetic access token while preserving the
-            // original refresh verifier, client secret and refresh lifetime.
-            let mut expired: serde_json::Value = serde_json::from_slice(&old_pairing).unwrap();
-            expired["tokens"]["accessUntil"] = serde_json::json!(1);
+            // Rewrite the same pairing as the earlier v1 single-account schema
+            // and expire only the synthetic access token. Restart must migrate
+            // it in memory without rewriting the file until a token changes.
+            let legacy: serde_json::Value = serde_json::from_slice(&old_pairing).unwrap();
+            let legacy_client = legacy["clients"][0].clone();
+            let legacy_tokens = legacy["tokens"][0].clone();
+            let expired = serde_json::json!({
+                "version": 1,
+                "issuer": legacy["issuer"],
+                "routeKind": legacy["routeKind"],
+                "grantScope": legacy["grantScope"],
+                "redirect": legacy["redirect"],
+                "pair": null,
+                "client": {
+                    "id": legacy_client["id"],
+                    "secret": legacy_client["secret"],
+                    "authMethod": legacy_client["authMethod"],
+                    "manual": legacy_client["manual"],
+                    "redirects": legacy_client["redirects"],
+                },
+                "code": null,
+                "paired": true,
+                "tokens": {
+                    "access": legacy_tokens["access"],
+                    "accessUntil": 1,
+                    "refresh": legacy_tokens["refresh"],
+                    "refreshUntil": legacy_tokens["refreshUntil"],
+                },
+            });
             let expired_bytes = serde_json::to_vec(&expired).unwrap();
             let area = Area::open(&profile.0, &lease, false).unwrap().unwrap();
             write_owner_zrok_state(&area.path().join("pairing.json"), &expired_bytes).unwrap();
@@ -2033,10 +2102,6 @@ mod platform {
                 std::fs::read(profile.0.join("gemini-zrok-native").join(INTENT)).unwrap(),
                 saved_intent
             );
-            assert!(matches!(
-                restarted.arm_pairing(),
-                Err(Fault::PairingUnavailable)
-            ));
 
             // The old access token is now expired, but the original refresh
             // client and token recover real OAuth through the re-proven route.
@@ -2062,6 +2127,9 @@ mod platform {
             assert_ne!(response["refresh_token"].as_str().unwrap(), tokens.refresh);
             assert!(restarted.status().resumable);
             let rotated = std::fs::read(&state_path).unwrap();
+            let rotated_json: serde_json::Value = serde_json::from_slice(&rotated).unwrap();
+            assert_eq!(rotated_json["version"], 2);
+            assert_eq!(rotated_json["tokens"][0]["clientId"], pairing.client_id);
 
             // Explicit Stop, unlike Quit, suppresses the next startup and
             // preserves the latest rotated pairing instead of deleting it.
@@ -2318,7 +2386,11 @@ mod platform {
             );
             let pairing_json: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-            assert_eq!(pairing_json["paired"], false);
+            assert_eq!(
+                pairing_json["grantScope"],
+                serde_json::json!(changed.scope())
+            );
+            assert!(pairing_json["clients"].is_null());
             assert!(pairing_json["tokens"].is_null());
             let client = gw::TestClient::new(ZROK_LOOPBACK_PORT);
             assert_eq!(
@@ -2771,6 +2843,17 @@ impl HostedZrokOwner {
         Err(HostedZrokOwnerError::Unavailable)
     }
     pub fn arm_pairing(&self) -> Result<HostedZrokPairing, HostedZrokOwnerError> {
+        Err(HostedZrokOwnerError::Unavailable)
+    }
+    pub fn accounts(
+        &self,
+    ) -> Result<Vec<comgu_gemini_gateway::PairedAccount>, HostedZrokOwnerError> {
+        Err(HostedZrokOwnerError::Unavailable)
+    }
+    pub fn revoke_account(&self, _: &str) -> Result<bool, HostedZrokOwnerError> {
+        Err(HostedZrokOwnerError::Unavailable)
+    }
+    pub fn revoke_client(&self, _: &str) -> Result<bool, HostedZrokOwnerError> {
         Err(HostedZrokOwnerError::Unavailable)
     }
     pub fn stop(&self) -> Result<(), HostedZrokOwnerError> {

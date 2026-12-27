@@ -37,9 +37,9 @@ use crate::issuer::{
     valid_selected_root,
 };
 use crate::state::{
-    Armed, AuthRequest, Clock, ExchangeRequest, Failure, PairingGrant, PairingStatus, PairingStore,
-    PinStyle, RefreshRequest, Rejection, StateError, VerifyStatus, ensure_private_dir,
-    read_bounded, system_clock, write_private_atomic,
+    Armed, AuthRequest, Clock, ExchangeRequest, Failure, PairedAccount, PairingGrant,
+    PairingStatus, PairingStore, PinStyle, RefreshRequest, Rejection, StateError, VerifyStatus,
+    ensure_private_dir, read_bounded, system_clock, write_private_atomic,
 };
 use crate::status::HandshakeLog;
 use crate::tailscale_managed::Gate as TailscaleGate;
@@ -966,6 +966,22 @@ impl RunningGateway {
         self.store.revoke().map_err(GatewayError::State)
     }
 
+    pub fn accounts(&self) -> Result<Vec<PairedAccount>, GatewayError> {
+        self.store.accounts().map_err(GatewayError::State)
+    }
+
+    pub fn revoke_account(&self, account_id: &str) -> Result<bool, GatewayError> {
+        self.store
+            .revoke_account(account_id)
+            .map_err(GatewayError::from)
+    }
+
+    pub fn revoke_client(&self, client_id: &str) -> Result<bool, GatewayError> {
+        self.store
+            .revoke_client(client_id)
+            .map_err(GatewayError::from)
+    }
+
     fn write_state(&self, path: &Path, bytes: &[u8]) -> Result<(), StateError> {
         if let Some(records) = &self.owner_records {
             let record = match path.file_name().and_then(|name| name.to_str()) {
@@ -1513,8 +1529,15 @@ async fn handle_request(
     // Bind pairing writes to the epoch at ingress, before blocking queue,
     // hosted proof work or other transactions can delay this request.
     let admitted_epoch = context.revoke_epoch.load(Ordering::Acquire);
+    let admitted_pairing_epoch = context.store.current_pairing_epoch();
     match tokio::task::spawn_blocking(move || {
-        prepare_request(&context, &head, body, admitted_epoch)
+        prepare_request(
+            &context,
+            &head,
+            body,
+            admitted_epoch,
+            admitted_pairing_epoch,
+        )
     })
     .await
     {
@@ -1546,6 +1569,7 @@ fn prepare_request(
     head: &RequestHead,
     body: Vec<u8>,
     admitted_epoch: u64,
+    admitted_pairing_epoch: u64,
 ) -> Result<(ProxyRequest, AuthenticatedProxyAuthority), Response> {
     let info = &context.info;
     if info.guarded_host().is_some() || context.tailscale.is_some() {
@@ -1727,24 +1751,40 @@ fn prepare_request(
         if info.confidential() {
             return Err(not_found());
         }
-        return Err(pairing_response(context, admitted_epoch, false, || {
-            handle_register(context, head, &body, &phase, admitted_epoch)
-        }));
+        return Err(pairing_response(
+            context,
+            admitted_pairing_epoch,
+            true,
+            false,
+            || handle_register(context, head, &body, &phase, admitted_pairing_epoch),
+        ));
     }
     if head.method == "GET" && path == "/authorize" {
-        return Err(pairing_response(context, admitted_epoch, false, || {
-            handle_authorize_get(context, query.as_deref(), &phase, admitted_epoch)
-        }));
+        return Err(pairing_response(
+            context,
+            admitted_pairing_epoch,
+            true,
+            false,
+            || handle_authorize_get(context, query.as_deref(), &phase, admitted_pairing_epoch),
+        ));
     }
     if head.method == "POST" && path == "/authorize" && query.is_none() {
-        return Err(pairing_response(context, admitted_epoch, false, || {
-            handle_authorize_post(context, head, &body, &phase, admitted_epoch)
-        }));
+        return Err(pairing_response(
+            context,
+            admitted_pairing_epoch,
+            true,
+            false,
+            || handle_authorize_post(context, head, &body, &phase, admitted_pairing_epoch),
+        ));
     }
     if head.method == "POST" && path == "/token" && query.is_none() {
-        return Err(pairing_response(context, admitted_epoch, true, || {
-            handle_token(context, head, &body, &phase, admitted_epoch)
-        }));
+        return Err(pairing_response(
+            context,
+            admitted_epoch,
+            false,
+            true,
+            || handle_token(context, head, &body, &phase, admitted_epoch),
+        ));
     }
     if path == "/mcp" {
         return prepare_mcp(
@@ -1764,6 +1804,7 @@ fn prepare_request(
 fn pairing_response(
     context: &GatewayContext,
     epoch: u64,
+    pairing: bool,
     token: bool,
     response: impl FnOnce() -> Response,
 ) -> Response {
@@ -1777,7 +1818,14 @@ fn pairing_response(
             },
         )
     };
-    if !context.store.epoch_current(epoch)
+    let current = || {
+        if pairing {
+            context.store.pairing_epoch_current(epoch)
+        } else {
+            context.store.epoch_current(epoch)
+        }
+    };
+    if !current()
         || context
             .tailscale
             .as_ref()
@@ -1786,7 +1834,7 @@ fn pairing_response(
         return rejected();
     }
     let response = response();
-    if !context.store.epoch_current(epoch)
+    if !current()
         || context
             .tailscale
             .as_ref()
@@ -1802,7 +1850,7 @@ fn handle_register(
     head: &RequestHead,
     body: &[u8],
     phase: &str,
-    admitted_epoch: u64,
+    admitted_pairing_epoch: u64,
 ) -> Response {
     let content_type = head.headers.get("content-type").unwrap_or("");
     if !media_type(content_type).eq_ignore_ascii_case("application/json") {
@@ -1865,7 +1913,7 @@ fn handle_register(
     }
     match context
         .store
-        .register_at_epoch(&redirects, auth_method, admitted_epoch)
+        .register_at_epoch(&redirects, auth_method, admitted_pairing_epoch)
     {
         Ok(client) => {
             context.log.record(phase, &[("accepted", json!(true))]);
@@ -1893,7 +1941,7 @@ fn handle_authorize_get(
     context: &GatewayContext,
     query: Option<&str>,
     phase: &str,
-    admitted_epoch: u64,
+    admitted_pairing_epoch: u64,
 ) -> Response {
     let Some(query) = query else {
         log_reject(context, phase, Rejection::AuthorizationInvalid);
@@ -1960,7 +2008,7 @@ fn handle_authorize_get(
     if let Some(rejection) = rejection {
         context
             .store
-            .note_authorize_rejection(admitted_epoch, rejection);
+            .note_authorize_rejection(admitted_pairing_epoch, rejection);
         log_reject(context, phase, rejection);
         return Response::json_error(400, "invalid_request");
     }
@@ -1979,7 +2027,7 @@ fn handle_authorize_post(
     head: &RequestHead,
     body: &[u8],
     phase: &str,
-    admitted_epoch: u64,
+    admitted_pairing_epoch: u64,
 ) -> Response {
     let origins = head.headers.all("origin");
     let origin_mode = match origins.first() {
@@ -2073,7 +2121,7 @@ fn handle_authorize_post(
     let pin = param(&params, "pin").unwrap_or("");
     match context
         .store
-        .authorize_at_epoch(&request, pin, admitted_epoch)
+        .authorize_at_epoch(&request, pin, admitted_pairing_epoch)
     {
         Ok(code) => {
             context.log.record(phase, &[("accepted", json!(true))]);
@@ -2089,7 +2137,7 @@ fn handle_authorize_post(
             if let Failure::Rejected(reason) = failure {
                 context
                     .store
-                    .note_authorize_rejection(admitted_epoch, reason);
+                    .note_authorize_rejection(admitted_pairing_epoch, reason);
             }
             log_failure(context, phase, failure);
             if context.pin_style == PinStyle::Grouped
@@ -2743,6 +2791,7 @@ mod tests {
         assert!(gateway.zrok_ready());
         let armed = gateway.arm_manual().unwrap();
         let credentials = armed.client.unwrap();
+        let paired_at = clock.now();
         let tokens = fixture::authorize_and_exchange(
             &client,
             fixture::ZROK_ISSUER,
@@ -2767,30 +2816,34 @@ mod tests {
         // plaintext token/secret or missing token object after successful exchange.
         let paired = records.read(Record::Pairing).unwrap().unwrap();
         let document: Value = serde_json::from_slice(&paired).unwrap();
-        assert_eq!(document["paired"], true);
+        assert_eq!(document["version"], 2);
+        assert!(document.get("paired").is_none());
         assert_eq!(document["issuer"], fixture::ZROK_ISSUER);
         assert_eq!(document["routeKind"], RouteKind::Zrok2.as_str());
-        assert_eq!(document["client"]["id"], credentials.client_id);
+        assert_eq!(document["clients"][0]["id"], credentials.client_id);
         assert_eq!(
-            document["client"]["secret"],
+            document["clients"][0]["secret"],
             crate::crypto::digest_b64(credentials.client_secret.as_bytes())
         );
+        assert_eq!(document["tokens"][0]["clientId"], credentials.client_id);
         assert_eq!(
-            document["tokens"]["access"],
+            document["tokens"][0]["access"],
             crate::crypto::digest_b64(tokens.access.as_bytes())
         );
         assert_eq!(
-            document["tokens"]["refresh"],
+            document["tokens"][0]["refresh"],
             crate::crypto::digest_b64(tokens.refresh.as_bytes())
         );
         assert_eq!(
-            document["tokens"]["accessUntil"],
+            document["tokens"][0]["accessUntil"],
             clock.now() + crate::ACCESS_TTL_MS
         );
         assert_eq!(
-            document["tokens"]["refreshUntil"],
+            document["tokens"][0]["refreshUntil"],
             clock.now() + crate::REFRESH_TTL_MS
         );
+        assert_eq!(document["tokens"][0]["pairedAt"], clock.now());
+        assert_eq!(document["tokens"][0]["lastUsed"], clock.now());
         for secret in [&tokens.access, &tokens.refresh, &credentials.client_secret] {
             assert!(!String::from_utf8_lossy(&paired).contains(secret));
         }
@@ -2805,10 +2858,6 @@ mod tests {
         let status = restarted.status().unwrap();
         assert!(status.paired && status.has_tokens && status.resumable && status.refresh_active);
         assert!(!status.access_active);
-        assert!(
-            restarted.arm_manual().is_err(),
-            "healthy refresh must not start a new PIN"
-        );
         assert_eq!(records.read(Record::Pairing).unwrap().unwrap(), paired);
         assert_eq!(
             client
@@ -2895,23 +2944,27 @@ mod tests {
         }
         let saved = records.read(Record::Pairing).unwrap().unwrap();
         let document: Value = serde_json::from_slice(&saved).unwrap();
-        assert_eq!(document["client"]["id"], credentials.client_id);
+        assert_eq!(document["version"], 2);
+        assert_eq!(document["clients"][0]["id"], credentials.client_id);
+        assert_eq!(document["tokens"][0]["clientId"], credentials.client_id);
         assert_eq!(
-            document["tokens"]["access"],
+            document["tokens"][0]["access"],
             crate::crypto::digest_b64(access.as_bytes())
         );
         assert_eq!(
-            document["tokens"]["refresh"],
+            document["tokens"][0]["refresh"],
             crate::crypto::digest_b64(refresh_token.as_bytes())
         );
         assert_eq!(
-            document["tokens"]["accessUntil"],
+            document["tokens"][0]["accessUntil"],
             clock.now() + crate::ACCESS_TTL_MS
         );
         assert_eq!(
-            document["tokens"]["refreshUntil"],
+            document["tokens"][0]["refreshUntil"],
             clock.now() + crate::REFRESH_TTL_MS
         );
+        assert_eq!(document["tokens"][0]["pairedAt"], paired_at);
+        assert_eq!(document["tokens"][0]["lastUsed"], clock.now());
         assert!(restarted.can_resume().unwrap());
         clock.advance(crate::REFRESH_TTL_MS + 1);
         let expired = refresh(&credentials.client_secret, refresh_token, Some(&resource));

@@ -1001,6 +1001,25 @@
     "classic.tokenUnconfirmed": "No usable token has been reported. Token exchange may be pending or a new authorized pairing may be needed.",
     "classic.chooseDisconnect": "Choose the zrok or Tailscale connection to disconnect.",
     "classic.pairingView": "View / replace pairing details",
+    "geminiAccounts.title": "Paired Gemini accounts",
+    "geminiAccounts.count": "{count} of {max} accounts paired",
+    "geminiAccounts.empty": "No Gemini account is paired yet.",
+    "geminiAccounts.clientPrefix": "Client {prefix}",
+    "geminiAccounts.pairedAt": "Paired",
+    "geminiAccounts.lastUsed": "Last used",
+    "geminiAccounts.neverUsed": "Not used yet",
+    "geminiAccounts.unknownTime": "Unknown",
+    "geminiAccounts.active": "Access token active",
+    "geminiAccounts.expired": "Access token expired; refresh available",
+    "geminiAccounts.refreshExpired": "Refresh expired; pair again",
+    "geminiAccounts.revoke": "Revoke account",
+    "geminiAccounts.revoked": "Gemini account revoked",
+    "geminiAccounts.revokeFailed": "Could not revoke that Gemini account.",
+    "geminiAccounts.add": "Add another account",
+    "geminiAccounts.addUnavailable": "Add another account requires exactly one verified Gemini route.",
+    "geminiAccounts.limit": "All 8 Gemini account slots are in use. Revoke an account before adding another.",
+    "geminiAccounts.routeZrok": "zrok2",
+    "geminiAccounts.routeTailscale": "Tailscale",
     "classic.resume": "Resume saved route",
     "classic.observed": "Observed",
     "classic.notObserved": "Not yet observed",
@@ -1102,6 +1121,25 @@
     "classic.tokenUnconfirmed": "ยังไม่พบโทเคนที่ยืนยันว่าใช้ได้ อาจกำลังแลกโทเคนหรือจำเป็นต้องจับคู่ใหม่โดยยืนยันอีกครั้ง",
     "classic.chooseDisconnect": "เลือกตัดการเชื่อมต่อ zrok หรือ Tailscale ที่ต้องการ",
     "classic.pairingView": "ดู / เปลี่ยนข้อมูลจับคู่",
+    "geminiAccounts.title": "บัญชี Gemini ที่จับคู่แล้ว",
+    "geminiAccounts.count": "จับคู่แล้ว {count} จาก {max} บัญชี",
+    "geminiAccounts.empty": "ยังไม่มีบัญชี Gemini ที่จับคู่",
+    "geminiAccounts.clientPrefix": "ไคลเอนต์ {prefix}",
+    "geminiAccounts.pairedAt": "จับคู่เมื่อ",
+    "geminiAccounts.lastUsed": "ใช้ล่าสุด",
+    "geminiAccounts.neverUsed": "ยังไม่ได้ใช้",
+    "geminiAccounts.unknownTime": "ไม่ทราบ",
+    "geminiAccounts.active": "โทเคนเข้าถึงยังใช้ได้",
+    "geminiAccounts.expired": "โทเคนเข้าถึงหมดอายุ แต่ต่ออายุได้",
+    "geminiAccounts.refreshExpired": "โทเคนต่ออายุหมดอายุ ต้องจับคู่ใหม่",
+    "geminiAccounts.revoke": "ถอนบัญชี",
+    "geminiAccounts.revoked": "ถอนบัญชี Gemini แล้ว",
+    "geminiAccounts.revokeFailed": "ถอนบัญชี Gemini ไม่สำเร็จ",
+    "geminiAccounts.add": "เพิ่มบัญชีอีก",
+    "geminiAccounts.addUnavailable": "เพิ่มบัญชีได้เมื่อมีเส้นทาง Gemini ที่ยืนยันแล้วหนึ่งเส้นทางเท่านั้น",
+    "geminiAccounts.limit": "ใช้ครบ 8 ช่องบัญชี Gemini แล้ว ถอนบัญชีก่อนเพิ่มบัญชีใหม่",
+    "geminiAccounts.routeZrok": "zrok2",
+    "geminiAccounts.routeTailscale": "Tailscale",
     "classic.resume": "เชื่อมต่อที่อยู่เดิม",
     "classic.observed": "พบแล้ว",
     "classic.notObserved": "ยังไม่พบ",
@@ -2454,6 +2492,7 @@
         'A new local OAuth pairing window is unavailable.':'route.zrokErrorPairing',
         'Hosted zrok private state could not be verified.':'route.zrokErrorState',
         'Hosted zrok intent persistence could not be confirmed; route remains closed.':'route.zrokErrorState',
+        'All 8 Gemini account slots are in use. Revoke an account before adding another.':'geminiAccounts.limit',
       };
       // This one native message includes a transport address suffix. Match the
       // fixed public reason prefix only; never reflect any part of that suffix.
@@ -2723,6 +2762,7 @@
         'The private loopback gateway could not open.':'route.tsListener',
         'The one-time TLS route proof did not match the held listener.':'route.tsProof',
         'The gateway is not ready for a new local pairing.':'route.tsPairing',
+        'All 8 Gemini account slots are in use. Revoke an account before adding another.':'geminiAccounts.limit',
       };
       toast(t(typeof error === 'string' && Object.hasOwn(reasons,error) ? reasons[error] : 'route.tsManagedFailed'));
     } finally {
@@ -2863,6 +2903,85 @@
     return row;
   }
 
+  async function geminiAccountAction(command, args, successKey) {
+    if (!canEdit()) return;
+    state.stopping = true;
+    invalidateOwnerReads(false);
+    render();
+    try {
+      const success = await invoke(command, args);
+      if (success === true && successKey) toast(t(successKey));
+    } catch (error) {
+      const reasons = {
+        'All 8 Gemini account slots are in use. Revoke an account before adding another.':'geminiAccounts.limit',
+        'The gateway is not ready for a new local pairing.':'route.tsPairing',
+      };
+      toast(t(typeof error === 'string' && Object.hasOwn(reasons,error) ? reasons[error] : 'geminiAccounts.revokeFailed'));
+    } finally {
+      if (await reconcileOwnerAction()) {
+        await Promise.all([refreshSettings(),refreshConnections()]);
+        render();
+      }
+    }
+  }
+
+  function geminiAccountsPanel() {
+    const z = hostedZrokStatus(), ts = hostedTailscaleStatus();
+    const routes = [];
+    if (z?.proof_ready) routes.push({key:'zrok', status:z, label:t('geminiAccounts.routeZrok')});
+    if (ts?.proof_ready) routes.push({key:'tailscale', status:ts, label:t('geminiAccounts.routeTailscale')});
+    if (!routes.length) return [];
+    const nodes = [];
+    for (const route of routes) {
+      const accounts = Array.isArray(route.status.accounts) ? route.status.accounts : [];
+      const max = Number.isInteger(route.status.max_accounts) && route.status.max_accounts > 0 ? route.status.max_accounts : 8;
+      const block = el('div','route-setup');
+      const head = el('div','route-head');
+      head.append(el('b','', t('geminiAccounts.title') + ' · ' + route.label));
+      block.append(head);
+      block.append(hint(t('geminiAccounts.count', {count: accounts.length, max})));
+      if (!accounts.length) block.append(hint(t('geminiAccounts.empty')));
+      for (const account of accounts) {
+        if (!account || typeof account.account_id !== 'string' || typeof account.client_id_prefix !== 'string') continue;
+        const row = el('div','gemini-account');
+        row.dataset.accountId = account.account_id;
+        const rowHead = el('div','route-head');
+        rowHead.append(el('b','', t('geminiAccounts.clientPrefix', {prefix: account.client_id_prefix})));
+        const stateKey = account.refresh_active ? (account.access_active ? 'geminiAccounts.active' : 'geminiAccounts.expired') : 'geminiAccounts.refreshExpired';
+        rowHead.append(tag(t(stateKey)));
+        row.append(rowHead);
+        const paired = Number.isFinite(account.paired_at) && account.paired_at > 0 ? formatTime(account.paired_at) : t('geminiAccounts.unknownTime');
+        const used = Number.isFinite(account.last_used) && account.last_used > 0 ? formatTime(account.last_used) : t('geminiAccounts.neverUsed');
+        row.append(hint(t('geminiAccounts.pairedAt') + ': ' + paired + ' · ' + t('geminiAccounts.lastUsed') + ': ' + used));
+        const revoke = editButton(t('geminiAccounts.revoke'), () => {
+          const live = route.key === 'zrok' ? hostedZrokStatus() : hostedTailscaleStatus();
+          const current = Array.isArray(live?.accounts) ? live.accounts.find(item => item.account_id === account.account_id) : null;
+          if (!current || !live?.proof_ready) return;
+          return geminiAccountAction('revoke_gemini_account', {route: route.key, accountId: account.account_id}, 'geminiAccounts.revoked');
+        });
+        revoke.dataset.focus = 'gemini-account-revoke-' + route.key + '-' + account.client_id_prefix;
+        row.append(revoke);
+        block.append(row);
+      }
+      if (routes.length === 1 && accounts.length > 0 && accounts.length < max) {
+        const add = editButton(t('geminiAccounts.add'), () => {
+          const live = route.key === 'zrok' ? hostedZrokStatus() : hostedTailscaleStatus();
+          if (!live?.proof_ready) return;
+          if (route.key === 'zrok') return hostedZrokAction('arm_hosted_zrok_pairing', {add:true});
+          return managedTailscaleAction('arm_hosted_tailscale_pairing', {add:true});
+        });
+        add.dataset.focus = 'gemini-account-add-' + route.key;
+        block.append(add);
+      } else if (accounts.length >= max) {
+        block.append(hint(t('geminiAccounts.limit')));
+      } else if (routes.length > 1 && accounts.length > 0) {
+        block.append(hint(t('geminiAccounts.addUnavailable')));
+      }
+      nodes.push(block);
+    }
+    return nodes;
+  }
+
   function renderConnectionsSetup() {
     const scroll = elements.setupBody.scrollTop;
         const previousTailscale = elements.setupBody.querySelector('details[data-tailscale-setup]');
@@ -2923,6 +3042,10 @@
       ['classic.request',state.connectionsFresh&&!!geminiChannel,!!geminiChannel?.request_seen],
     ];
     byId('geminiStages').replaceChildren(...stages.map(([k,known,v])=>el('li','',t(k)+': '+stageValue(known,v))));
+    const accountsBox=byId('geminiAccounts');
+    const accountNodes=geminiAccountsPanel();
+    accountsBox.hidden=accountNodes.length===0;
+    accountsBox.replaceChildren(...accountNodes);
     const zp=byId('native-zrok'),tp=byId('native-tailscale');
     zp.replaceChildren(hostedZrokControls(preservedHostedZrok));
     tp.replaceChildren(routeRow('tailscale',channels.tailscale,preservedTailscale,preservedManaged));

@@ -1241,6 +1241,18 @@ fn native_pair_owner(
     }
 }
 
+fn pairing_accounts(
+    lifecycle: &Lifecycle,
+    marker: &Arc<()>,
+    tailscale: bool,
+) -> Result<Vec<comgu_core_runtime::PairedAccount>, String> {
+    if tailscale {
+        lifecycle.with_hosted_tailscale(marker, |owner| owner.accounts())
+    } else {
+        lifecycle.with_hosted_zrok(marker, |owner| owner.accounts())
+    }
+}
+
 /// A resumable OAuth record is not a pending PIN, and does not by itself
 /// prove that an external client made a request.
 fn pairing_is_resumable(
@@ -1270,33 +1282,53 @@ async fn present_pairing(
     action: Arc<OwnerAction>,
     tailscale: bool,
     verified_consent: bool,
+    add: bool,
 ) -> Result<bool, String> {
     if window.label() != "home" || !window.is_focused().unwrap_or(false) {
         return Err("Open pairing from the active local ComGu window.".into());
     }
+    let initial_accounts = if add {
+        let check = lifecycle.clone();
+        let session = marker.clone();
+        tauri::async_runtime::spawn_blocking(move || pairing_accounts(&check, &session, tailscale))
+            .await
+            .map_err(|_| "Pairing status unavailable.".to_owned())??
+    } else {
+        Vec::new()
+    };
     if !verified_consent {
-        let check = lifecycle.clone();
-        let session = marker.clone();
-        let resumable = tauri::async_runtime::spawn_blocking(move || {
-            pairing_is_resumable(&check, &session, tailscale)
-        })
-        .await
-        .map_err(|_| "Pairing status unavailable.".to_owned())??;
-        if resumable {
-            // Do not arm, emit a secret or copy anything. Recheck the same
-            // host and still-resumable pairing just before showing status.
-            return native_owner_dialog(window, "Gemini is already paired",
-                "ComGu can resume the existing OAuth pairing on this verified route. No new PIN or client secret is needed. This is pairing status, not proof of a recent Gemini request.".into(),
-                OwnerDialogKind::Details,
-                move || pairing_is_resumable(&lifecycle, &marker, tailscale).unwrap_or(false)
-            ).await;
-        }
-        let check = lifecycle.clone();
-        let session = marker.clone();
-        if !native_owner_dialog(window.clone(), "View Gemini pairing details",
-            "Show the four fields in a native window for this verified route? If a pairing is already pending, ComGu reuses its original details and deadline. If none is pending, this starts a five-minute pairing window. No clipboard writes occur unless you choose a field.".into(),
-            OwnerDialogKind::Confirm, move || if tailscale { check.hosted_tailscale_current(&session, true) } else { check.hosted_zrok_current(&session, true) }).await? {
-            return Ok(false);
+        if add {
+            let check = lifecycle.clone();
+            let session = marker.clone();
+            if !native_owner_dialog(window.clone(), "Add another Gemini account",
+                "Start a five-minute pairing window for another Gemini account? Existing paired accounts stay connected. Up to 8 accounts can be paired; revoke an account first if all slots are in use. No clipboard writes occur unless you choose a field.".into(),
+                OwnerDialogKind::Confirm, move || if tailscale { check.hosted_tailscale_current(&session, true) } else { check.hosted_zrok_current(&session, true) }).await? {
+                return Ok(false);
+            }
+        } else {
+            let check = lifecycle.clone();
+            let session = marker.clone();
+            let resumable = tauri::async_runtime::spawn_blocking(move || {
+                pairing_is_resumable(&check, &session, tailscale)
+            })
+            .await
+            .map_err(|_| "Pairing status unavailable.".to_owned())??;
+            if resumable {
+                // Do not arm, emit a secret or copy anything. Recheck the same
+                // host and still-resumable pairing just before showing status.
+                return native_owner_dialog(window, "Gemini is already paired",
+                    "ComGu can resume the existing OAuth pairing on this verified route. No new PIN or client secret is needed. This is pairing status, not proof of a recent Gemini request.".into(),
+                    OwnerDialogKind::Details,
+                    move || pairing_is_resumable(&lifecycle, &marker, tailscale).unwrap_or(false)
+                ).await;
+            }
+            let check = lifecycle.clone();
+            let session = marker.clone();
+            if !native_owner_dialog(window.clone(), "View Gemini pairing details",
+                "Show the four fields in a native window for this verified route? If a pairing is already pending, ComGu reuses its original details and deadline. If none is pending, this starts a five-minute pairing window. No clipboard writes occur unless you choose a field.".into(),
+                OwnerDialogKind::Confirm, move || if tailscale { check.hosted_tailscale_current(&session, true) } else { check.hosted_zrok_current(&session, true) }).await? {
+                return Ok(false);
+            }
         }
     }
     let mut replacing: Option<comgu_core_runtime::PendingPairTicket> = None;
@@ -1352,6 +1384,26 @@ async fn present_pairing(
                 {
                     PairDialogResult::Done => return Ok(true),
                     PairDialogResult::Expired => {
+                        if add {
+                            let check = lifecycle.clone();
+                            let session = marker.clone();
+                            let initial = initial_accounts.clone();
+                            let appeared = tauri::async_runtime::spawn_blocking(move || {
+                                pairing_accounts(&check, &session, tailscale).map(|accounts| {
+                                    accounts.iter().any(|account| {
+                                        !initial
+                                            .iter()
+                                            .any(|old| old.account_id == account.account_id)
+                                    })
+                                })
+                            })
+                            .await
+                            .map_err(|_| "Pairing status unavailable.".to_owned())??;
+                            if appeared {
+                                return Ok(true);
+                            }
+                            return Err("Pairing details closed because this PIN expired or is no longer current. Open pairing again if needed.".into());
+                        }
                         let paired = if tailscale {
                             lifecycle.with_hosted_tailscale(&marker, |owner| {
                                 owner
@@ -1494,18 +1546,32 @@ pub async fn folder_list(
         );
         let hosted_zrok = lifecycle.hosted_zrok_session().ok().and_then(|(marker, owner)| {
             let status = owner.status();
-            // No saved URL, proof path/response, PIN or OAuth client returned.
-            // Recheck the in-process incarnation after the status snapshot.
+            let accounts = if status.proof_ready {
+                owner.accounts().unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            // No saved URL, proof path/response, PIN, OAuth client secret or
+            // token returned; paired accounts expose only a digest handle,
+            // client id prefix and timestamps. Recheck the in-process
+            // incarnation after the status snapshot.
             lifecycle.hosted_zrok_current(&marker, false).then(|| {
                 serde_json::json!({"available":status.available, "busy":status.busy, "retry_wait":status.retry_wait, "saved_ready":status.saved_ready,"saved_route":status.saved_route,"startup_approved":status.startup_approved,
-                    "proof_ready":status.proof_ready, "paired":status.paired, "resumable":status.resumable})
+                    "proof_ready":status.proof_ready, "paired":status.paired, "resumable":status.resumable,
+                    "accounts":accounts, "max_accounts":comgu_core_runtime::MAX_ACCOUNTS})
             })
         });
         let hosted_tailscale = lifecycle.hosted_tailscale_session().ok().and_then(|(marker,owner)| {
             let status=owner.status();
+            let accounts = if status.proof_ready {
+                owner.accounts().unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             lifecycle.hosted_tailscale_current(&marker,false).then(|| serde_json::json!({
                 "available":status.available,"busy":status.busy,"retained":status.retained,"proof_ready":status.proof_ready,
-                "paired":status.paired,"resumable":status.resumable
+                "paired":status.paired,"resumable":status.resumable,
+                "accounts":accounts,"max_accounts":comgu_core_runtime::MAX_ACCOUNTS
             }))
         });
         let cloudflared_configured = settings.cloudflared_configured();
@@ -2191,11 +2257,21 @@ pub async fn show_hosted_tailscale_url(
 pub async fn arm_hosted_tailscale_pairing(
     window: tauri::WebviewWindow,
     lifecycle: State<'_, Lifecycle>,
+    add: Option<bool>,
 ) -> Result<bool, String> {
     let lifecycle = lifecycle.inner().clone();
     let action = Arc::new(lifecycle.begin_hosted_zrok_action()?);
     let (marker, _) = lifecycle.hosted_tailscale_session()?;
-    present_pairing(window, lifecycle, marker, action, true, false).await
+    present_pairing(
+        window,
+        lifecycle,
+        marker,
+        action,
+        true,
+        false,
+        add.unwrap_or(false),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2264,7 +2340,7 @@ pub async fn connect_hosted_zrok(
     .map_err(|_| "Hosted route verification could not complete.".to_owned())??;
     if !connection.paired && !connection.resumable {
         // A cancelled detail dialog is not a failed route verification.
-        present_pairing(window, lifecycle, marker, action, false, true)
+        present_pairing(window, lifecycle, marker, action, false, true, false)
             .await
             .map_err(|e| format!("Route verified. {e}"))?;
     }
@@ -2328,11 +2404,75 @@ pub async fn show_hosted_zrok_url(
 pub async fn arm_hosted_zrok_pairing(
     window: tauri::WebviewWindow,
     lifecycle: State<'_, Lifecycle>,
+    add: Option<bool>,
 ) -> Result<bool, String> {
     let lifecycle = lifecycle.inner().clone();
     let action = Arc::new(lifecycle.begin_hosted_zrok_action()?);
     let (marker, _) = lifecycle.hosted_zrok_session()?;
-    present_pairing(window, lifecycle, marker, action, false, false).await
+    present_pairing(
+        window,
+        lifecycle,
+        marker,
+        action,
+        false,
+        false,
+        add.unwrap_or(false),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn revoke_gemini_account(
+    window: tauri::WebviewWindow,
+    lifecycle: State<'_, Lifecycle>,
+    route: String,
+    account_id: String,
+) -> Result<bool, String> {
+    if window.label() != "home" || !window.is_focused().unwrap_or(false) {
+        return Err("Revoke a Gemini account from the active local ComGu window.".into());
+    }
+    let lifecycle = lifecycle.inner().clone();
+    let _action = lifecycle.begin_hosted_zrok_action()?;
+    let tailscale = match route.as_str() {
+        "zrok" => false,
+        "tailscale" => true,
+        _ => return Err("Choose a current Gemini connection.".into()),
+    };
+    let marker = if tailscale {
+        lifecycle.hosted_tailscale_session()?.0
+    } else {
+        lifecycle.hosted_zrok_session()?.0
+    };
+    let check = lifecycle.clone();
+    let session = Arc::clone(&marker);
+    if !native_owner_dialog(
+        window,
+        "Revoke Gemini account",
+        "Revoke this paired Gemini account? Its access and refresh tokens are removed immediately. Other paired accounts stay connected.".into(),
+        OwnerDialogKind::Confirm,
+        move || {
+            if tailscale {
+                check.hosted_tailscale_current(&session, true)
+            } else {
+                check.hosted_zrok_current(&session, true)
+            }
+        },
+    )
+    .await?
+    {
+        return Ok(false);
+    }
+    let worker = lifecycle.clone();
+    let session = Arc::clone(&marker);
+    tauri::async_runtime::spawn_blocking(move || {
+        if tailscale {
+            worker.with_hosted_tailscale(&session, |owner| owner.revoke_account(&account_id))
+        } else {
+            worker.with_hosted_zrok(&session, |owner| owner.revoke_account(&account_id))
+        }
+    })
+    .await
+    .map_err(|_| "Gemini account revoke could not complete.".to_owned())?
 }
 
 #[tauri::command]

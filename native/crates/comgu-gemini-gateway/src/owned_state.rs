@@ -372,7 +372,10 @@ fn tailscale_path(
 ) -> (std::path::PathBuf, usize) {
     use std::os::fd::AsRawFd;
     let (leaf, limit) = match record {
-        HostedOwnerRecord::Pairing => ("tailscale-native-pairing.json", 8192),
+        HostedOwnerRecord::Pairing => (
+            "tailscale-native-pairing.json",
+            crate::state::STATE_MAX_BYTES,
+        ),
         HostedOwnerRecord::Route => ("tailscale-native-route.json", 4096),
         HostedOwnerRecord::Resume => ("tailscale-native-resume.json", 4096),
         HostedOwnerRecord::Log => ("tailscale-native-log.jsonl", 16_384),

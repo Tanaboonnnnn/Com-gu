@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use comgu_gemini_gateway::crypto::{base64_standard_encode, digest_b64, opaque_token};
-use comgu_gemini_gateway::{BoxFuture, Clock, McpProxy, ProxyRequest, ProxyResponse};
+use comgu_gemini_gateway::{BoxFuture, Clock, McpProxy, PairingGrant, ProxyRequest, ProxyResponse};
 use serde_json::{Value, json};
 
 pub const REDIRECT: &str = "https://oauth-redirect.googleusercontent.com/r/test-app";
@@ -86,10 +86,21 @@ impl TestClock {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct StubProxy {
     inner: Arc<Mutex<Vec<ProxyRequest>>>,
     authorities: Arc<Mutex<Vec<comgu_gemini_gateway::gateway::AuthenticatedProxyAuthority>>>,
+    grant: PairingGrant,
+}
+
+impl Default for StubProxy {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(Vec::new())),
+            authorities: Arc::new(Mutex::new(Vec::new())),
+            grant: PairingGrant::new([1; 32], || true),
+        }
+    }
 }
 
 impl StubProxy {
@@ -111,8 +122,8 @@ impl StubProxy {
 }
 
 impl McpProxy for StubProxy {
-    fn pairing_grant(&self) -> comgu_gemini_gateway::PairingGrant {
-        comgu_gemini_gateway::PairingGrant::new([1; 32], || true)
+    fn pairing_grant(&self) -> PairingGrant {
+        self.grant.clone()
     }
     fn forward_authenticated(
         &self,
@@ -352,17 +363,14 @@ pub struct Tokens {
     pub response: Value,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn authorize_and_exchange(
+pub fn authorize_code(
     client: &TestClient,
     issuer: &str,
     client_id: &str,
-    client_secret: &str,
     pin: &str,
-    auth_method: &str,
     request_headers: &[(&str, &str)],
     origin_headers: &[(&str, &str)],
-) -> Tokens {
+) -> (String, String) {
     let redirect = REDIRECT;
     let (verifier, challenge) = pkce();
     let state = "state-fixture-1234567890";
@@ -408,12 +416,25 @@ pub fn authorize_and_exchange(
         .find(|(key, _)| key == "state")
         .map(|(_, value)| value.into_owned());
     assert_eq!(returned_state.as_deref(), Some(state));
+    (code, verifier)
+}
 
+#[allow(clippy::too_many_arguments)]
+pub fn exchange_code(
+    client: &TestClient,
+    client_id: &str,
+    client_secret: &str,
+    code: &str,
+    verifier: &str,
+    auth_method: &str,
+    request_headers: &[(&str, &str)],
+) -> TestResponse {
+    let redirect = REDIRECT;
     let mut pairs: Vec<(&str, &str)> = vec![
         ("grant_type", "authorization_code"),
-        ("code", code.as_str()),
+        ("code", code),
         ("redirect_uri", redirect),
-        ("code_verifier", verifier.as_str()),
+        ("code_verifier", verifier),
     ];
     let basic = format!(
         "Basic {}",
@@ -429,7 +450,37 @@ pub fn authorize_and_exchange(
         "none" => pairs.push(("client_id", client_id)),
         other => panic!("unknown auth method {other}"),
     }
-    let token = client.post_form("/token", &pairs, &headers);
+    client.post_form("/token", &pairs, &headers)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn authorize_and_exchange(
+    client: &TestClient,
+    issuer: &str,
+    client_id: &str,
+    client_secret: &str,
+    pin: &str,
+    auth_method: &str,
+    request_headers: &[(&str, &str)],
+    origin_headers: &[(&str, &str)],
+) -> Tokens {
+    let (code, verifier) = authorize_code(
+        client,
+        issuer,
+        client_id,
+        pin,
+        request_headers,
+        origin_headers,
+    );
+    let token = exchange_code(
+        client,
+        client_id,
+        client_secret,
+        &code,
+        &verifier,
+        auth_method,
+        request_headers,
+    );
     assert_eq!(token.status, 200, "token: {}", token.text());
     let response = token.json();
     Tokens {

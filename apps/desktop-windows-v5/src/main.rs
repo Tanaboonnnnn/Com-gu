@@ -132,6 +132,7 @@ fn main() -> std::process::ExitCode {
             lifecycle::stop_hosted_zrok,
             lifecycle::show_hosted_zrok_url,
             lifecycle::arm_hosted_zrok_pairing,
+            lifecycle::revoke_gemini_account,
             lifecycle::set_read_only,
             lifecycle::set_gemini_desktop,
             lifecycle::set_gemini_command,
