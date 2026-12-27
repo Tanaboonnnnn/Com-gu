@@ -2299,6 +2299,7 @@ class RecordProbe {
     $script:Facts.setup_button = 'observed'
 
     $script:Phase = 'setup_confirm'
+    $script:Facts.core_foreground_now = ([ComGu5ProofNative]::GetForegroundWindow() -eq $coreHwnd)
     $foregroundBeforeClick = [ComGu5ProofNative]::ForceForeground($coreHwnd)
     if (-not $foregroundBeforeClick) {
         Start-Sleep -Milliseconds 500
