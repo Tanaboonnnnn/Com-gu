@@ -5,7 +5,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, test, vi } from 'vitest';
-import { defaultConfig, getConfig, initConfigPath, loadConfig, saveConfig, updateConfig } from '../src/main/config.js';
+import { defaultConfig, getConfig, initConfigPath, loadConfig, onConfigCommitted, saveConfig, updateConfig } from '../src/main/config.js';
 import { createGeminiWorkspaceCore, geminiPairingDb, startGeminiConnection } from '../src/main/gemini-connection.js';
 import { loadGeminiSetup } from '../src/main/gemini-setup.js';
 import { lastRequestAt, startMcpServer } from '../src/main/mcp/server.js';
@@ -47,9 +47,19 @@ const fixtureStart: typeof startGeminiConnection = async options => {
       db: await geminiPairingDb(options.profileDirectory, options.issuer,
         workspace.workspaceGrant.storageKey, workspace.legacyStorageKeys)
     });
+    // Mirror startGeminiConnection: the primary folder owns the listener, other
+    // Gemini folders refresh the served set in place.
+    const stopWatching = onConfigCommitted(() => {
+      if (!workspace.unchanged()) {
+        workspace.workspaceGrant.invalidate();
+        return;
+      }
+      void workspace.refresh().catch(() => workspace.workspaceGrant.invalidate());
+    });
     return {
       begin: gateway.begin, revoke: gateway.revoke, status: gateway.status,
       async close() {
+        stopWatching();
         try { await gateway.close(); } finally { await workspace.close(); }
       }
     };
