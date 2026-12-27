@@ -147,11 +147,47 @@ pub fn confirm_fresh_local_defaults_setup()
         .map(ApprovedForegroundFreshLocalDefaults)
 }
 
+fn foreground_refusal_marker(stage: &'static str) -> String {
+    format!("COMGU_FRESH_SETUP_REFUSED:FOREGROUND:{stage}")
+}
+
+fn record_foreground_refusal(stage: &'static str) {
+    use std::io::Write as _;
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "{}",
+        foreground_refusal_marker(stage)
+    );
+}
+
+fn require_same_foreground(
+    window: HWND,
+    stage: &'static str,
+) -> Result<(), FreshSetupApprovalError> {
+    match current_foreground() {
+        Ok(current) if current == window => Ok(()),
+        Ok(_) => {
+            record_foreground_refusal(stage);
+            Err(FreshSetupApprovalError::Unqualified)
+        }
+        Err(error) => {
+            record_foreground_refusal(stage);
+            Err(error)
+        }
+    }
+}
+
 fn confirm_fresh_context(
     intended: IntendedSetup,
 ) -> Result<FreshApprovalContext, FreshSetupApprovalError> {
     let one_decision = OneDecision::take()?;
-    let window = current_foreground()?;
+    let window = match current_foreground() {
+        Ok(window) => window,
+        Err(error) => {
+            record_foreground_refusal("INITIAL");
+            return Err(error);
+        }
+    };
     let owner = subject().map_err(|_| FreshSetupApprovalError::Unqualified)?;
     // Shell DONT_VERIFY and the DOS mapping are metadata-only observations.
     // Anchor the decision to their exact values before human confirmation.
@@ -172,9 +208,7 @@ fn confirm_fresh_context(
         IntendedSetup::FolderAndLocalDefaults => &defaults_text,
     };
     let title = widen(b"ComGu 5 setup\0");
-    if current_foreground()? != window {
-        return Err(FreshSetupApprovalError::Unqualified);
-    }
+    require_same_foreground(window, "BEFORE_DIALOG")?;
     // SAFETY: the actual current process/thread window and both NUL terminated
     // buffers are live for the synchronous modal call. No privileged dialog.
     let approved_at = match unsafe {
@@ -189,9 +223,7 @@ fn confirm_fresh_context(
         IDNO => return Err(FreshSetupApprovalError::Declined),
         _ => return Err(FreshSetupApprovalError::Unavailable),
     };
-    if current_foreground()? != window {
-        return Err(FreshSetupApprovalError::Unqualified);
-    }
+    require_same_foreground(window, "AFTER_DIALOG")?;
     let approval = FreshApprovalContext {
         owner,
         local,
@@ -203,7 +235,8 @@ fn confirm_fresh_context(
     approval
         .revalidate_scope()
         .map_err(|_| FreshSetupApprovalError::Unqualified)?;
-    if current_foreground()? != window || approval.approved_at.elapsed() > CONSENT_AGE {
+    require_same_foreground(window, "FINAL")?;
+    if approval.approved_at.elapsed() > CONSENT_AGE {
         return Err(FreshSetupApprovalError::Unqualified);
     }
     Ok(approval)
@@ -880,6 +913,26 @@ mod tests {
         ] {
             assert!(one_native_volume(&invalid.encode_utf16().collect::<Vec<_>>()).is_none());
         }
+    }
+
+    #[test]
+    fn foreground_refusal_markers_are_fixed() {
+        assert_eq!(
+            foreground_refusal_marker("INITIAL"),
+            "COMGU_FRESH_SETUP_REFUSED:FOREGROUND:INITIAL"
+        );
+        assert_eq!(
+            foreground_refusal_marker("BEFORE_DIALOG"),
+            "COMGU_FRESH_SETUP_REFUSED:FOREGROUND:BEFORE_DIALOG"
+        );
+        assert_eq!(
+            foreground_refusal_marker("AFTER_DIALOG"),
+            "COMGU_FRESH_SETUP_REFUSED:FOREGROUND:AFTER_DIALOG"
+        );
+        assert_eq!(
+            foreground_refusal_marker("FINAL"),
+            "COMGU_FRESH_SETUP_REFUSED:FOREGROUND:FINAL"
+        );
     }
 
     #[test]

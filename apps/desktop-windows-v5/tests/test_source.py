@@ -270,6 +270,26 @@ class SourceChecks(unittest.TestCase):
         self.assertIn("setup_hosted_window(&worker, offer, &setup_owner)", owner)
         self.assertIn("intake.offer_and_wait().map_err(Confirmation)?", owner)
 
+    def test_home_window_is_created_visible_before_core_startup(self):
+        main = (APP / "src/main.rs").read_text(encoding="utf-8")
+        self.assertNotIn(".visible(false)", main)
+        for item in (
+            ".theme(Some(theme.native()))",
+            ".background_color(theme.background())",
+            ".inner_size(1080.0, 700.0)",
+            ".resizable(true)",
+            ".decorations(true)",
+            ".fullscreen(false)",
+            "desktop_session::show_home(&home)?",
+        ):
+            self.assertIn(item, main)
+        self.assertLess(main.index("WebviewWindowBuilder::new"),
+                        main.index("desktop_session::show_home(&home)?"))
+        self.assertLess(main.index("desktop_session::show_home(&home)?"),
+                        main.index("desktop_session::install(app.handle())"))
+        self.assertLess(main.index("desktop_session::install(app.handle())"),
+                        main.index("setup_lifecycle.launch_initial()"))
+
     def test_activity_client_uses_the_shared_wire_codec_and_private_pipe(self):
         rust = (APP / "src/activity.rs").read_text(encoding="utf-8")
         for item in (

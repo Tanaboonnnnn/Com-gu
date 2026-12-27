@@ -166,7 +166,10 @@ pub(super) fn deliver_if_requested(
     unsafe {
         ShowWindow(button, SW_HIDE);
     }
-    window.require_foreground()?;
+    if let Err(refusal) = window.require_foreground() {
+        record_refusal(refusal);
+        return Err(refusal);
+    }
     let decision = confirm_fresh_local_defaults_setup();
     if !is_open(window.window) {
         return Err(FirstRunRefusal::Unavailable);
@@ -183,6 +186,24 @@ pub(super) fn deliver_if_requested(
         let _ = unsafe { ShowWindow(window.window, SW_HIDE) };
     }
     sent
+}
+
+fn refusal_detail(refusal: FirstRunRefusal) -> &'static str {
+    match refusal {
+        FirstRunRefusal::Occupied => "OCCUPIED",
+        FirstRunRefusal::Unsafe => "UNSAFE",
+        FirstRunRefusal::Unavailable => "UNAVAILABLE",
+        FirstRunRefusal::Busy => "BUSY",
+    }
+}
+
+fn record_refusal(refusal: FirstRunRefusal) {
+    use std::io::Write as _;
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "COMGU_FIRST_RUN_REFUSED:FOREGROUND:{}",
+        refusal_detail(refusal)
+    );
 }
 
 fn has_decision() -> bool {
@@ -246,5 +267,16 @@ mod tests {
         assert!(!ui.event().is_null());
         disconnect();
         drop(worker);
+    }
+
+    #[test]
+    fn foreground_refusal_detail_is_fixed_and_distinct() {
+        assert_eq!(refusal_detail(crate::FirstRunRefusal::Occupied), "OCCUPIED");
+        assert_eq!(refusal_detail(crate::FirstRunRefusal::Unsafe), "UNSAFE");
+        assert_eq!(
+            refusal_detail(crate::FirstRunRefusal::Unavailable),
+            "UNAVAILABLE"
+        );
+        assert_eq!(refusal_detail(crate::FirstRunRefusal::Busy), "BUSY");
     }
 }
