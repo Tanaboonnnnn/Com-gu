@@ -835,7 +835,13 @@ fn maintenance(inner: &RuntimeInner) -> Result<TickReport, JobError> {
             .collect()
     };
     if local.is_empty() {
-        return Ok(report);
+        let store = inner
+            .store
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if !store.has_running()? {
+            return Ok(report);
+        }
     }
     let mut store = inner
         .store

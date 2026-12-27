@@ -997,3 +997,53 @@ fn durable_cancel_before_running_registration_denies_effect_admission_without_he
 fn default_poll_interval_keeps_idle_wakeups_lean() {
     assert_eq!(RuntimeConfig::new(2).poll_interval_ms, 250);
 }
+
+#[test]
+fn idle_maintenance_still_expires_a_stranded_running_row() {
+    let profile = TempProfile::new();
+    let clock = ManualClock::new(1_000);
+    let started = Arc::new(AtomicBool::new(false));
+    let release = Gate::new();
+    let mut handlers = HandlerRegistry::new();
+    {
+        let started = Arc::clone(&started);
+        let release = release.clone();
+        handlers
+            .register("stranded", move |_ctx: &JobContext, _payload: &[u8]| {
+                started.store(true, Ordering::SeqCst);
+                release.wait();
+                JobCompletion::succeeded("late")
+            })
+            .unwrap();
+    }
+    let config = RuntimeConfig::new(1)
+        .with_clock(clock.clock())
+        .with_poll_interval_ms(60_000);
+    let (runtime, _) = JobRuntime::open(&profile.0, Mode::CreateNew, config, handlers).unwrap();
+    let job = runtime
+        .submit(
+            SubmitRequest::new("key-stranded", "stranded", EffectClass::SideEffecting)
+                .with_timeout_ms(100),
+        )
+        .unwrap()
+        .job;
+    assert!(wait_for(
+        || started.load(Ordering::SeqCst),
+        Duration::from_secs(5)
+    ));
+    runtime
+        .inner
+        .running
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .remove(&job.id);
+    clock.advance(100);
+    let report = runtime.tick().unwrap();
+    assert_eq!(report.timed_out, vec![job.id.clone()]);
+    assert_eq!(
+        runtime.get(&job.id).unwrap().unwrap().state,
+        JobState::TimedOut
+    );
+    release.release();
+    runtime.shutdown();
+}
