@@ -130,6 +130,15 @@ pub struct PreparedConfinement {
 }
 
 impl PreparedConfinement {
+    /// Linux confinement is per-process Landlock/seccomp state and does not use
+    /// a Windows capability SID; the scope is ignored.
+    pub fn prepare_scoped(
+        policy: &ConfinementPolicy,
+        _scope: &Path,
+    ) -> Result<Self, ConfinementError> {
+        Self::prepare(policy)
+    }
+
     pub fn prepare(policy: &ConfinementPolicy) -> Result<Self, ConfinementError> {
         policy
             .validate()

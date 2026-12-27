@@ -150,6 +150,11 @@ When `ExecManager::with_jobs(runtime, recorder)` is wired:
   fail closed. `ExecConfig::with_confinement(policy)` pins an explicit policy
   and always fails closed; `ExecConfig::without_confinement()` disables
   confinement explicitly and reports `confinement = "disabled"`.
+  `ExecConfig::with_confinement_scope(profile)` (set by the Core runtime to
+  the profile directory) makes Windows reuse one stable per-profile capability
+  SID and grant each approved root once instead of propagating and revoking
+  ACLs per session; an explicit `with_confinement(policy)` keeps the
+  per-session SID so a narrower policy is not widened by shared grants.
 - `tty: false` plain-pipe mode (the terminal engine is PTY-only).
 - Live Core/profile startup under a real `ProfileLease` (Windows path-based
   lease acquisition is unsupported by design; tests use the fixture proof).

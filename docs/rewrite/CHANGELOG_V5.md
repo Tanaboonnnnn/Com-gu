@@ -1,5 +1,8 @@
 # ComGu 5 (native) changelog
 
+## Unreleased — 5.0.6
+- Windows `exec_command` reuses one stable per-profile capability SID and grants each approved root once instead of propagating and revoking ACLs per session; core shutdown no longer waits on ACL revocation. Files moved into an approved folder from outside keep their old DACL with inheritance disabled, so they do not receive the capability ACE; re-enable inheritance on the moved path (`icacls <path> /inheritance:e`, add `/T` for a folder) or grant the profile capability SID directly to repair confined writes.
+
 ## Unreleased — 5.0.5
 - Pair the Gemini gateway with up to 8 accounts at once. State schema v2 stores per-client registrations, codes and token digests, migrates existing v1 pairings in place, and enforces the account cap at arming, registration and exchange. The Gemini panel lists paired accounts with paired/last-used times, revokes one account without disconnecting the others, and adds another account through a fresh five-minute pairing window.
 - Give the Gemini connector the same Core and Desktop tools and grants as ChatGPT: one shared folder and permission scope, no Gemini-only approvals, legacy Gemini-only fields inert and stripped on edit, and data-free withheld receipts after authorization loss.

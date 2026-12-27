@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Platform {
     Windows,
@@ -70,3 +72,25 @@ mod unsupported;
     target_os = "macos"
 )))]
 pub use unsupported::PreparedConfinement;
+
+/// Reconciles the profile's Windows capability grants with the approved roots.
+///
+/// On Windows, revokes the stable capability ACE from any previously granted
+/// root that is not in `approved_roots` and ensures the ACE is present on each
+/// `write_roots` entry. On other platforms this is a no-op so the Linux and
+/// macOS confinement paths are unchanged.
+pub fn reconcile_write_roots(
+    scope: &Path,
+    approved_roots: &[PathBuf],
+    write_roots: &[PathBuf],
+) -> Result<(), ConfinementError> {
+    #[cfg(windows)]
+    {
+        windows::reconcile_write_roots(scope, approved_roots, write_roots)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (scope, approved_roots, write_roots);
+        Ok(())
+    }
+}

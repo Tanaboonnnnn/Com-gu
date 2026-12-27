@@ -11,6 +11,7 @@ pub(crate) struct SpawnRequest {
     pub env: Vec<(OsString, OsString)>,
     pub size: TerminalSize,
     pub confinement: Option<ConfinementPolicy>,
+    pub confinement_scope: Option<PathBuf>,
 }
 
 pub(crate) fn confinement_error(error: ConfinementError) -> TerminalError {

@@ -80,9 +80,14 @@ impl PlatformSession {
             .stdout(Stdio::from(stdout_fd))
             .stderr(Stdio::from(stderr_fd));
 
-        let prepared = match &request.confinement {
-            Some(policy) => Some(PreparedConfinement::prepare(policy).map_err(confinement_error)?),
-            None => None,
+        let prepared = match (&request.confinement, &request.confinement_scope) {
+            (Some(policy), Some(scope)) => Some(
+                PreparedConfinement::prepare_scoped(policy, scope).map_err(confinement_error)?,
+            ),
+            (Some(policy), None) => {
+                Some(PreparedConfinement::prepare(policy).map_err(confinement_error)?)
+            }
+            (None, _) => None,
         };
 
         // SAFETY: the closure runs in the forked child before exec and only
@@ -417,6 +422,7 @@ mod tests {
                 env: Vec::new(),
                 size: TerminalSize::default(),
                 confinement: None,
+                confinement_scope: None,
             };
             let (platform, reader) = PlatformSession::spawn(request).expect("spawn");
             let _ = sender.send("spawned");

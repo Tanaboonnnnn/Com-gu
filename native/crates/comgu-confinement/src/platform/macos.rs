@@ -8,6 +8,7 @@
 
 use crate::platform::{ConfinementError, Enforcement, Platform};
 use crate::policy::ConfinementPolicy;
+use std::path::Path;
 
 pub struct PreparedConfinement {
     _private: (),
@@ -15,6 +16,13 @@ pub struct PreparedConfinement {
 
 impl PreparedConfinement {
     pub fn prepare(_policy: &ConfinementPolicy) -> Result<Self, ConfinementError> {
+        Err(ConfinementError::UnsupportedPlatform)
+    }
+
+    pub fn prepare_scoped(
+        _policy: &ConfinementPolicy,
+        _scope: &Path,
+    ) -> Result<Self, ConfinementError> {
         Err(ConfinementError::UnsupportedPlatform)
     }
 
