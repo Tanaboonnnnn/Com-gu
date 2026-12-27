@@ -15,7 +15,6 @@ use comgu_gemini_gateway::{
     RestoreOptions, RunningGateway,
 };
 use comgu_mcp_server::RunningServer;
-use comgu_mcp_server::server::AuthenticatedGeminiDesktopHandle;
 use comgu_tunnel::LoopbackTarget;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -93,10 +92,9 @@ mod retained_route {
             let Ok(settings) = Settings::load(&self.profile) else {
                 return false;
             };
-            let mut roots = settings.approved_roots.iter().filter(|r| r.gemini != "off");
+            let mut roots = settings.approved_roots.iter().filter(|r| r.chatgpt);
             settings.connections.gemini_gateway
-                && roots.next().is_some_and(|r| r.alias == self.root)
-                && roots.next().is_none()
+                && roots.any(|r| r.alias == self.root)
                 && !settings
                     .approved_roots
                     .iter()
@@ -146,12 +144,9 @@ mod retained_route {
         let bytes = RunningGateway::read_retained_owner_route(&path)?;
         let record = RouteRecord::parse(&bytes).map_err(|_| GatewayError::RouteMismatch)?;
         let settings = Settings::load(profile).map_err(|_| GatewayError::RetainedPairRequired)?;
-        let mut approved = settings.approved_roots.iter().filter(|r| r.gemini != "off");
+        let mut approved = settings.approved_roots.iter().filter(|r| r.chatgpt);
         if !settings.connections.gemini_gateway
-            || !approved
-                .next()
-                .is_some_and(|r| r.alias == record.selected_root)
-            || approved.next().is_some()
+            || !approved.any(|r| r.alias == record.selected_root)
             || settings
                 .approved_roots
                 .iter()
@@ -223,10 +218,7 @@ mod retained_route {
         });
         let target =
             LoopbackTarget::parse(server.gemini_url()).map_err(|_| GatewayError::InvalidRoute)?;
-        let proxy: Arc<dyn McpProxy> = Arc::new(
-            CoreMcpProxy::new(target, exact_grant)
-                .with_authenticated_desktop(server.authenticated_gemini_desktop()),
-        );
+        let proxy: Arc<dyn McpProxy> = Arc::new(CoreMcpProxy::new(target, exact_grant));
         RunningGateway::restore_retained_owner_route(
             &owned_path,
             &record.selected_root,
@@ -269,10 +261,7 @@ impl GatewayProvider {
             );
             return None;
         };
-        let proxy: Arc<dyn McpProxy> = Arc::new(
-            CoreMcpProxy::new(target, grant)
-                .with_authenticated_desktop(server.authenticated_gemini_desktop()),
-        );
+        let proxy: Arc<dyn McpProxy> = Arc::new(CoreMcpProxy::new(target, grant));
         let state_dir = profile.join(GATEWAY_STATE_DIR);
         let result = match config.route {
             Some(route) => {
@@ -421,28 +410,18 @@ fn gateway_reason(error: GatewayError) -> &'static str {
 }
 
 /// Loopback HTTP proxy from the gateway's authenticated `/mcp` endpoint to
-/// the Core MCP server's Gemini combined surface.
+/// the Core MCP server's Gemini combined surface. Gemini exposes the same
+/// Core and Desktop tools as ChatGPT, so every authenticated request is
+/// forwarded to the raw Gemini route with the OAuth session authority checked
+/// before dispatch and after the response.
 pub(crate) struct CoreMcpProxy {
     target: LoopbackTarget,
     grant: PairingGrant,
-    authenticated_desktop: Option<AuthenticatedGeminiDesktopHandle>,
 }
 
 impl CoreMcpProxy {
     pub(crate) fn new(target: LoopbackTarget, grant: PairingGrant) -> Self {
-        Self {
-            target,
-            grant,
-            authenticated_desktop: None,
-        }
-    }
-
-    pub(crate) fn with_authenticated_desktop(
-        mut self,
-        handle: Option<AuthenticatedGeminiDesktopHandle>,
-    ) -> Self {
-        self.authenticated_desktop = handle;
-        self
+        Self { target, grant }
     }
 }
 
@@ -451,11 +430,6 @@ impl McpProxy for CoreMcpProxy {
         self.grant.clone()
     }
     fn forward(&self, request: ProxyRequest) -> BoxFuture<'static, ProxyResponse> {
-        // The legacy internal seam carries no OAuth authority. It must never
-        // send desktop calls to the raw Gemini endpoint either.
-        if let Some(response) = self.unregistered_desktop_response(&request) {
-            return Box::pin(async move { response });
-        }
         self.forward_workspace(request)
     }
 
@@ -464,77 +438,7 @@ impl McpProxy for CoreMcpProxy {
         request: ProxyRequest,
         authority: AuthenticatedProxyAuthority,
     ) -> BoxFuture<'static, ProxyResponse> {
-        // Workspace tools retain their original independently scoped raw
-        // routing. Only discovery/initialize and exact desktop/terminal calls enter
-        // the optional in-process authenticated scope.
-        let refused = self.unregistered_desktop_response(&request);
-        let catalog = self.authenticated_desktop.is_some()
-            && request.method == "POST"
-            && comgu_mcp_server::strict_json::parse(&request.body)
-                .ok()
-                .is_some_and(|value| {
-                    matches!(
-                        value.get("method").and_then(serde_json::Value::as_str),
-                        Some("initialize" | "tools/list" | "server/discover")
-                    )
-                });
-        if let Some(handle) = self.authenticated_desktop.clone()
-            && (catalog
-                || refused.is_some()
-                || (request.method == "POST" && handle.has_equivalent_files()))
-        {
-            let headers = match comgu_mcp_server::http::parse_head(
-                proxy_request_head(&self.target, &request).as_bytes(),
-            ) {
-                Ok(head) => head.headers,
-                Err(_) => {
-                    return Box::pin(async {
-                        ProxyResponse::json(400, &serde_json::json!({"error":"bad_request"}))
-                    });
-                }
-            };
-            let grant = self.grant.clone();
-            let matching_principal = authority.principal() == request.principal;
-            let principal = comgu_gemini_gateway::crypto::sha256(authority.principal().as_bytes());
-            let lifetime_grant = grant.clone();
-            let lifetime_authority = authority.clone();
-            let session_current: Arc<dyn Fn() -> bool + Send + Sync> =
-                Arc::new(move || matching_principal && authority.is_current_for(&grant));
-            let lifetime_current: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
-                matching_principal && lifetime_authority.lifetime_current_for(&lifetime_grant)
-            });
-            return Box::pin(async move {
-                into_proxy_response(
-                    handle
-                        .dispatch(
-                            &headers,
-                            &request.body,
-                            principal,
-                            session_current,
-                            lifetime_current,
-                        )
-                        .await,
-                )
-            });
-        }
-        let Some(response) = refused else {
-            return self.forward_authenticated_workspace(request, authority);
-        };
-        let grant = self.grant.clone();
-        Box::pin(async move {
-            // No separate owner opt-in/actual backend: retain an ordinary
-            // unregistered-tool response. A bearer alone is not Desktop approval.
-            let current = tokio::task::spawn_blocking(move || {
-                authority.principal() == request.principal && authority.is_current_for(&grant)
-            })
-            .await
-            .unwrap_or(false);
-            if current {
-                response
-            } else {
-                ProxyResponse::json(401, &serde_json::json!({"error":"invalid_token"}))
-            }
-        })
+        self.forward_authenticated_workspace(request, authority)
     }
 }
 
@@ -562,7 +466,7 @@ impl CoreMcpProxy {
                 let current = || matching_principal && authority.is_current_for(&grant);
                 // Revalidate on the blocking worker, including after connect
                 // and before sending any HTTP bytes. A raw Core credential
-                // authorizes only its workspace; it cannot substitute for
+                // authorizes only its surface; it cannot substitute for
                 // the current OAuth session or hosted ingress proof.
                 let (response, attempted) = forward_blocking_checked(&target, &request, &current);
                 if !attempted || current() {
@@ -582,27 +486,6 @@ impl CoreMcpProxy {
                 Err(_) => ProxyResponse::text(502, "bad gateway"),
             }
         })
-    }
-
-    fn unregistered_desktop_response(&self, request: &ProxyRequest) -> Option<ProxyResponse> {
-        if request.method != "POST" {
-            return None;
-        }
-        let head = proxy_request_head(&self.target, request);
-        let headers = match comgu_mcp_server::http::parse_head(head.as_bytes()) {
-            Ok(head) => head.headers,
-            Err(_) => {
-                return Some(ProxyResponse::json(
-                    400,
-                    &serde_json::json!({"error":"bad_request"}),
-                ));
-            }
-        };
-        let response = comgu_mcp_server::server::unregistered_gemini_authenticated_call(
-            &headers,
-            &request.body,
-        )?;
-        Some(into_proxy_response(response))
     }
 }
 
@@ -731,7 +614,7 @@ fn withheld_workspace_response(
         return invalid_proxy_authority();
     };
     let confirmed = confirmed_workspace_patch(request, response);
-    comgu_mcp_server::server::withheld_gemini_patch_response(
+    comgu_mcp_server::server::withheld_gemini_response(
         &head.headers,
         &request.body,
         confirmed,
@@ -933,51 +816,25 @@ mod tests {
     }
 
     #[test]
-    fn desktop_calls_never_reach_raw_loopback_even_without_oauth_proof() {
-        // A raw connection would fail with 502; these responses are generated
-        // in-process and cannot start the desktop backend.
-        let target = LoopbackTarget::parse("http://127.0.0.1:9/mcp/gemini/secret-route").unwrap();
+    fn desktop_calls_forward_to_the_raw_gemini_route_like_core_tools() {
+        let response = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 16\r\nConnection: close\r\n\r\n{\"result\":\"ok\"}\n";
+        let (addr, handle) = serve_once(response);
+        let target =
+            LoopbackTarget::parse(&format!("http://{addr}/mcp/gemini/secret-route")).unwrap();
         let proxy = CoreMcpProxy::new(target, PairingGrant::new([1; 32], || true));
         let mut call = request();
         call.headers.clear();
         call.body =
             br#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"observe"}}"#
                 .to_vec();
-        let legacy = block_on(proxy.forward(call.clone()));
-        assert_eq!(legacy.status, 200);
-        assert_eq!(legacy.content_type.as_deref(), Some("text/event-stream"));
-        assert!(
-            String::from_utf8(legacy.body)
-                .unwrap()
-                .contains("Tool observe not found")
-        );
-        call.headers = vec![
-            ("mcp-protocol-version".into(), "2026-07-28".into()),
-            ("mcp-method".into(), "tools/call".into()),
-            ("mcp-name".into(), "computer".into()),
-        ];
-        call.body = br#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"computer","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#.to_vec();
-        let modern = block_on(proxy.forward(call.clone()));
-        assert_eq!(modern.status, 200);
-        assert_eq!(modern.content_type.as_deref(), Some("application/json"));
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&modern.body).unwrap()["error"]["message"],
-            "Tool computer not found"
-        );
-        call.headers[2].1 = "observe".into();
-        let mismatch = block_on(proxy.forward(call.clone()));
-        assert_eq!(mismatch.status, 400);
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&mismatch.body).unwrap()["error"]["code"],
-            -32020
-        );
-        call.headers.clear();
-        call.body = br#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"read","name":"computer"}}"#.to_vec();
-        let ambiguous = block_on(proxy.forward(call.clone()));
-        assert_eq!(ambiguous.status, 400);
-        call.body =
-            br#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"read"}}"#.to_vec();
-        assert_eq!(block_on(proxy.forward(call)).status, 502);
+        let result = block_on(proxy.forward(call));
+        assert_eq!(result.status, 200);
+        assert_eq!(result.body, b"{\"result\":\"ok\"}\n");
+        let raw = String::from_utf8(handle.join().unwrap()).unwrap();
+        assert!(raw.starts_with("POST /mcp/gemini/secret-route HTTP/1.1\r\n"));
+        assert!(raw.ends_with(
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"observe"}}"#
+        ));
     }
 
     #[test]

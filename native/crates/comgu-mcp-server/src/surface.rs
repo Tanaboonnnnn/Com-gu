@@ -20,7 +20,7 @@ use crate::tools::{
 pub(crate) const PROTECTED_RESOURCE_PREFIX: &str = "/.well-known/oauth-protected-resource";
 
 const CORE_INSTRUCTIONS: &str = "ComGu Core exposes approved files, patches and a terminal on this computer. Read before editing, stay inside the approved workspace roots, and use only the tools and permissions the app currently grants.";
-const GEMINI_INSTRUCTIONS: &str = "ComGu Gemini exposes approved files, patches, a terminal, and desktop observation and control on this computer. Read before editing, stay inside the approved workspace roots, and use only the tools and permissions the app currently grants.";
+const GEMINI_INSTRUCTIONS: &str = "ComGu Gemini exposes the same approved files, patches, terminal and desktop tools as ComGu Core and Desktop on this computer. Read before editing, stay inside the approved workspace roots, and use only the tools and permissions the app currently grants.";
 
 /// One surface's static policy row.
 #[derive(Clone, Copy, Debug)]
@@ -116,7 +116,7 @@ pub(crate) static PROFILES: [SurfaceProfile; 3] = [
         resource_name: "ComGu Gemini",
         instructions: GEMINI_INSTRUCTIONS,
         route_prefix: "/mcp/gemini/",
-        placement: DesktopPlacement::SeparateSurface,
+        placement: DesktopPlacement::Disabled,
         tool_set: ToolSet::CoreThenDesktop,
     },
 ];
@@ -132,10 +132,11 @@ impl SurfaceProfile {
 
     pub(crate) const fn placement(&self, desktop_backend_wired: bool) -> DesktopPlacement {
         match (self.surface, desktop_backend_wired) {
-            // The separate, credential-admitted Desktop route is active only
-            // for an explicitly installed host backend. Its discovery cache
-            // must still intersect the live owner Desktop capability grants.
-            (Surface::Desktop, true) => DesktopPlacement::SeparateSurface,
+            // The separate, credential-admitted Desktop route and the Gemini
+            // combined surface expose Desktop tools only for an explicitly
+            // installed host backend. Their discovery cache must still
+            // intersect the live owner Desktop capability grants.
+            (Surface::Desktop | Surface::Gemini, true) => DesktopPlacement::SeparateSurface,
             _ => self.placement,
         }
     }

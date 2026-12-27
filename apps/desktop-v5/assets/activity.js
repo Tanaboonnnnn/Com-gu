@@ -191,6 +191,8 @@
       'step.chatgptDesc': 'Add the Core connector in ChatGPT; the Desktop connector is optional.',
       'step.gemini': 'Connect Gemini',
       'step.geminiDesc': 'Gemini can find and read approved files when the corresponding tools are reported. No live edit tool is reported.',
+      'step.geminiParityDesc': 'Gemini exposes the same Core and Desktop tools as ChatGPT under the shared folder and permission grants.',
+      'cn.geminiParity': 'Same tools as ChatGPT',
       'step.routing': 'Route through a tunnel (optional)',
       'step.routingDesc': 'Manage saved OpenAI, Tailscale observation or zrok2 configuration. Live routing is verified separately.',
       'route.setupOpenAi': 'Set up OpenAI Core tunnel',
@@ -647,6 +649,8 @@
       'step.chatgptDesc': 'เพิ่มคอนเนกเตอร์ Core ใน ChatGPT · คอนเนกเตอร์ Desktop เป็นตัวเลือก',
       'step.gemini': 'เชื่อมต่อ Gemini',
       'step.geminiDesc': 'Gemini ค้นหาและอ่านไฟล์ที่อนุมัติได้เมื่อ Core รายงานเครื่องมือที่เกี่ยวข้อง ยังไม่รายงานเครื่องมือแก้ไขที่ใช้งานได้',
+      'step.geminiParityDesc': 'Gemini ใช้เครื่องมือ Core และ Desktop ชุดเดียวกับ ChatGPT ภายใต้โฟลเดอร์และสิทธิ์ที่แชร์ร่วมกัน',
+      'cn.geminiParity': 'เครื่องมือเดียวกับ ChatGPT',
       'step.routing': 'เส้นทางผ่านทันเนล (ไม่บังคับ)',
       'step.routingDesc': 'จัดการการตั้งค่า OpenAI การตรวจ Tailscale หรือ zrok2 ที่บันทึกไว้ สถานะเชื่อมต่อจริงตรวจสอบแยกกัน',
       'route.setupOpenAi': 'ตั้งค่าทันเนล OpenAI Core',
@@ -1672,161 +1676,6 @@
     return button;
   }
 
-  // Local grant eligibility comes only from the native owner-only folder
-  // view, not browser OS detection, a projected tool or a saved edit mode.
-  function geminiDesktopGrant() {
-    const saved = state.editor?.gemini_desktop_enabled;
-    return state.core?.owned && state.editorFresh && typeof saved === 'boolean' ? saved : null;
-  }
-
-  function geminiDesktopRights() {
-    if (!state.coreFresh || !state.toolsFresh || !coreRunning() || state.stopping || state.toolsError || state.core?.owner_busy || (state.core?.owned && (geminiDesktopGrant() !== true || state.editor?.gemini_desktop_available !== true))) return [];
-    const gemini = pickSurface(state.tools, 'gemini');
-    const caps = gemini?.capabilities;
-    if (!caps || !Array.isArray(gemini.tools)) return [];
-    const live = name => gemini.tools.some(tool => tool.name === name && tool.live === true);
-    const rights = [];
-    if (caps.screen === true && live('observe')) rights.push('screen');
-    if (live('computer')) {
-      if (caps.control === true && state.settings?.read_only !== true) rights.push('control');
-      if (caps.clipboard_read === true) rights.push('clipboard_read');
-      if (caps.clipboard_write === true && state.settings?.read_only !== true) rights.push('clipboard_write');
-    }
-    return rights;
-  }
-
-  function geminiDesktopStatus() {
-    const rights = geminiDesktopRights();
-    if (rights.length) return t('geminiDesktop.reported', { rights: rights.map(right => t('geminiDesktop.' + right)).join(', ') });
-    const saved = geminiDesktopGrant();
-    return t(saved === true ? 'geminiDesktop.pending' : saved === false ? 'geminiDesktop.off' : 'geminiDesktop.unknown');
-  }
-
-  const expandedGeminiScope=new Set();
-  function geminiDesktopPermission(page) {
-    const row = el('div','owner-scope');
-    const details = el('details','owner-scope-details');
-    details.open=expandedGeminiScope.has(page);
-    details.addEventListener('toggle',()=>{
-      if(!details.isConnected)return;
-      if(details.open)expandedGeminiScope.add(page);else expandedGeminiScope.delete(page);
-    });
-    const main=el('summary','owner-scope-summary');
-    const name = document.createElement('span');
-    name.className = 'perm-name';
-    name.textContent = t('geminiDesktop.title');
-    const status = document.createElement('span');
-    status.className = 'perm-sub';
-    status.id = 'gemini-desktop-status-' + page;
-    status.textContent = geminiDesktopStatus();
-    if (state.core?.owned && state.editor?.gemini_desktop_available === false) status.textContent += '. ' + t('geminiDesktop.unavailable');
-    const note = document.createElement('span');
-    note.className = 'perm-sub';
-    note.id = 'gemini-desktop-note-' + page;
-    note.textContent = t('geminiDesktop.note');
-    main.append(name, status);
-    details.append(main,note);
-    row.append(details);
-    const saved = geminiDesktopGrant() ?? ((state.core?.owned || state.core?.owner_busy)
-      && typeof state.editor?.gemini_desktop_enabled === 'boolean' ? state.editor.gemini_desktop_enabled : null);
-    if (saved !== null) {
-      const toggle = editButton('', () => {
-        if (!canEdit() || geminiDesktopGrant() !== saved || (!saved && state.editor?.gemini_desktop_available !== true)) return;
-        return saveSetting(() => invoke('set_gemini_desktop', { enabled: !saved }));
-      });
-      toggle.disabled = !canEdit() || (!saved && state.editor?.gemini_desktop_available !== true);
-      toggle.dataset.focus = 'gemini-desktop-' + page;
-      toggle.className = 'owner-scope-switch';
-      toggle.setAttribute('role', 'switch');
-      toggle.setAttribute('aria-label', t('geminiDesktop.title'));
-      toggle.setAttribute('aria-checked', String(saved));
-      toggle.setAttribute('aria-describedby', status.id + ' ' + note.id);
-      row.append(toggle);
-    }
-    return row;
-  }
-
-  function geminiEditOffer(root) {
-    return canEdit() && state.editor?.gemini_edit_backend_supported === true
-      && state.settings?.read_only === false && root.gemini_edit_available === true;
-  }
-
-  function geminiLiveTool(name, grant) {
-    const gemini = pickSurface(state.tools, 'gemini');
-    return state.coreFresh && state.toolsFresh && coreRunning() && !state.stopping && !state.core?.owner_busy && !state.toolsError
-      && gemini?.capabilities?.[grant] === true && Array.isArray(gemini.tools)
-      && gemini.tools.some(tool => tool.name === name && tool.live === true);
-  }
-
-  function geminiEditTools() {
-    if (state.settings?.read_only === true) return [];
-    return ['apply_patch','files_patch_v1'].filter(name => geminiLiveTool(name, 'edit') && pickSurface(state.tools, 'gemini')?.capabilities?.read === true);
-  }
-
-  function geminiReportedPatchRights() {
-    if (state.settings?.read_only === true) return [];
-    const rights = ['create','edit','move_file','delete_file']
-      .filter(grant => geminiLiveTool('apply_patch', grant));
-    // A legacy Edit catalog reports only edit. Additional operation bits
-    // come from the current native projection, not from saved full mode.
-    return rights.some(grant => grant !== 'edit') ? rights : [];
-  }
-
-  function geminiSummaryKey() {
-    if (geminiReportedPatchRights().length) return 'FullPatch';
-    if (geminiEditTools().length) return 'Edit';
-    if (state.editorFresh && state.editor?.gemini_edit_backend_supported === true) return 'Qualified';
-    if (state.editorFresh && state.editor?.gemini_edit_backend_supported === false) return '';
-    return 'Unknown';
-  }
-
-  function geminiDescription() {
-    const edits = geminiEditTools().join(', ');
-    const commandGranted = state.core?.owned
-      ? state.editorFresh && state.editor?.roots?.some(root => root.gemini_command === true && root.gemini_command_active === true)
-      : true;
-    const commands = state.settings?.read_only === true || !commandGranted ? []
-      : ['exec_command','write_stdin'].filter(name => geminiLiveTool(name, 'command'));
-    return t('step.gemini' + geminiSummaryKey() + 'Desc', { tools: edits, rights: geminiReportedPatchRights().map(grant => t('patch.' + grant)).join(', ') }) + ' '
-      + t(geminiLiveTool('view_image', 'read') ? 'geminiFile.imageLive' : 'geminiFile.imagePending') + ' '
-      + t(commands.length ? 'geminiFile.commandLive' : 'geminiFile.commandPending', { tools: commands.join(', ') });
-  }
-
-  function geminiConnectorTag() {
-    const mode = geminiSummaryKey();
-    return t(mode === 'FullPatch' ? 'cn.geminiFullPatchLive' : mode === 'Edit' ? 'cn.geminiEditLive'
-      : mode === 'Qualified' ? 'cn.geminiEditPending'
-      : mode === 'Unknown' ? 'cn.geminiUnknown' : 'cn.geminiReadOnly');
-  }
-
-  function geminiCommandOffer(root) {
-    return canEdit() && !state.core?.owner_busy && state.settings?.read_only === false
-      && root.gemini !== 'off' && root.gemini_command_available === true;
-  }
-
-  function folderCommandControls(root) {
-    if (typeof root.gemini_command !== 'boolean') return [];
-    const saved = root.gemini_command;
-    const note = hint(t(saved ? (root.gemini_command_active === true ? 'geminiCommand.on' : 'geminiCommand.savedPending') : 'geminiCommand.off') + '. '
-      + (root.gemini_command_available === true ? '' : t('geminiCommand.unavailable') + '. ')
-      + t('geminiCommand.note'));
-    note.id = 'gemini-command-note-' + root.alias;
-    note.classList.add('gemini-grant-note');
-    const button = editButton(t('geminiCommand.title'), () => {
-      // Confirm only a current owner hint. Native code revalidates eligibility
-      // and consent, so neither this button nor a stale projection is authority.
-      const current = state.editor?.roots?.find(candidate => candidate.alias === root.alias);
-      if (!canEdit() || state.core?.owner_busy || !current || current.path !== root.path
-          || current.gemini_command !== saved || (!saved && !geminiCommandOffer(current))) return;
-      return saveSetting(() => invoke('set_gemini_command', { alias:root.alias, enabled:!saved }));
-    });
-    button.dataset.focus = 'gemini-command-' + root.alias;
-    button.setAttribute('aria-pressed', String(saved));
-    button.setAttribute('aria-describedby', note.id);
-    button.disabled = !canEdit() || !!state.core?.owner_busy || (!saved && !geminiCommandOffer(root));
-    return [button, note];
-  }
-
   function folderControls(root) {
     const group = document.createElement('div');
     group.className = 'folder-controls';
@@ -1835,33 +1684,25 @@
     const alias = root.alias;
     const currentRoot = () => {
       const current = state.editor?.roots?.find(candidate => candidate.alias === alias);
-      return canEdit() && current && current.path === root.path && current.chatgpt === root.chatgpt
-        && current.gemini === root.gemini && current.gemini_command === root.gemini_command ? current : null;
+      return canEdit() && current && current.path === root.path && current.chatgpt === root.chatgpt ? current : null;
     };
-    const share = (chatgpt, gemini) => {
+    const share = chatgpt => {
       if (!currentRoot()) return;
-      return saveSetting(() => invoke('folder_share', { alias, chatgpt, gemini }));
+      return saveSetting(() => invoke('folder_share', { alias, chatgpt }));
     };
-    const equivalent = chatgpt => {
-      if (currentRoot()?.gemini_equivalent_available !== true) return;
-      return saveSetting(() => invoke('folder_share_equivalent', { alias, chatgpt }));
-    };
-    const hasGemini = ['read','edit','full'].includes(root.gemini);
-    const providers=el('div','root-providers');
-    providers.setAttribute('role','group'); providers.setAttribute('aria-label','/'+alias);
-    function shareToggle(label, checked, allowed, action, cls) {
-      const wrap=el('label'), box=el('input',cls);
-      box.type='checkbox'; box.checked=checked; box.disabled=!canEdit() || !allowed;
-      box.dataset.focus=cls+'-'+alias; box.setAttribute('aria-label',label+' /'+alias);
-      box.addEventListener('change',()=>{const wanted=box.checked; box.checked=checked;
-        if(currentRoot() && allowed && wanted!==checked) action(wanted);});
-      wrap.append(box,label); providers.append(wrap);
-    }
-    shareToggle('GPT',root.chatgpt,true,on=>share(on,root.gemini),'root-enabled-toggle');
-    shareToggle('Gemini',hasGemini,hasGemini || root.gemini_equivalent_available===true,
-      on=>on?equivalent(root.chatgpt):share(root.chatgpt,'off'),'root-gemini-toggle');
-    const scope=el('span','folder-scope');
-    if (hasGemini) scope.textContent=root.gemini==='full'?t(root.gemini_equivalent_active?'edit.sameAccessSaved':'edit.sameAccessPending'):t('edit.customAccess',{mode:t('edit.'+root.gemini)});
+    const providers = el('div', 'root-providers');
+    providers.setAttribute('role', 'group');
+    providers.setAttribute('aria-label', '/' + alias);
+    const wrap = el('label'), box = el('input', 'root-enabled-toggle');
+    box.type = 'checkbox'; box.checked = root.chatgpt; box.disabled = !canEdit();
+    box.dataset.focus = 'root-enabled-toggle-' + alias;
+    box.setAttribute('aria-label', 'ChatGPT & Gemini /' + alias);
+    box.addEventListener('change', () => {
+      const wanted = box.checked; box.checked = root.chatgpt;
+      if (currentRoot() && wanted !== root.chatgpt) share(wanted);
+    });
+    wrap.append(box, 'ChatGPT & Gemini');
+    providers.append(wrap);
     group.append(providers);
     const advanced = document.createElement('details');
     advanced.className = 'folder-advanced';
@@ -1870,52 +1711,7 @@
     summary.textContent = t('edit.advanced');
     advanced.append(summary, row);
     group.append(advanced);
-    const mode = document.createElement('select');
-    mode.setAttribute('aria-label', 'Gemini /' + alias);
-    mode.dataset.focus = 'gemini-' + alias;
-    const editOffered = geminiEditOffer(root);
-    for (const value of ['off', 'read', 'edit', ...(root.gemini === 'full' ? ['full'] : [])]) {
-      if (value === 'edit' && root.gemini !== 'edit' && !editOffered) continue;
-      const option = document.createElement('option');
-      option.value = value;
-      option.textContent = 'Gemini · ' + t(value === 'full' ? 'edit.sameAccessSaved' : value === 'edit' && !editOffered
-        ? 'edit.geminiRetained' : value === 'edit' ? 'edit.geminiEditExisting' : 'edit.' + value);
-      mode.append(option);
-    }
-    mode.value = root.gemini;
-    mode.disabled = !canEdit();
-    const qualified = state.editorFresh && state.editor?.gemini_edit_backend_supported === true
-      && state.settings?.read_only === false && root.gemini_edit_available === true;
-    const editBackend = state.editor?.gemini_edit_backend_supported === true;
-    const grantHint = root.gemini === 'edit'
-      ? qualified ? 'edit.geminiQualifiedSaved'
-        : editBackend ? 'edit.geminiRetainedUnqualifiedLimit' : 'edit.geminiRetainedLimit'
-      : qualified ? 'edit.geminiOfferLimit'
-        : editBackend ? 'edit.geminiUnqualifiedLimit' : 'edit.geminiLimit';
-    const grantNote = hint(t(grantHint));
-    grantNote.id = 'gemini-grant-limit-' + alias;
-    grantNote.classList.add('gemini-grant-note');
-    if (root.gemini !== 'full') mode.setAttribute('aria-describedby', grantNote.id);
-    mode.addEventListener('change', () => {
-      if (!canEdit() || !['off', 'read', 'edit'].includes(mode.value)) { mode.value = root.gemini; return; }
-      if (mode.value === 'edit' && root.gemini !== 'edit' && !geminiEditOffer(root)) {
-        mode.value = root.gemini;
-        return;
-      }
-      share(root.chatgpt, mode.value);
-    });
-    // The normal full-access row has no duplicate Edit/Command toggles.
-    // Advanced mode still supports explicit downgrade/revocation; existing
-    // narrower settings remain editable and are never upgraded on load.
-    const commandControls = root.gemini === 'full' ? [] : folderCommandControls(root);
-    const upgrade = editButton(t('edit.sameAccess'), () => equivalent(root.chatgpt));
-    upgrade.dataset.focus = 'equivalent-' + alias;
-    upgrade.disabled ||= root.gemini_equivalent_available !== true;
-    const upgradeControls = root.gemini === 'full' && root.gemini_equivalent_active === true ? []
-      : hasGemini && root.gemini_equivalent_available === true ? [upgrade] : [];
-    if (scope.textContent) advanced.append(scope);
-    const existingControls = () => [mode, ...upgradeControls, rename, remove, ...commandControls,
-      ...(root.gemini === 'full' ? [hint(t('edit.fullRenameNote'))] : [grantNote])];
+    const existingControls = () => [rename, remove];
     const rename = editButton(t('edit.rename'), () => {
       const input = document.createElement('input');
       input.type='text'; input.className='root-rename'; input.value = alias;
@@ -1927,7 +1723,7 @@
         const restore = panel => {
           if (!canEdit() || !profile || state.settings?.profile !== profile) return false;
           const current = state.editor.roots?.find(candidate => candidate.alias === alias);
-          if (!current || current.path !== root.path || current.chatgpt !== root.chatgpt || current.gemini !== root.gemini) return false;
+          if (!current || current.path !== root.path || current.chatgpt !== root.chatgpt) return false;
           const access = panel.querySelector('[data-focus="' + CSS.escape('rename-' + alias) + '"]');
           if (!access || access.disabled) return false;
           access.click();
@@ -1986,7 +1782,7 @@
     if (state.editorStatus) elements.permsBody.append(hint(t('edit.owner' + state.editorStatus)));
     if (state.tools && !state.toolsFresh) elements.permsBody.append(hint(t('st.lastKnown')));
     if (!caps) {
-      elements.permsBody.append(empty(t('perm.none')), geminiDesktopPermission('home'));
+      elements.permsBody.append(empty(t('perm.none')));
       return;
     }
     for (const group of grantGroups) {
@@ -2033,19 +1829,15 @@
       }
       row.append(list);elements.permsBody.append(row);
     }
-    elements.permsBody.append(geminiDesktopPermission('home'));
   }
 
   function renderHomeFolders() {
     const open = new Set([...elements.foldersBody.querySelectorAll('details[data-folder-advanced][open]')].map(node => node.dataset.folderAdvanced));
     elements.foldersBody.replaceChildren();
-    const windows=state.coreFresh&&state.core?.platform==='windows';
-    const normal=byId('home-add-folder'),gemini=byId('home-add-gemini');
+    const normal=byId('home-add-folder');
     normal.disabled=!canEdit();
-    normal.querySelector('span').textContent=windows?'GPT':t('classic.addShort');
-    normal.title=windows?t('classic.addGptFolder'):t('edit.add');
-    gemini.hidden=!windows;gemini.disabled=!windows||!canEdit()||state.editor?.gemini_folder_add_available!==true;
-    gemini.title=t('classic.addGeminiFolder');
+    normal.querySelector('span').textContent=t('classic.addShort');
+    normal.title=t('edit.add');
     if (state.editorStatus) elements.foldersBody.append(hint(t('edit.owner' + state.editorStatus)));
     const roots = state.editor?.roots || state.settings?.approved_roots || null;
     setText(elements.foldersCount, roots ? String(roots.length) : '—');
@@ -2189,13 +1981,13 @@
     ]);
     if (!changed('home', key)) return;
     // Refresh telemetry without replacing focused controls or an unsaved alias.
-    if (changed('home-perms', JSON.stringify([lang, state.tools, state.toolsFresh, state.coreFresh, state.settings?.read_only, canEdit(), state.editorStatus, geminiDesktopGrant(), state.editor?.gemini_desktop_available, geminiDesktopStatus()]))) {
+    if (changed('home-perms', JSON.stringify([lang, state.tools, state.toolsFresh, state.coreFresh, state.settings?.read_only, canEdit(), state.editorStatus]))) {
       renderHomePerms();
     }
     if (changed('home-folders', JSON.stringify([
       lang, state.coreFresh, state.core?.core, state.settings?.profile, !!state.editor, state.editor?.roots || state.settings?.approved_roots,
-      state.editor?.gemini_edit_backend_supported, state.settings?.read_only,
-      !!state.settingsError, state.editorStatus, canEdit(), state.core?.owner_busy, state.core?.platform,state.editor?.gemini_folder_add_available,
+      state.settings?.read_only,
+      !!state.settingsError, state.editorStatus, canEdit(), state.core?.owner_busy, state.core?.platform,
     ]))) {
       renderHomeFolders();
     }
@@ -2453,14 +2245,14 @@
 
   function hostedGeminiRoots() {
     return Array.isArray(state.editor?.roots)
-      ? state.editor.roots.filter(root => ['read','edit','full'].includes(root.gemini))
+      ? state.editor.roots.filter(root => root.chatgpt)
         .sort((a,b) => a.alias < b.alias ? -1 : a.alias > b.alias ? 1 : 0) : [];
   }
 
   // Compare the entire native owner snapshot, not just the primary alias.
   // Never send roots, grants or paths to this command; native code obtains them independently.
   function hostedRootSnapshot(roots) {
-    return JSON.stringify(roots.map(root => [root.alias, root.path, root.gemini]));
+    return JSON.stringify(roots.map(root => [root.alias, root.path, root.chatgpt]));
   }
 
   async function hostedZrokAction(command, args, successKey) {
@@ -3016,7 +2808,7 @@
       key: focus.dataset.fieldKey, value: focus.value, start: focus.selectionStart, end: focus.selectionEnd,
     } : null;
         const roots = (state.core?.owned || state.core?.owner_busy) && Array.isArray(state.editor?.roots)
-      ? state.editor.roots.filter(root => root.chatgpt || ['read', 'edit', 'full'].includes(root.gemini))
+      ? state.editor.roots.filter(root => root.chatgpt)
       : state.settings && Array.isArray(state.settings.approved_roots)
         ? state.settings.approved_roots
         : null;
@@ -3033,7 +2825,7 @@
     const actualCall=state.connectionsFresh && !!coreChannel?.request_seen && isActiveState(coreChannel?.state);
     const stageValue=(known,v)=>t(!known?'st.notReported':v?'classic.observed':'classic.notObserved');
     setText(byId('geminiScope'),hostedRoots.length?hostedRoots.map(r=>'/'+r.alias).join(', '):t('folders.empty'));
-    setText(byId('geminiStatus'),geminiDescription());
+    setText(byId('geminiStatus'),t('step.geminiParityDesc'));
     const freshGem=verified&&!!(z||ts);
     const stages=[
       ['classic.local',state.coreFresh,coreRunning()],
@@ -3054,7 +2846,7 @@
     const disconnect=byId('geminiDisconnect');const liveGem=[!!(z?.proof_ready||z?.busy),!!(ts?.proof_ready||ts?.busy||ts?.retained)];
     disconnect.hidden=!liveGem.includes(true);disconnect.disabled=!canEdit();
     disconnect.title=liveGem.every(Boolean)?t('classic.chooseDisconnect'):t(liveGem[0]?'route.zrokHostedStop':'route.tsManagedStop');
-    byId('native-gemini-details').replaceChildren(connectorCard('gemini','ComGu Gemini',geminiConnectorTag(),surfaceServer('gemini'),geminiChannel),geminiDesktopPermission('connections'));
+    byId('native-gemini-details').replaceChildren(connectorCard('gemini','ComGu Gemini',t('cn.geminiParity'),surfaceServer('gemini'),geminiChannel));
     const local=byId('native-core-first');local.replaceChildren();
     if(!running){local.append(hint(t('step.core')),powerButton());}
     const other=byId('setup-advanced-routes'); other.replaceChildren(manualOriginRow());
@@ -3149,7 +2941,7 @@
       state.core, state.coreError, state.coreFresh, state.toolsFresh, state.connectionsFresh,
       state.settings?.approved_roots, state.settingsError, state.editor, state.editorFresh, state.editorStatus, state.stopping,
       state.connections, state.connectionsError,
-      SURFACES.map(surfaceServer), geminiDescription(), geminiDesktopStatus(),
+      SURFACES.map(surfaceServer),
     ]);
     if (changed('connection-setup', setupKey)) renderConnectionsSetup();
     if (changed('connection-channels', JSON.stringify([lang, state.connections, state.connectionsFresh]))) renderConnectionsChannels();
@@ -3488,13 +3280,10 @@
       elements.capsList.append(empty(t('tl.notReported')));
       return;
     }
-    if (state.surface === 'gemini') elements.toolsList.append(hint(geminiDescription()), hint(geminiDesktopStatus()));
+    if (state.surface === 'gemini') elements.toolsList.append(hint(t('step.geminiParityDesc')));
     const tools = Array.isArray(surface.tools) ? surface.tools : [];
-    const desktopRights = state.surface === 'gemini' ? geminiDesktopRights() : null;
     const fresh = state.coreFresh && state.toolsFresh;
-    const isLive = tool => tool.live === true && (!desktopRights || (tool.name === 'observe'
-      ? desktopRights.includes('screen') : tool.name === 'computer'
-        ? desktopRights.some(right => right !== 'screen') : true));
+    const isLive = tool => tool.live === true;
     let live = 0;
     for (const tool of tools) {
       if (isLive(tool)) live += 1;
@@ -3519,8 +3308,7 @@
       }
     }
     const caps = surface.capabilities || {};
-    const grantLive = grant => desktopRights && ['screen','control','clipboard_read','clipboard_write'].includes(grant)
-      ? desktopRights.includes(grant) : caps[grant] === true;
+    const grantLive = grant => caps[grant] === true;
     let granted = 0;
     for (const grant of grantNames) {
       if (grantLive(grant)) granted += 1;
@@ -3533,15 +3321,15 @@
       const on = grantLive(grant);
       const chip = editButton(grant, () => {
         const current = pickSurface(state.tools, selectedSurface)?.capabilities;
-        if (state.surface !== selectedSurface || selectedSurface === 'gemini' || !current
+        if (state.surface !== selectedSurface || !current
             || !canSetPermission(!on) || (current[grant] === true) !== on) return;
         return saveSetting(() => invoke('set_permission', { name: grant, enabled: !on }));
       });
       chip.className = 'tag is-mono' + (on && fresh ? ' is-live' : '');
       chip.dataset.focus = 'tool-' + grant;
       chip.setAttribute('aria-pressed', String(on));
-      chip.disabled = selectedSurface === 'gemini' || !canSetPermission(!on);
-      chip.title = t(state.settings?.read_only && selectedSurface !== 'gemini' && (!on || canSetPermission(false))
+      chip.disabled = !canSetPermission(!on);
+      chip.title = t(state.settings?.read_only && (!on || canSetPermission(false))
         ? on ? 'tl.revokeReadOnly' : 'tl.enableBlocked'
         : on ? 'tl.granted' : 'tl.notGranted');
       chips.append(chip);
@@ -3550,7 +3338,7 @@
   }
 
   function renderTools() {
-    const key = lang + '|' + JSON.stringify([state.tools, state.toolsError, state.toolsFresh, state.coreFresh, state.surface, state.editor, state.editorFresh, state.editorStatus, state.stopping, state.core?.owned, state.settings?.read_only, geminiDesktopStatus()]);
+    const key = lang + '|' + JSON.stringify([state.tools, state.toolsError, state.toolsFresh, state.coreFresh, state.surface, state.editor, state.editorFresh, state.editorStatus, state.stopping, state.core?.owned, state.settings?.read_only]);
     if (!changed('tools', key)) return;
     renderToolsView();
   }
@@ -4438,11 +4226,6 @@
   byId('home-read-only').dataset.focus='readonly';
   byId('home-read-only').addEventListener('click',()=>{if(canEdit()&&state.settings)void saveSetting(()=>invoke('set_read_only',{enabled:!state.settings.read_only}));});
   byId('home-add-folder').dataset.focus='add-home';
-  byId('home-add-gemini').dataset.focus='add-gemini-home';
-  byId('home-add-gemini').addEventListener('click',()=>{
-    if(canEdit()&&state.core?.platform==='windows'&&state.editor?.gemini_folder_add_available===true)
-      void saveSetting(()=>invoke('folder_add_gemini'));
-  });
   for(const id of ['home-add-folder','wizAddFolder'])byId(id).addEventListener('click',()=>saveSetting(()=>invoke('folder_add')));
   byId('wizExpand').addEventListener('click',()=>{state.showFinished=!state.showFinished;delete rendered['connection-setup'];renderConnections();});
   byId('wizSave').addEventListener('click',()=>changeOpenAi(false));
@@ -4469,10 +4252,7 @@
     if(ts?.proof_ready)return managedTailscaleAction('arm_hosted_tailscale_pairing');
     if(z?.saved_route&&!z.busy)return hostedZrokAction('connect_hosted_zrok',{issuer:'',selectedRoot:''},'route.zrokHostedVerifyDone');
     if(!hostedGeminiRoots().length){
-      showPage('home');const button=byId('home-add-gemini');
-      if(!button.hidden&&!button.disabled)button.focus();
-      else if(!button.hidden){byId('home-add-folder').closest('section').querySelector('h2')?.scrollIntoView?.({block:'nearest'});toast(t('classic.selectGeminiRoot'));}
-      else byId('home-add-folder').focus();
+      showPage('home');byId('home-add-folder').focus();
       return;
     }
     byId('geminiZrokSetup').open=true;

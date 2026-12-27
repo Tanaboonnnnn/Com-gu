@@ -43,9 +43,6 @@ pub enum SettingsError {
     ProviderConfigurationUnavailable,
     ProviderSetupUnavailable,
     CredentialStoreUnavailable,
-    GeminiEditUnavailable,
-    GeminiCommandUnavailable,
-    GeminiEquivalentUnavailable,
     ReadOnlyPermissionEnable,
     DisableProviderFirst,
     InvalidRoot,
@@ -68,11 +65,6 @@ impl fmt::Display for SettingsError {
             Self::ProviderSetupUnavailable => {
                 "private credential storage for setup is unavailable on this platform"
             }
-            Self::GeminiEditUnavailable => {
-                "Gemini edit requires enabled read/change permissions and an available native editor for this folder"
-            }
-            Self::GeminiCommandUnavailable => "Gemini commands require explicit approval of this exact current workspace, enabled read/program permissions and native confinement",
-            Self::GeminiEquivalentUnavailable => "Equivalent Gemini access requires fresh local consent for this exact approved workspace and current permissions",
             Self::ReadOnlyPermissionEnable => "permission increases require the owner to turn off read-only first",
             Self::DisableProviderFirst => {
                 "disable the saved provider before replacing its configuration"
@@ -89,71 +81,13 @@ impl fmt::Display for SettingsError {
 impl std::error::Error for SettingsError {}
 
 /// One canonical approved root directory under a validated lowercase alias.
+/// A shared root is available to both ChatGPT and Gemini with the same
+/// capabilities; there is no separate Gemini-only folder grant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApprovedRoot {
     pub chatgpt: bool,
-    pub gemini: String,
-    /// Explicit local owner approval, never inferred from read/edit or GUI.
-    pub gemini_command: bool,
-    /// Native directory identity at the actual owner confirmation; retained
-    /// as private profile data, never published in MCP or renderer projection.
-    pub gemini_command_identity: Option<String>,
-    /// Independent explicit equivalent grant; old read/edit rows never infer it.
-    pub gemini_full_grant: Option<GeminiFullGrant>,
     pub alias: String,
     pub path: PathBuf,
-}
-
-/// Immutable native owner selection for a command grant. The UI displays
-/// this exact directory; the transaction re-identifies it before saving.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GeminiCommandSelection {
-    alias: String,
-    path: PathBuf,
-    identity: Vec<u8>,
-    generation: Option<String>,
-    share: String,
-    ceiling: crate::EffectiveCapabilities,
-}
-impl GeminiCommandSelection {
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-    pub(crate) fn identity(&self) -> &[u8] {
-        &self.identity
-    }
-}
-
-/// Private persisted physical-root and Core ceiling receipt. Only the native
-/// Settings transaction can construct a new equivalent grant.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GeminiFullGrant {
-    identity: String,
-    ceiling: u16,
-}
-
-/// Opaque, one-use selection receipt shown in a native owner confirmation.
-/// The transaction rechecks the whole material selection before any save.
-#[derive(Debug, PartialEq, Eq)]
-pub struct GeminiSharedSelection {
-    alias: String,
-    path: PathBuf,
-    identity: Vec<u8>,
-    previous: ApprovedRoot,
-    core_generation: Option<String>,
-    gemini_generation: Option<String>,
-    desktop_generation: Option<String>,
-    gpt_desktop_generation: Option<String>,
-    capabilities: crate::EffectiveCapabilities,
-}
-impl GeminiSharedSelection {
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    pub fn capabilities(&self) -> crate::EffectiveCapabilities {
-        self.capabilities
-    }
 }
 
 fn core_mask(caps: crate::EffectiveCapabilities) -> u16 {
@@ -176,25 +110,6 @@ fn core_mask(caps: crate::EffectiveCapabilities) -> u16 {
 }
 
 const CORE_MASK_ALL: u16 = 0x1ff;
-
-fn core_from_mask(mask: u16) -> crate::EffectiveCapabilities {
-    crate::EffectiveCapabilities {
-        browse: mask & 1 != 0,
-        search: mask & 2 != 0,
-        read: mask & 4 != 0,
-        metadata: mask & 8 != 0,
-        create: mask & 16 != 0,
-        edit: mask & 32 != 0,
-        move_file: mask & 64 != 0,
-        delete_file: mask & 128 != 0,
-        command: mask & 256 != 0,
-        ..Default::default()
-    }
-}
-
-fn changes_allowed(caps: crate::EffectiveCapabilities) -> bool {
-    caps.create || caps.edit || caps.move_file || caps.delete_file
-}
 
 /// Stored OpenAI Secure MCP Tunnel configuration. The tunnel ID, API key and
 /// executable path are redacted from Debug output.
@@ -510,15 +425,9 @@ fn hold_windows_cloudflared(path: &Path) -> Option<(fs::File, Vec<fs::File>)> {
 /// Validated v5 profile settings. The default is an unconfigured profile.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
-    /// Monotonic owner epoch for the independently authorized ChatGPT Core
-    /// roots and file/command ceiling; absent on older profiles.
+    /// Monotonic owner epoch for the shared Core roots and file/command
+    /// ceiling; absent on older profiles.
     pub core_grant_generation: Option<String>,
-    /// Opaque generation of the Gemini authorization ceiling (not a bearer).
-    pub gemini_grant_generation: Option<String>,
-    /// Separate explicit local owner opt-in, absent/false on existing profiles.
-    pub gemini_desktop_enabled: bool,
-    /// Gemini-only desktop grant epoch; does not rotate ChatGPT desktop state.
-    pub gemini_desktop_grant_generation: Option<String>,
     /// Private epoch of the four desktop permission bits, not a bearer.
     pub desktop_grant_generation: Option<String>,
     pub disabled_permissions: Vec<String>,
@@ -1121,27 +1030,27 @@ impl Settings {
             if let Some(value) = entry.get("chatgpt") {
                 root.chatgpt = value.as_bool().ok_or(SettingsError::InvalidRoot)?;
             }
+            // Legacy Gemini-only grant fields remain accepted for existing
+            // profiles but grant nothing: Gemini uses the same shared roots,
+            // capabilities and Desktop authority as ChatGPT.
+            let mut legacy_gemini = "off";
             if let Some(value) = entry.get("gemini") {
                 let mode = value.as_str().ok_or(SettingsError::InvalidRoot)?;
                 if !matches!(mode, "off" | "read" | "edit" | "full") {
                     return Err(SettingsError::InvalidRoot);
                 }
-                root.gemini = mode.to_owned();
+                legacy_gemini = mode;
             }
             if let Some(value) = entry.get("gemini_command") {
-                root.gemini_command = value.as_bool().ok_or(SettingsError::InvalidRoot)?;
+                value.as_bool().ok_or(SettingsError::InvalidRoot)?;
             }
             if let Some(value) = entry.get("gemini_command_identity") {
                 let identity = value.as_str().ok_or(SettingsError::InvalidRoot)?;
-                if !matches!(identity.len(), 32 | 48)
-                    || !identity
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-                {
+                if !valid_legacy_identity(identity) {
                     return Err(SettingsError::InvalidRoot);
                 }
-                root.gemini_command_identity = Some(identity.to_owned());
             }
+            let mut legacy_full = false;
             if let Some(value) = entry.get("gemini_full_grant") {
                 let grant = value.as_object().ok_or(SettingsError::InvalidRoot)?;
                 if grant.len() != 2
@@ -1155,24 +1064,17 @@ impl Settings {
                     .get("identity")
                     .and_then(Value::as_str)
                     .ok_or(SettingsError::InvalidRoot)?;
-                let ceiling = grant
+                grant
                     .get("ceiling")
                     .and_then(Value::as_u64)
                     .filter(|value| *value > 0 && *value <= u64::from(CORE_MASK_ALL))
-                    .ok_or(SettingsError::InvalidRoot)? as u16;
-                if !matches!(identity.len(), 32 | 48)
-                    || !identity
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-                {
+                    .ok_or(SettingsError::InvalidRoot)?;
+                if !valid_legacy_identity(identity) {
                     return Err(SettingsError::InvalidRoot);
                 }
-                root.gemini_full_grant = Some(GeminiFullGrant {
-                    identity: identity.into(),
-                    ceiling,
-                });
+                legacy_full = true;
             }
-            if (root.gemini == "full") != root.gemini_full_grant.is_some() {
+            if (legacy_gemini == "full") != legacy_full {
                 return Err(SettingsError::InvalidRoot);
             }
             approved_roots.push(root);
@@ -1281,35 +1183,25 @@ impl Settings {
             }
             _ => return Err(SettingsError::InvalidValue),
         };
-        let gemini_grant_generation = match object.get("gemini_grant_generation") {
-            None => None,
-            Some(Value::String(value))
-                if value.len() == 32
-                    && value
+        // Legacy Gemini-only epochs and Desktop opt-in are validated for
+        // existing profiles but no longer grant anything.
+        for key in ["gemini_grant_generation", "gemini_desktop_grant_generation"] {
+            if let Some(value) = object.get(key) {
+                let Some(value) = value.as_str() else {
+                    return Err(SettingsError::InvalidValue);
+                };
+                if value.len() != 32
+                    || !value
                         .bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
-            {
-                Some(value.clone())
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                {
+                    return Err(SettingsError::InvalidValue);
+                }
             }
-            _ => return Err(SettingsError::InvalidValue),
-        };
-        let gemini_desktop_enabled = match object.get("gemini_desktop_enabled") {
-            None => false,
-            Some(Value::Bool(enabled)) => *enabled,
-            _ => return Err(SettingsError::InvalidValue),
-        };
-        let gemini_desktop_grant_generation = match object.get("gemini_desktop_grant_generation") {
-            None => None,
-            Some(Value::String(value))
-                if value.len() == 32
-                    && value
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
-            {
-                Some(value.clone())
-            }
-            _ => return Err(SettingsError::InvalidValue),
-        };
+        }
+        if let Some(value) = object.get("gemini_desktop_enabled") {
+            value.as_bool().ok_or(SettingsError::InvalidValue)?;
+        }
         let desktop_grant_generation = match object.get("desktop_grant_generation") {
             None => None,
             Some(Value::String(value))
@@ -1324,9 +1216,6 @@ impl Settings {
         };
         Ok(Self {
             core_grant_generation,
-            gemini_grant_generation,
-            gemini_desktop_enabled,
-            gemini_desktop_grant_generation,
             desktop_grant_generation,
             disabled_permissions: permission_names(object.get("disabled_permissions"))?,
             approved_roots,
@@ -1341,27 +1230,6 @@ impl Settings {
 /// credentials are never round-tripped through any client.
 pub enum SettingsEdit {
     ReadOnly(bool),
-    /// Explicit trusted local owner choice; not an MCP or remote operation.
-    /// Separate from global Desktop permission and ChatGPT's own grants.
-    GeminiDesktopEnabled(bool),
-    /// Per-workspace command consent: the owner shown the exact native folder
-    /// must confirm again if path, identity or material grant changed.
-    GeminiCommand {
-        alias: String,
-        enabled: bool,
-        host_ceiling: crate::EffectiveCapabilities,
-        selection: Option<GeminiCommandSelection>,
-    },
-    /// The native controller must show the exact selected workspace and
-    /// equivalent Core ceiling. Full Desktop is an independent explicit
-    /// choice shown in that same native confirmation, not folder isolation.
-    GeminiShared {
-        alias: String,
-        chatgpt: bool,
-        host_ceiling: crate::EffectiveCapabilities,
-        selection: GeminiSharedSelection,
-        desktop: bool,
-    },
     /// Replace/retire one explicitly owner-approved local-only manual origin.
     /// Native consent is required by the desktop owner for a new port.
     ManualOrigin(Option<u16>),
@@ -1405,30 +1273,15 @@ pub enum SettingsEdit {
         enabled: bool,
     },
     Add(PathBuf),
-    /// Native folder picker, for Gemini read/find only (never GPT in the
-    /// intermediate or final settings). Existing rows are never modified.
-    AddGeminiReadOnly(PathBuf),
     Rename {
         alias: String,
         replacement: String,
     },
     Remove(String),
-    /// Compatibility mode for read/off and retaining an already persisted
-    /// edit preference. Without a trusted host ceiling this cannot promote
-    /// a folder to edit; use ShareQualified for an explicit owner promotion.
+    /// Share or unshare one approved folder with both ChatGPT and Gemini.
     Share {
         alias: String,
         chatgpt: bool,
-        gemini: String,
-    },
-    /// Guided local owner change. The ceiling comes from the trusted native
-    /// host, never renderer/remote input. Only promotion to edit needs a new
-    /// native preflight; retaining or reducing existing settings stays possible.
-    ShareQualified {
-        alias: String,
-        chatgpt: bool,
-        gemini: String,
-        host_ceiling: crate::EffectiveCapabilities,
     },
 }
 
@@ -1488,280 +1341,6 @@ impl Settings {
         } else {
             caps
         }
-    }
-
-    /// Owner-only availability hint for promoting an already-approved folder
-    /// to Gemini Edit (existing-file updates). Windows qualifies its held
-    /// native editor; Linux qualifies the existing Core V4A update engine.
-    /// Neither grants permission nor mutates settings. The owner must save
-    /// Edit explicitly and the runtime rebinds actual root identities.
-    #[must_use]
-    pub fn gemini_edit_available(
-        &self,
-        alias: &str,
-        host_ceiling: crate::EffectiveCapabilities,
-    ) -> bool {
-        #[cfg(windows)]
-        {
-            crate::gemini_edit_backend::edit_available(self, alias, host_ceiling)
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let live = self.restrict(host_ceiling);
-            live.read
-                && live.edit
-                && self
-                    .approved_roots
-                    .iter()
-                    .find(|root| root.alias == alias)
-                    .is_some_and(|root| {
-                        directory_identity(&root.path).is_ok()
-                            && comgu_files::ApprovedRoots::new()
-                                .add_root(&root.alias, &root.path)
-                                .is_ok()
-                    })
-        }
-        #[cfg(not(any(windows, target_os = "linux")))]
-        {
-            let _ = (alias, host_ceiling);
-            false
-        }
-    }
-
-    /// Positive qualification of a new owner consent; never changes settings.
-    pub fn gemini_shared_selection(
-        &self,
-        alias: &str,
-        host: crate::EffectiveCapabilities,
-    ) -> Option<GeminiSharedSelection> {
-        if self.read_only || !cfg!(any(windows, target_os = "linux")) {
-            return None;
-        }
-        let capabilities = self.restrict(host);
-        if core_mask(capabilities) == 0 {
-            return None;
-        }
-        let root = self
-            .approved_roots
-            .iter()
-            .find(|root| root.alias == alias)?;
-        let verified = validate_root(alias, root.path.to_str()?).ok()?;
-        if verified.path != root.path
-            || comgu_files::ApprovedRoots::new()
-                .add_root(alias, &verified.path)
-                .is_err()
-        {
-            return None;
-        }
-        let identity = directory_identity(&verified.path).ok()?;
-        Some(GeminiSharedSelection {
-            alias: alias.into(),
-            path: verified.path,
-            identity,
-            previous: root.clone(),
-            core_generation: self.core_grant_generation.clone(),
-            gemini_generation: self.gemini_grant_generation.clone(),
-            desktop_generation: self.gemini_desktop_grant_generation.clone(),
-            gpt_desktop_generation: self.desktop_grant_generation.clone(),
-            capabilities,
-        })
-    }
-
-    pub fn gemini_equivalent_available(
-        &self,
-        alias: &str,
-        host: crate::EffectiveCapabilities,
-    ) -> bool {
-        self.gemini_shared_selection(alias, host).is_some()
-    }
-
-    pub fn gemini_equivalent_active_for(
-        &self,
-        alias: &str,
-        host: crate::EffectiveCapabilities,
-    ) -> bool {
-        self.gemini_full_capabilities(alias, host)
-            .is_some_and(|caps| {
-                core_mask(caps) != 0
-                    && core_mask(caps) == core_mask(self.restrict(host))
-                    && (!caps.command || self.gemini_command_active_for(alias, host))
-            })
-    }
-
-    /// Actual per-workspace equivalent Core ceiling, not the global union.
-    /// Retained grant limits never grow from a later settings or GPT toggle.
-    pub(crate) fn gemini_full_capabilities(
-        &self,
-        alias: &str,
-        host: crate::EffectiveCapabilities,
-    ) -> Option<crate::EffectiveCapabilities> {
-        if self.gemini_grant_generation.is_none() || !cfg!(any(windows, target_os = "linux")) {
-            return None;
-        }
-        let root = self
-            .approved_roots
-            .iter()
-            .find(|root| root.alias == alias && root.gemini == "full")?;
-        let grant = root.gemini_full_grant.as_ref()?;
-        let verified = validate_root(alias, root.path.to_str()?).ok()?;
-        if verified.path != root.path
-            || comgu_gemini_gateway::crypto::hex(&directory_identity(&verified.path).ok()?)
-                != grant.identity
-        {
-            return None;
-        }
-        Some(
-            self.restrict(host)
-                .intersection(core_from_mask(grant.ceiling)),
-        )
-    }
-
-    /// The same native default confinement as GPT is available on supported
-    /// Windows/Linux hosts. Actual platform admission is checked at spawn;
-    /// this inexpensive projection is not an assertion that the OS admitted
-    /// every future process or offers stronger read/network/UI isolation.
-    pub fn gemini_command_available(
-        &self,
-        alias: &str,
-        host: crate::EffectiveCapabilities,
-    ) -> bool {
-        let live = self.restrict(host);
-        cfg!(any(windows, target_os = "linux"))
-            && live.command
-            && self.approved_roots.iter().any(|root| {
-                root.alias == alias
-                    && root.gemini != "off"
-                    && if root.gemini == "full" {
-                        self.gemini_full_capabilities(alias, host)
-                            .is_some_and(|caps| caps.command)
-                    } else {
-                        live.read
-                    }
-            })
-    }
-
-    pub fn gemini_command_selection(
-        &self,
-        alias: &str,
-        host: crate::EffectiveCapabilities,
-    ) -> Option<GeminiCommandSelection> {
-        if !self.gemini_command_available(alias, host) {
-            return None;
-        }
-        let root = self
-            .approved_roots
-            .iter()
-            .find(|root| root.alias == alias)?;
-        let verified = validate_root(alias, root.path.to_str()?).ok()?;
-        if verified.path != root.path {
-            return None;
-        }
-        let identity = directory_identity(&verified.path).ok()?;
-        Some(GeminiCommandSelection {
-            alias: alias.to_owned(),
-            path: verified.path,
-            identity,
-            generation: self.gemini_grant_generation.clone(),
-            share: root.gemini.clone(),
-            // Only material command/read permissions; unrelated UI edits do
-            // not invalidate a previously shown local selection.
-            ceiling: crate::EffectiveCapabilities {
-                read: self.restrict(host).read,
-                command: self.restrict(host).command,
-                ..crate::EffectiveCapabilities::default()
-            },
-        })
-    }
-
-    /// Qualify only persisted owner-approved directory identities. A settings
-    /// flag without its proof or a replaced directory is not a command grant.
-    pub(crate) fn gemini_command_roots(
-        &self,
-        host: crate::EffectiveCapabilities,
-    ) -> Vec<(String, Vec<u8>)> {
-        if self.gemini_grant_generation.is_none() {
-            return Vec::new();
-        }
-        self.approved_roots
-            .iter()
-            .filter(|root| root.gemini_command && self.gemini_command_available(&root.alias, host))
-            .filter_map(|root| {
-                let selection = self.gemini_command_selection(&root.alias, host)?;
-                if root.gemini_command_identity.as_deref()
-                    != Some(comgu_gemini_gateway::crypto::hex(&selection.identity).as_str())
-                {
-                    return None;
-                }
-                Some((root.alias.clone(), selection.identity))
-            })
-            .collect()
-    }
-
-    pub fn gemini_command_active_for(
-        &self,
-        alias: &str,
-        host: crate::EffectiveCapabilities,
-    ) -> bool {
-        self.gemini_grant_generation.is_some()
-            && self
-                .approved_roots
-                .iter()
-                .find(|root| root.alias == alias)
-                .is_some_and(|root| {
-                    root.gemini_command
-                        && self
-                            .gemini_command_selection(alias, host)
-                            .is_some_and(|selection| {
-                                root.gemini_command_identity.as_deref()
-                                    == Some(
-                                        comgu_gemini_gateway::crypto::hex(&selection.identity)
-                                            .as_str(),
-                                    )
-                            })
-                })
-    }
-
-    // The generic V4A backend uses Core's approved existing-file update
-    // contract, separate from the held exact snippet CAS editor. Its actual
-    // root identities are bound to pairing, never inferred from read sharing.
-    pub(crate) fn gemini_generic_edit_roots(
-        &self,
-        host_ceiling: crate::EffectiveCapabilities,
-    ) -> Vec<(String, Vec<u8>)> {
-        self.approved_roots
-            .iter()
-            .filter(|root| {
-                (root.gemini == "edit" && self.gemini_edit_available(&root.alias, host_ceiling))
-                    || self
-                        .gemini_full_capabilities(&root.alias, host_ceiling)
-                        .is_some_and(changes_allowed)
-            })
-            .filter_map(|root| {
-                directory_identity(&root.path)
-                    .ok()
-                    .map(|id| (root.alias.clone(), id))
-            })
-            .collect()
-    }
-
-    /// Separate Gemini Full Desktop ceiling. The host supplies only its
-    /// actual installed backend's permitted desktop bits. Existing ChatGPT
-    /// access never enables this until a persisted local owner opt-in has its
-    /// own epoch. This projection grants no file, terminal or provider rights.
-    #[must_use]
-    pub fn gemini_desktop_grant(
-        &self,
-        host_ceiling: crate::EffectiveCapabilities,
-    ) -> crate::EffectiveCapabilities {
-        if !self.gemini_desktop_enabled || self.gemini_desktop_grant_generation.is_none() {
-            return crate::EffectiveCapabilities::default();
-        }
-        self.desktop_ceiling().intersection(host_ceiling)
-    }
-
-    fn same_gemini_desktop_ceiling(&self, other: &Self) -> bool {
-        self.gemini_desktop_enabled == other.gemini_desktop_enabled
-            && (!self.gemini_desktop_enabled || self.desktop_ceiling() == other.desktop_ceiling())
     }
 
     fn core_ceiling(&self) -> crate::EffectiveCapabilities {
@@ -1976,269 +1555,43 @@ impl Settings {
     }
 
     // Canonical path/mode ceilings, independent of ChatGPT-only settings and JSON order.
-    fn gemini_grants(&self) -> Vec<(&str, &Path, &str)> {
-        let mut grants: Vec<_> = self
-            .approved_roots
-            .iter()
-            .filter(|r| r.gemini != "off")
-            .map(|r| (r.alias.as_str(), r.path.as_path(), r.gemini.as_str()))
-            .collect();
-        grants.sort_unstable();
-        grants
-    }
-
-    fn command_settings(&self) -> Vec<(&str, &Path, Option<&str>)> {
-        let mut values: Vec<_> = self
-            .approved_roots
-            .iter()
-            .filter(|root| root.gemini_command)
-            .map(|root| {
-                (
-                    root.alias.as_str(),
-                    root.path.as_path(),
-                    root.gemini_command_identity.as_deref(),
-                )
-            })
-            .collect();
-        values.sort_unstable();
-        values
-    }
-
-    fn same_configured_grant(&self, other: &Self) -> bool {
-        if !self.same_gemini_desktop_ceiling(other) {
-            return false;
-        }
-        let left = self.gemini_grants();
-        let right = other.gemini_grants();
-        let full = |settings: &Self| {
-            let mut grants: Vec<_> = settings
-                .approved_roots
-                .iter()
-                .filter_map(|root| {
-                    root.gemini_full_grant
-                        .as_ref()
-                        .map(|grant| (root.alias.clone(), grant.clone()))
-                })
-                .collect();
-            grants.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-            grants
-        };
-        if left != right
-            || self.command_settings() != other.command_settings()
-            || full(self) != full(other)
-        {
-            return false;
-        }
-        if left.is_empty() {
-            return true;
-        }
-        // Settings mutations cannot see programmatic host restrictions,
-        // so compare the settings ceiling with the maximum Gemini grants.
-        let left = self.restrict(crate::core_capabilities());
-        let right = other.restrict(crate::core_capabilities());
-        (full(self).is_empty() || core_mask(left) == core_mask(right))
-            && left.read == right.read
-            && left.search == right.search
-            && (self.command_settings().is_empty() || left.command == right.command)
-            && (!self.approved_roots.iter().any(|root| root.gemini == "edit")
-                || (left.read && left.edit) == (right.read && right.edit))
-    }
-
     /// Only the digest is persisted alongside pairing state; no paths or
-    /// platform file identifiers leave the Core. Include the actual capability
-    /// ceiling even when supplied programmatically, not just UI settings.
+    /// platform file identifiers leave the Core. Gemini uses the same shared
+    /// roots, Core capabilities and Desktop authority as ChatGPT, so the
+    /// pairing grant binds exactly that shared grant.
     pub(crate) fn pairing_scope(
         &self,
         profile: &Path,
         caps: crate::EffectiveCapabilities,
-        edit_roots: &[(String, Vec<u8>)],
-        generic_edit_roots: &[(String, Vec<u8>)],
     ) -> Result<[u8; 32], SettingsError> {
         let mut roots = Vec::new();
-        for (alias, path, mode) in self.gemini_grants() {
+        for (alias, path) in self.root_pairs() {
+            let identity = directory_identity(&path)?;
             roots.push((
                 alias,
-                path.to_str().ok_or(SettingsError::InvalidRoot)?,
-                mode,
-                directory_identity(path)?,
+                path.to_str().ok_or(SettingsError::InvalidRoot)?.to_owned(),
+                identity,
             ));
         }
+        roots.sort_unstable();
         let profile =
             normalize_canonical(fs::canonicalize(profile).map_err(|_| SettingsError::Unsafe)?)?;
         let profile_identity = directory_identity(&profile)?;
         let profile_name = profile.to_str().ok_or(SettingsError::Unsafe)?;
-        let reads = [
-            !roots.is_empty() && caps.read,
-            !roots.is_empty() && caps.search,
-        ];
-        // A full grant must retain the original physical root and exact
-        // native ceiling on disk. Never rebind a replaced directory or
-        // fall back to narrower implicit access after an invalid full receipt.
-        let mut full = Vec::new();
-        for (alias, _, mode, id) in &roots {
-            if *mode == "full" {
-                let full_caps = self
-                    .gemini_full_capabilities(alias, caps)
-                    .ok_or(SettingsError::Unsafe)?;
-                let receipt = self
-                    .approved_roots
-                    .iter()
-                    .find(|root| root.alias == *alias)
-                    .and_then(|root| root.gemini_full_grant.as_ref())
-                    .ok_or(SettingsError::Unsafe)?;
-                if receipt.identity != comgu_gemini_gateway::crypto::hex(id) {
-                    return Err(SettingsError::Unsafe);
-                }
-                full.push((*alias, receipt.ceiling, core_mask(full_caps)));
-            }
-        }
-        let mut generic = generic_edit_roots.to_vec();
-        generic.sort_unstable();
-        if !generic.is_empty()
-            && (generic.windows(2).any(|pair| pair[0].0 == pair[1].0)
-                || generic.iter().any(|(alias, identity)| {
-                    !roots.iter().any(|(name, _, mode, id)| {
-                        *name == alias
-                            && id == identity
-                            && ((*mode == "edit" && caps.read && caps.edit)
-                                || (*mode == "full"
-                                    && self
-                                        .gemini_full_capabilities(alias, caps)
-                                        .is_some_and(changes_allowed)))
-                    })
-                }))
-        {
-            return Err(SettingsError::Unsafe);
-        }
-
-        let mut commands = self.gemini_command_roots(caps);
-        commands.sort_unstable();
-        // Do not bind a newer observation than the directory identity already
-        // captured by this same immutable pairing material.
-        if commands.iter().any(|(alias, id)| {
-            !roots
-                .iter()
-                .any(|(name, _, _, identity)| *name == alias && identity == id)
-        }) {
-            return Err(SettingsError::Unsafe);
-        }
-        let material = if edit_roots.is_empty() {
-            // Keep the original text-only file material as the base scope
-            // when no held edit backend exists, including unsupported platforms.
-            serde_json::to_vec(&(
-                "comgu:gemini-workspace-grant:read-find:v2",
-                profile_name,
-                profile_identity,
-                &self.gemini_grant_generation,
-                reads,
-                roots,
-            ))
-        } else {
-            // Pair only the actual held editor roots, not advertised edit mode
-            // alone. A directory replacement or unavailable native backend
-            // cannot widen an existing bearer token on relaunch.
-            if !caps.read || !caps.edit {
-                return Err(SettingsError::Unsafe);
-            }
-            let mut edits = edit_roots.to_vec();
-            edits.sort_unstable();
-            if edits.windows(2).any(|pair| pair[0].0 == pair[1].0)
-                || edits.iter().any(|(alias, identity)| {
-                    !roots.iter().any(|(name, _, mode, id)| {
-                        *name == alias
-                            && id == identity
-                            && (*mode == "edit"
-                                || (*mode == "full"
-                                    && self
-                                        .gemini_full_capabilities(alias, caps)
-                                        .is_some_and(|allowed| allowed.read && allowed.edit)))
-                    })
-                })
-            {
-                return Err(SettingsError::Unsafe);
-            }
-            serde_json::to_vec(&(
-                "comgu:gemini-workspace-grant:read-find-edit:v3",
-                profile_name,
-                profile_identity,
-                &self.gemini_grant_generation,
-                [reads[0], reads[1], true],
-                roots,
-                edits,
-            ))
-        }
-        .map_err(|_| SettingsError::InvalidValue)?;
-        // An approved read now also permits the existing native image tool
-        // in the same selected workspace. Retire old text-only OAuth and raw
-        // credentials; the owner must pair again before the wider scope can
-        // be used. A read-disabled or empty scope acquires no new authority.
-        let text_scope = comgu_gemini_gateway::crypto::sha256(&material);
-        let file_scope = if reads[0] {
-            comgu_gemini_gateway::crypto::sha256(
-                &serde_json::to_vec(&("comgu:gemini-workspace-grant:view-image:v5", text_scope))
-                    .map_err(|_| SettingsError::InvalidValue)?,
-            )
-        } else {
-            text_scope
-        };
-        // Existing-file V4A updates are a distinct actual backend scope, not
-        // the strict files_patch_v1 receipt or an automatic read upgrade.
-        let file_scope = if generic.is_empty() {
-            file_scope
-        } else {
-            comgu_gemini_gateway::crypto::sha256(
-                &serde_json::to_vec(&(
-                    "comgu:gemini-workspace-grant:generic-v4a-update:v6",
-                    file_scope,
-                    generic,
-                ))
-                .map_err(|_| SettingsError::InvalidValue)?,
-            )
-        };
-        let file_scope = if commands.is_empty() {
-            file_scope
-        } else {
-            comgu_gemini_gateway::crypto::sha256(
-                &serde_json::to_vec(&(
-                    "comgu:gemini-workspace-grant:scoped-native-command:v7",
-                    file_scope,
-                    commands,
-                ))
-                .map_err(|_| SettingsError::InvalidValue)?,
-            )
-        };
-        let file_scope = if full.is_empty() {
-            file_scope
-        } else {
-            comgu_gemini_gateway::crypto::sha256(
-                &serde_json::to_vec(&(
-                    "comgu:gemini-workspace-grant:equivalent-core:v8",
-                    file_scope,
-                    full,
-                ))
-                .map_err(|_| SettingsError::InvalidValue)?,
-            )
-        };
-        // Full Desktop still wraps the immutable file digest and its own
-        // effective backend ceiling and Gemini-only owner epoch.
-        if !self.gemini_desktop_enabled {
-            return Ok(file_scope);
-        }
-        let generation = self
-            .gemini_desktop_grant_generation
-            .as_ref()
-            .ok_or(SettingsError::Unsafe)?;
-        let desktop = self.gemini_desktop_grant(caps);
         let material = serde_json::to_vec(&(
-            "comgu:gemini-workspace-grant:full-desktop:v4",
-            file_scope,
-            generation,
+            "comgu:gemini-workspace-grant:core-desktop-parity:v9",
+            profile_name,
+            profile_identity,
+            &self.core_grant_generation,
+            &self.desktop_grant_generation,
+            core_mask(caps),
             [
-                desktop.screen,
-                desktop.control,
-                desktop.clipboard_read,
-                desktop.clipboard_write,
+                caps.screen,
+                caps.control,
+                caps.clipboard_read,
+                caps.clipboard_write,
             ],
+            roots,
         ))
         .map_err(|_| SettingsError::InvalidValue)?;
         Ok(comgu_gemini_gateway::crypto::sha256(&material))
@@ -2249,56 +1602,19 @@ impl Settings {
     /// an edit must take effect even when that drain is delayed. A host may
     /// supply immutable settings in memory; pin their live directory IDs as
     /// well as the profile's actual persisted settings, never tunnel secrets.
-    pub(crate) fn live_pairing_grant(
+    pub(crate) fn live_gateway_grant(
         &self,
         profile: &Path,
         host_ceiling: crate::EffectiveCapabilities,
-        edit_roots: &[(String, Vec<u8>)],
-    ) -> Result<comgu_gemini_gateway::PairingGrant, SettingsError> {
-        self.live_pairing_grant_with_generic(profile, host_ceiling, edit_roots, &[])
-    }
-
-    pub(crate) fn live_pairing_grant_with_generic(
-        &self,
-        profile: &Path,
-        host_ceiling: crate::EffectiveCapabilities,
-        edit_roots: &[(String, Vec<u8>)],
-        generic_edit_roots: &[(String, Vec<u8>)],
     ) -> Result<comgu_gemini_gateway::PairingGrant, SettingsError> {
         use std::sync::atomic::{AtomicBool, Ordering};
         let profile = profile.to_owned();
-        let expected = self.pairing_scope(
-            &profile,
-            self.restrict(host_ceiling),
-            edit_roots,
-            generic_edit_roots,
-        )?;
-        let edits = edit_roots.to_owned();
-        let disk_edits = edits.clone();
-        let generic = generic_edit_roots.to_owned();
-        let disk_generic = generic.clone();
+        let expected = self.pairing_scope(&profile, self.restrict(host_ceiling))?;
         let disk_scope = move |profile: &Path| -> Result<[u8; 32], SettingsError> {
             let disk = Self::load(profile)?;
-            disk.pairing_scope(
-                profile,
-                disk.restrict(host_ceiling),
-                &disk_edits,
-                &disk_generic,
-            )
+            disk.pairing_scope(profile, disk.restrict(host_ceiling))
         };
         let original_disk = disk_scope(&profile)?;
-        // Stored edit and Full Desktop rights must match the actual caller's
-        // configured profile. A programmatic in-memory override must never
-        // introduce write or broader GUI authority.
-        if (!edits.is_empty()
-            || !generic.is_empty()
-            || self.gemini_desktop_enabled
-            || !self.gemini_command_roots(host_ceiling).is_empty()
-            || self.approved_roots.iter().any(|root| root.gemini == "full"))
-            && expected != original_disk
-        {
-            return Err(SettingsError::Unsafe);
-        }
         // Also bind any explicitly supplied host override to its originating
         // disk grant. A fresh process cannot re-adopt a stale in-memory
         // grant after the persisted ceiling changed.
@@ -2310,9 +1626,8 @@ impl Settings {
         let programmatic = (expected != original_disk).then(|| Self {
             approved_roots: self.approved_roots.clone(),
             disabled_permissions: self.disabled_permissions.clone(),
-            gemini_grant_generation: self.gemini_grant_generation.clone(),
-            gemini_desktop_enabled: self.gemini_desktop_enabled,
-            gemini_desktop_grant_generation: self.gemini_desktop_grant_generation.clone(),
+            core_grant_generation: self.core_grant_generation.clone(),
+            desktop_grant_generation: self.desktop_grant_generation.clone(),
             read_only: self.read_only,
             ..Self::default()
         });
@@ -2325,8 +1640,7 @@ impl Settings {
                 }
                 let valid = disk_scope(&profile) == Ok(original_disk)
                     && programmatic.as_ref().is_none_or(|host| {
-                        host.pairing_scope(&profile, host.restrict(host_ceiling), &edits, &generic)
-                            == Ok(expected)
+                        host.pairing_scope(&profile, host.restrict(host_ceiling)) == Ok(expected)
                     });
                 if !valid {
                     invalidated.store(true, Ordering::Release);
@@ -2383,100 +1697,9 @@ impl Settings {
         let roots = doc["approved_roots"]
             .as_array_mut()
             .ok_or(SettingsError::InvalidRoot)?;
-        let explicit_gemini_desktop = matches!(
-            &edit,
-            SettingsEdit::GeminiDesktopEnabled(_)
-                | SettingsEdit::GeminiShared { desktop: true, .. }
-        );
-        let explicit_command_enable = matches!(
-            &edit,
-            SettingsEdit::GeminiCommand { enabled: true, .. } | SettingsEdit::GeminiShared { .. }
-        );
         let connect_openai = matches!(&edit, SettingsEdit::ConfigureAndEnableOpenAiCore { .. });
-        let gemini_only = matches!(&edit, SettingsEdit::AddGeminiReadOnly(_));
         match edit {
             SettingsEdit::ReadOnly(on) => doc["read_only"] = json!(on),
-            SettingsEdit::GeminiDesktopEnabled(on) => doc["gemini_desktop_enabled"] = json!(on),
-            SettingsEdit::GeminiCommand {
-                alias,
-                enabled,
-                host_ceiling,
-                selection,
-            } => {
-                let root = roots
-                    .iter_mut()
-                    .find(|r| r["alias"] == alias)
-                    .ok_or(SettingsError::InvalidRoot)?;
-                if enabled {
-                    if root["gemini"] == "full" {
-                        return Err(SettingsError::GeminiEquivalentUnavailable);
-                    }
-                    let selected = selection
-                        .filter(|selected| {
-                            before
-                                .gemini_command_selection(&alias, host_ceiling)
-                                .as_ref()
-                                == Some(selected)
-                        })
-                        .ok_or(SettingsError::GeminiCommandUnavailable)?;
-                    root["gemini_command"] = json!(true);
-                    root["gemini_command_identity"] =
-                        json!(comgu_gemini_gateway::crypto::hex(&selected.identity));
-                } else {
-                    clear_gemini_command(root);
-                    if let Some(ceiling) = root
-                        .get("gemini_full_grant")
-                        .and_then(|grant| grant["ceiling"].as_u64())
-                    {
-                        let remaining = ceiling & !256;
-                        if remaining == 0 {
-                            root["gemini"] = json!("off");
-                            root.as_object_mut().unwrap().remove("gemini_full_grant");
-                        } else {
-                            root["gemini_full_grant"]["ceiling"] = json!(remaining);
-                        }
-                    }
-                }
-            }
-            SettingsEdit::GeminiShared {
-                alias,
-                chatgpt,
-                host_ceiling,
-                selection,
-                desktop,
-            } => {
-                if before
-                    .gemini_shared_selection(&alias, host_ceiling)
-                    .as_ref()
-                    != Some(&selection)
-                {
-                    return Err(SettingsError::GeminiEquivalentUnavailable);
-                }
-                let caps = selection.capabilities;
-                if desktop
-                    && !(caps.screen || caps.control || caps.clipboard_read || caps.clipboard_write)
-                {
-                    return Err(SettingsError::GeminiEquivalentUnavailable);
-                }
-                let root = roots
-                    .iter_mut()
-                    .find(|root| root["alias"] == alias)
-                    .ok_or(SettingsError::InvalidRoot)?;
-                let identity = comgu_gemini_gateway::crypto::hex(&selection.identity);
-                root["chatgpt"] = json!(chatgpt);
-                root["gemini"] = json!("full");
-                root["gemini_full_grant"] =
-                    json!({"identity": identity, "ceiling": core_mask(caps)});
-                if caps.command {
-                    root["gemini_command"] = json!(true);
-                    root["gemini_command_identity"] = json!(identity);
-                } else {
-                    clear_gemini_command(root);
-                }
-                if desktop {
-                    doc["gemini_desktop_enabled"] = json!(true);
-                }
-            }
             SettingsEdit::ManualOrigin(port) => {
                 if !before.manual_origin_setup_available(profile) {
                     return Err(SettingsError::ProviderSetupUnavailable);
@@ -2666,7 +1889,7 @@ impl Settings {
                 }
                 doc["disabled_permissions"] = json!(disabled);
             }
-            SettingsEdit::Add(folder) | SettingsEdit::AddGeminiReadOnly(folder) => {
+            SettingsEdit::Add(folder) => {
                 let aliases: Vec<_> = roots
                     .iter()
                     .filter_map(|r| r["alias"].as_str().map(String::from))
@@ -2683,10 +1906,7 @@ impl Settings {
                 if is_contained(&profile, &root.path) || is_contained(&root.path, &profile) {
                     return Err(SettingsError::InvalidRoot);
                 }
-                roots.push(
-                    json!({"alias":alias,"path":root.path,"chatgpt":!gemini_only,
-                    "gemini":if gemini_only {"read"} else {"off"}}),
-                );
+                roots.push(json!({"alias":alias,"path":root.path,"chatgpt":true}));
             }
             SettingsEdit::Remove(alias) => {
                 let index = roots
@@ -2700,26 +1920,32 @@ impl Settings {
                     .iter_mut()
                     .find(|r| r["alias"] == alias)
                     .ok_or(SettingsError::InvalidRoot)?;
-                if alias != replacement {
-                    clear_gemini_command(root);
-                    if root["gemini"] == "full" {
-                        root["gemini"] = json!("off");
-                        root.as_object_mut().unwrap().remove("gemini_full_grant");
-                    }
-                }
                 root["alias"] = json!(replacement);
             }
-            SettingsEdit::Share {
-                alias,
-                chatgpt,
-                gemini,
-            } => set_root_share(&before, roots, &alias, chatgpt, &gemini, None)?,
-            SettingsEdit::ShareQualified {
-                alias,
-                chatgpt,
-                gemini,
-                host_ceiling,
-            } => set_root_share(&before, roots, &alias, chatgpt, &gemini, Some(host_ceiling))?,
+            SettingsEdit::Share { alias, chatgpt } => {
+                let root = roots
+                    .iter_mut()
+                    .find(|r| r["alias"] == alias)
+                    .ok_or(SettingsError::InvalidRoot)?;
+                root["chatgpt"] = json!(chatgpt);
+            }
+        }
+        // Legacy Gemini-only grant fields are inert and are dropped on the
+        // next owner edit; Gemini follows the shared ChatGPT grant.
+        if let Some(roots) = doc["approved_roots"].as_array_mut() {
+            for root in roots.iter_mut() {
+                if let Some(object) = root.as_object_mut() {
+                    object.remove("gemini");
+                    object.remove("gemini_command");
+                    object.remove("gemini_command_identity");
+                    object.remove("gemini_full_grant");
+                }
+            }
+        }
+        if let Some(object) = doc.as_object_mut() {
+            object.remove("gemini_grant_generation");
+            object.remove("gemini_desktop_enabled");
+            object.remove("gemini_desktop_grant_generation");
         }
         let bytes = serde_json::to_vec(&doc).map_err(|_| SettingsError::Malformed)?;
         let after = Self::parse(&bytes)?;
@@ -2727,49 +1953,6 @@ impl Settings {
             let mut generation = [0u8; 16];
             getrandom::fill(&mut generation).map_err(|_| SettingsError::Unavailable)?;
             doc["core_grant_generation"] = json!(comgu_gemini_gateway::crypto::hex(&generation));
-            let bytes = serde_json::to_vec(&doc).map_err(|_| SettingsError::Malformed)?;
-            if bytes.len() > MAX_SETTINGS_BYTES {
-                return Err(SettingsError::TooLarge);
-            }
-            bytes
-        } else {
-            bytes
-        };
-        // An explicit opt-in with no persisted epoch cannot authorize GUI.
-        // The owner mutation repairs that incomplete state by issuing a fresh
-        // epoch; ordinary unrelated saves may not confer GUI authority.
-        let desktop_changed = !before.same_gemini_desktop_ceiling(&after)
-            || (explicit_gemini_desktop
-                && after.gemini_desktop_enabled
-                && before.gemini_desktop_grant_generation.is_none());
-        let repair_command_epoch =
-            explicit_command_enable && before.gemini_grant_generation.is_none();
-        let bytes =
-            if before.same_configured_grant(&after) && !desktop_changed && !repair_command_epoch {
-                bytes
-            } else {
-                // Rotate atomically with the private settings edit. An off/on or
-                // remove/re-add sequence cannot revive an old refresh token even
-                // if Core did not run between those edits.
-                let mut generation = [0u8; 16];
-                getrandom::fill(&mut generation).map_err(|_| SettingsError::Unavailable)?;
-                doc["gemini_grant_generation"] =
-                    json!(comgu_gemini_gateway::crypto::hex(&generation));
-                let bytes = serde_json::to_vec(&doc).map_err(|_| SettingsError::Malformed)?;
-                if bytes.len() > MAX_SETTINGS_BYTES {
-                    return Err(SettingsError::TooLarge);
-                }
-                bytes
-            };
-        // Do not turn a manually malformed opt-in (missing its owner epoch)
-        // into permission merely because some unrelated Desktop bit changed.
-        let bytes = if desktop_changed
-            && (explicit_gemini_desktop || before.gemini_desktop_grant_generation.is_some())
-        {
-            let mut generation = [0u8; 16];
-            getrandom::fill(&mut generation).map_err(|_| SettingsError::Unavailable)?;
-            doc["gemini_desktop_grant_generation"] =
-                json!(comgu_gemini_gateway::crypto::hex(&generation));
             let bytes = serde_json::to_vec(&doc).map_err(|_| SettingsError::Malformed)?;
             if bytes.len() > MAX_SETTINGS_BYTES {
                 return Err(SettingsError::TooLarge);
@@ -2890,70 +2073,6 @@ struct DesktopDiskScope {
     present: bool,
     capabilities: crate::EffectiveCapabilities,
     generation: Option<String>,
-}
-
-fn set_root_share(
-    before: &Settings,
-    roots: &mut [Value],
-    alias: &str,
-    chatgpt: bool,
-    gemini: &str,
-    host_ceiling: Option<crate::EffectiveCapabilities>,
-) -> Result<(), SettingsError> {
-    // All persisted share entry points use the same transaction-held current
-    // root, not a stale renderer lookup. Absent host authority never promotes
-    // a new edit. Retaining an existing preference grants no new capability:
-    // the runtime still requires live, held native root and pairing admission.
-    let previous = before
-        .approved_roots
-        .iter()
-        .find(|root| root.alias == alias)
-        .ok_or(SettingsError::InvalidRoot)?;
-    if gemini == "full" && previous.gemini != "full" {
-        return Err(SettingsError::GeminiEquivalentUnavailable);
-    }
-    // A downgrade may not silently expand a previously limited full grant
-    // or adopt a replaced root. Off remains available even for stale scope.
-    if previous.gemini == "full" && matches!(gemini, "read" | "edit") {
-        let full = before
-            .gemini_full_capabilities(alias, crate::core_capabilities())
-            .ok_or(SettingsError::GeminiEquivalentUnavailable)?;
-        // Legacy Read/Edit always retains Search as a potential operation
-        // when the global Search permission is enabled. Require it in the
-        // original full consent even if currently disabled, so a later
-        // global toggle cannot turn this downgrade into a wider grant.
-        let saved_search = previous
-            .gemini_full_grant
-            .as_ref()
-            .is_some_and(|grant| core_from_mask(grant.ceiling).search);
-        if !full.read || !saved_search || (gemini == "edit" && !full.edit) {
-            return Err(SettingsError::GeminiEquivalentUnavailable);
-        }
-    }
-    if gemini == "edit"
-        && previous.gemini != "edit"
-        && !host_ceiling.is_some_and(|host| before.gemini_edit_available(alias, host))
-    {
-        return Err(SettingsError::GeminiEditUnavailable);
-    }
-    let root = roots
-        .iter_mut()
-        .find(|root| root["alias"] == alias)
-        .ok_or(SettingsError::InvalidRoot)?;
-    root["chatgpt"] = serde_json::json!(chatgpt);
-    root["gemini"] = serde_json::json!(gemini);
-    if gemini == "off" || (previous.gemini == "full" && gemini != "full") {
-        clear_gemini_command(root);
-        root.as_object_mut().unwrap().remove("gemini_full_grant");
-    }
-    Ok(())
-}
-
-fn clear_gemini_command(root: &mut Value) {
-    if let Some(object) = root.as_object_mut() {
-        object.remove("gemini_command");
-        object.remove("gemini_command_identity");
-    }
 }
 
 // A canonical pathname alone is not a directory identity after replacement.
@@ -3404,6 +2523,13 @@ fn parse_zrok(value: &Value) -> Result<(bool, ZrokSettings), SettingsError> {
     ))
 }
 
+fn valid_legacy_identity(identity: &str) -> bool {
+    matches!(identity.len(), 32 | 48)
+        && identity
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 fn validate_root(alias: &str, path: &str) -> Result<ApprovedRoot, SettingsError> {
     let mut root = validate_root_spelling(alias, path)?;
     root.path = observe_root_path(&root.path)?.ok_or(SettingsError::InvalidRoot)?;
@@ -3431,10 +2557,6 @@ fn validate_root_spelling(alias: &str, path: &str) -> Result<ApprovedRoot, Setti
     }
     Ok(ApprovedRoot {
         chatgpt: true,
-        gemini: "off".into(),
-        gemini_command: false,
-        gemini_command_identity: None,
-        gemini_full_grant: None,
         alias: alias.to_owned(),
         path: raw.to_owned(),
     })
@@ -3999,7 +3121,7 @@ mod tests {
 
     #[cfg(any(unix, windows))]
     #[test]
-    fn core_epoch_retires_old_owner_but_not_unrelated_gemini_desktop_or_provider_settings() {
+    fn core_epoch_retires_old_owner_but_not_unrelated_desktop_or_provider_settings() {
         let (_scratch, profile, root, _lease) = core_owner_fixture("core-owner-epoch");
         let settings = Settings::load(&profile).unwrap();
         let guard = settings.live_core_authority(&profile);
@@ -4009,11 +3131,9 @@ mod tests {
             SettingsEdit::Share {
                 alias: "project".into(),
                 chatgpt: true,
-                gemini: "read".into(),
             },
         )
         .unwrap();
-        Settings::edit(&profile, SettingsEdit::GeminiDesktopEnabled(true)).unwrap();
         Settings::edit(
             &profile,
             SettingsEdit::Permission {
@@ -4337,161 +3457,123 @@ mod tests {
 
     #[cfg(any(unix, windows))]
     #[test]
-    fn gemini_full_desktop_opt_in_separates_grants_rotates_pairing_and_preserves_chatgpt() {
-        let scratch = Scratch::new("gemini-full-desktop");
+    fn pairing_grant_binds_shared_core_and_desktop_grants_and_rotates_on_change() {
+        let scratch = Scratch::new("pairing-grant");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o700)).unwrap();
         }
-        #[cfg(windows)]
-        let fixture_lock = {
-            use std::os::windows::fs::OpenOptionsExt;
-            // Exclusive, freshly created fixture handle stays held until drop.
-            fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .share_mode(0)
-                .create_new(true)
-                .open(scratch.0.join(".gemini-desktop-fixture.lock"))
-                .unwrap()
-        };
         let host = crate::desktop_capabilities();
-        let file_host = crate::core_capabilities();
         let initial = Settings::load(&scratch.0).unwrap();
-        assert!(!initial.gemini_desktop_enabled);
-        assert_eq!(
-            initial.gemini_desktop_grant(host),
-            crate::EffectiveCapabilities::default()
-        );
-        let old = initial.live_pairing_grant(&scratch.0, host, &[]).unwrap();
-        // Default off preserves the exact prior v2 file scope, irrespective
-        // of installed ChatGPT Desktop power.
-        assert_eq!(
-            old.digest(),
-            initial
-                .live_pairing_grant(&scratch.0, file_host, &[])
-                .unwrap()
-                .digest()
-        );
+        let old = initial.live_gateway_grant(&scratch.0, host).unwrap();
+        assert!(old.is_current());
         let old_tokens = crate::RouteTokens::for_grant(&scratch.0, Some(old.digest())).unwrap();
-        let chatgpt = initial.live_desktop_authority(&scratch.0, host);
-        assert!(chatgpt().screen && chatgpt().control);
 
-        // A programmatic flag or epoch cannot fabricate persisted opt-in.
-        let mut invented = initial.clone();
-        invented.gemini_desktop_enabled = true;
-        invented.gemini_desktop_grant_generation = Some("0123456789abcdef0123456789abcdef".into());
-        assert!(matches!(
-            invented.live_pairing_grant(&scratch.0, host, &[]),
-            Err(SettingsError::Unsafe)
-        ));
-        Settings::edit(&scratch.0, SettingsEdit::GeminiDesktopEnabled(true)).unwrap();
-        let enabled = Settings::load(&scratch.0).unwrap();
-        assert!(enabled.gemini_desktop_enabled);
-        assert!(enabled.gemini_desktop_grant_generation.is_some());
-        let caps = enabled.gemini_desktop_grant(host);
-        assert!(caps.screen && caps.control && caps.clipboard_read && caps.clipboard_write);
-        assert!(!caps.read && !caps.edit && !caps.command);
-        assert_eq!(
-            enabled.gemini_desktop_grant(file_host),
-            crate::EffectiveCapabilities::default()
-        );
-        let current = enabled.live_pairing_grant(&scratch.0, host, &[]).unwrap();
-        assert!(current.is_current());
-        assert!(!old.is_current());
-        assert_ne!(
-            current.digest(),
-            enabled
-                .live_pairing_grant(&scratch.0, file_host, &[])
-                .unwrap()
-                .digest()
-        );
-        let tokens = crate::RouteTokens::for_grant(&scratch.0, Some(current.digest())).unwrap();
-        assert_ne!(tokens.gemini(), old_tokens.gemini());
-        assert_eq!(tokens.core(), old_tokens.core());
-        assert_eq!(tokens.desktop(), old_tokens.desktop());
-        assert_eq!(
-            enabled.desktop_grant_generation,
-            initial.desktop_grant_generation
-        );
-        assert!(chatgpt().screen && chatgpt().control);
-
+        // Unrelated provider settings do not rotate the shared grant.
         Settings::edit(
             &scratch.0,
-            SettingsEdit::Permission {
-                name: "browse".into(),
+            SettingsEdit::ProviderEnabled {
+                name: "tailscale".into(),
                 enabled: false,
             },
         )
         .unwrap();
-        assert!(current.is_current());
-        Settings::edit(&scratch.0, SettingsEdit::GeminiDesktopEnabled(false)).unwrap();
-        let disabled = Settings::load(&scratch.0).unwrap();
-        assert!(!disabled.gemini_desktop_enabled);
+        assert!(old.is_current());
         assert_eq!(
-            disabled.gemini_desktop_grant(host),
-            crate::EffectiveCapabilities::default()
-        );
-        assert_ne!(
-            disabled
-                .live_pairing_grant(&scratch.0, host, &[])
+            Settings::load(&scratch.0)
+                .unwrap()
+                .live_gateway_grant(&scratch.0, host)
                 .unwrap()
                 .digest(),
             old.digest()
         );
-        Settings::edit(&scratch.0, SettingsEdit::GeminiDesktopEnabled(true)).unwrap();
-        // No live check between off/on; persisted epoch still prevents revival.
-        assert!(!current.is_current());
-        let regranted = Settings::load(&scratch.0).unwrap();
-        let renewed = regranted.live_pairing_grant(&scratch.0, host, &[]).unwrap();
-        assert_ne!(renewed.digest(), current.digest());
-        assert_ne!(
-            regranted.gemini_desktop_grant_generation,
-            enabled.gemini_desktop_grant_generation
-        );
-        assert_eq!(
-            regranted.desktop_grant_generation,
-            initial.desktop_grant_generation
-        );
-        assert!(chatgpt().control);
+
+        // A desktop permission change rotates the desktop epoch and the
+        // shared pairing grant; the Gemini route token follows it.
         Settings::edit(
             &scratch.0,
             SettingsEdit::Permission {
-                name: "control".into(),
+                name: "screen".into(),
                 enabled: false,
             },
         )
         .unwrap();
+        assert!(!old.is_current());
         let limited = Settings::load(&scratch.0).unwrap();
-        assert!(limited.gemini_desktop_grant(host).screen);
-        assert!(!limited.gemini_desktop_grant(host).control);
+        assert_ne!(
+            limited.desktop_grant_generation,
+            initial.desktop_grant_generation
+        );
+        let current = limited.live_gateway_grant(&scratch.0, host).unwrap();
+        assert!(current.is_current());
+        assert_ne!(current.digest(), old.digest());
+        let tokens = crate::RouteTokens::for_grant(&scratch.0, Some(current.digest())).unwrap();
+        assert_ne!(tokens.gemini(), old_tokens.gemini());
+        assert_eq!(tokens.core(), old_tokens.core());
+        assert_eq!(tokens.desktop(), old_tokens.desktop());
+
+        // Off/on cannot revive the old grant; the persisted epoch prevents it.
         Settings::edit(
             &scratch.0,
             SettingsEdit::Permission {
-                name: "control".into(),
+                name: "screen".into(),
                 enabled: true,
             },
         )
         .unwrap();
-        assert!(!renewed.is_current());
-        let next = Settings::load(&scratch.0).unwrap();
+        assert!(!current.is_current());
+        let restored = Settings::load(&scratch.0).unwrap();
         assert_ne!(
-            next.gemini_desktop_grant_generation,
-            regranted.gemini_desktop_grant_generation
+            restored.desktop_grant_generation,
+            limited.desktop_grant_generation
         );
         assert_ne!(
-            next.desktop_grant_generation,
-            regranted.desktop_grant_generation
-        );
-        assert_ne!(
-            next.live_pairing_grant(&scratch.0, host, &[])
+            restored
+                .live_gateway_grant(&scratch.0, host)
                 .unwrap()
                 .digest(),
-            renewed.digest()
+            current.digest()
         );
-        #[cfg(windows)]
-        drop(fixture_lock);
+
+        // A Core permission change also rotates the shared pairing grant.
+        let before_core = restored.live_gateway_grant(&scratch.0, host).unwrap();
+        Settings::edit(
+            &scratch.0,
+            SettingsEdit::Permission {
+                name: "read".into(),
+                enabled: false,
+            },
+        )
+        .unwrap();
+        assert!(!before_core.is_current());
+        let core_changed = Settings::load(&scratch.0).unwrap();
+        assert_ne!(
+            core_changed.core_grant_generation,
+            restored.core_grant_generation
+        );
+        assert_ne!(
+            core_changed
+                .live_gateway_grant(&scratch.0, host)
+                .unwrap()
+                .digest(),
+            before_core.digest()
+        );
+
+        // Legacy Gemini-only fields are inert and stripped on the next edit.
+        let path = scratch.0.join(SETTINGS_FILE);
+        let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        doc["gemini_desktop_enabled"] = json!(true);
+        doc["gemini_desktop_grant_generation"] = json!("0123456789abcdef0123456789abcdef");
+        doc["gemini_grant_generation"] = json!("0123456789abcdef0123456789abcdef");
+        fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let legacy = Settings::load(&scratch.0).unwrap();
+        assert_eq!(legacy, core_changed);
+        Settings::edit(&scratch.0, SettingsEdit::ReadOnly(false)).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(saved.get("gemini_desktop_enabled").is_none());
+        assert!(saved.get("gemini_desktop_grant_generation").is_none());
+        assert!(saved.get("gemini_grant_generation").is_none());
     }
 
     #[cfg(unix)]
@@ -4586,48 +3668,12 @@ mod tests {
 
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
-    fn gemini_command_requires_exact_owner_selection_and_rotates_only_its_grant() {
-        let (_scratch, profile, root, _lease) = core_owner_fixture("command-grant");
+    fn shared_grant_rotates_on_core_permission_and_root_changes() {
+        let (_scratch, profile, _root, _lease) = core_owner_fixture("shared-grant");
         let host = crate::core_capabilities();
-        Settings::edit(
-            &profile,
-            SettingsEdit::Share {
-                alias: "project".into(),
-                chatgpt: true,
-                gemini: "read".into(),
-            },
-        )
-        .unwrap();
         let before = Settings::load(&profile).unwrap();
-        assert!(!before.gemini_command_active_for("project", host));
-        assert!(before.gemini_command_roots(host).is_empty());
-        assert!(before.gemini_command_available("project", host));
-        let selection = before.gemini_command_selection("project", host).unwrap();
-        assert_eq!(selection.path(), canonical(&root));
-        let old = before.live_pairing_grant(&profile, host, &[]).unwrap();
-        let enable = |selection| SettingsEdit::GeminiCommand {
-            alias: "project".into(),
-            enabled: true,
-            host_ceiling: host,
-            selection,
-        };
-        assert_eq!(
-            Settings::edit(&profile, enable(None)),
-            Err(SettingsError::GeminiCommandUnavailable)
-        );
-        Settings::edit(&profile, enable(Some(selection.clone()))).unwrap();
-        let enabled = Settings::load(&profile).unwrap();
-        assert!(enabled.gemini_command_active_for("project", host));
-        assert_eq!(enabled.gemini_command_roots(host).len(), 1);
-        assert_eq!(enabled.core_grant_generation, before.core_grant_generation);
-        let new = enabled.live_pairing_grant(&profile, host, &[]).unwrap();
-        assert_ne!(new.digest(), old.digest());
-        assert!(!old.is_current());
-        assert!(new.is_current());
-        assert_eq!(
-            Settings::edit(&profile, enable(Some(selection))),
-            Err(SettingsError::GeminiCommandUnavailable)
-        );
+        let old = before.live_gateway_grant(&profile, host).unwrap();
+        assert!(old.is_current());
         Settings::edit(
             &profile,
             SettingsEdit::Permission {
@@ -4636,10 +3682,12 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(!new.is_current());
         let denied = Settings::load(&profile).unwrap();
-        assert!(!denied.gemini_command_active_for("project", host));
-        assert!(denied.gemini_command_selection("project", host).is_none());
+        assert_ne!(denied.core_grant_generation, before.core_grant_generation);
+        let new = denied.live_gateway_grant(&profile, host).unwrap();
+        assert_ne!(new.digest(), old.digest());
+        assert!(!old.is_current());
+        assert!(new.is_current());
         Settings::edit(
             &profile,
             SettingsEdit::Permission {
@@ -4649,147 +3697,108 @@ mod tests {
         )
         .unwrap();
         let reenabled = Settings::load(&profile).unwrap();
-        assert!(reenabled.gemini_command_active_for("project", host));
         assert_ne!(
-            reenabled.gemini_grant_generation,
-            enabled.gemini_grant_generation
+            reenabled.core_grant_generation,
+            denied.core_grant_generation
         );
-        let fresh = reenabled.live_pairing_grant(&profile, host, &[]).unwrap();
+        let fresh = reenabled.live_gateway_grant(&profile, host).unwrap();
         assert_ne!(fresh.digest(), new.digest());
         assert!(!new.is_current());
         Settings::edit(
             &profile,
             SettingsEdit::Share {
                 alias: "project".into(),
-                chatgpt: true,
-                gemini: "off".into(),
+                chatgpt: false,
             },
         )
         .unwrap();
+        let unshared = Settings::load(&profile).unwrap();
+        assert!(unshared.approved_roots[0].chatgpt == false);
+        let removed = unshared.live_gateway_grant(&profile, host).unwrap();
+        assert_ne!(removed.digest(), fresh.digest());
+        assert!(!fresh.is_current());
         Settings::edit(
             &profile,
             SettingsEdit::Share {
                 alias: "project".into(),
                 chatgpt: true,
-                gemini: "read".into(),
             },
         )
         .unwrap();
         let restored = Settings::load(&profile).unwrap();
-        assert!(!restored.approved_roots[0].gemini_command);
-        assert!(!restored.gemini_command_active_for("project", host));
-        assert!(!fresh.is_current());
-        let selection = restored.gemini_command_selection("project", host).unwrap();
-        Settings::edit(&profile, enable(Some(selection))).unwrap();
+        let restored_grant = restored.live_gateway_grant(&profile, host).unwrap();
+        assert_ne!(restored_grant.digest(), removed.digest());
+        assert!(!removed.is_current());
         Settings::edit(&profile, SettingsEdit::ReadOnly(true)).unwrap();
         let readonly = Settings::load(&profile).unwrap();
-        assert!(!readonly.gemini_command_active_for("project", host));
-        Settings::edit(
-            &profile,
-            SettingsEdit::GeminiCommand {
-                alias: "project".into(),
-                enabled: false,
-                host_ceiling: Default::default(),
-                selection: None,
-            },
-        )
-        .unwrap();
-        assert!(!Settings::load(&profile).unwrap().approved_roots[0].gemini_command);
+        let readonly_grant = readonly.live_gateway_grant(&profile, host).unwrap();
+        assert_ne!(readonly_grant.digest(), restored_grant.digest());
+        assert!(!restored_grant.is_current());
     }
 
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
-    fn equivalent_owner_consent_is_atomic_scoped_and_never_inferred_from_custom_modes() {
-        let (_scratch, profile, root, _lease) = core_owner_fixture("equivalent-owner");
+    fn legacy_gemini_fields_are_inert_and_stripped_on_edit() {
+        let (_scratch, profile, root, _lease) = core_owner_fixture("legacy-fields");
         let host = crate::desktop_capabilities();
-        let share = |mode: &str, chatgpt| SettingsEdit::Share {
-            alias: "project".into(),
-            chatgpt,
-            gemini: mode.into(),
-        };
-        Settings::edit(&profile, share("read", true)).unwrap();
-        let before = Settings::load(&profile).unwrap();
-        let baseline = fs::read(profile.join(SETTINGS_FILE)).unwrap();
-        let legacy = before.live_pairing_grant(&profile, host, &[]).unwrap();
-        assert!(before.gemini_full_capabilities("project", host).is_none());
+        let clean = Settings::load(&profile).unwrap();
+        let clean_grant = clean.live_gateway_grant(&profile, host).unwrap();
+        let path = profile.join(SETTINGS_FILE);
+        let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let identity = "0123456789abcdef0123456789abcdef";
+        doc["approved_roots"][0]["gemini"] = json!("full");
+        doc["approved_roots"][0]["gemini_command"] = json!(true);
+        doc["approved_roots"][0]["gemini_command_identity"] = json!(identity);
+        doc["approved_roots"][0]["gemini_full_grant"] =
+            json!({"identity": identity, "ceiling": 0x1ff});
+        doc["gemini_grant_generation"] = json!(identity);
+        doc["gemini_desktop_enabled"] = json!(true);
+        doc["gemini_desktop_grant_generation"] = json!(identity);
+        fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let legacy = Settings::load(&profile).unwrap();
+        assert_eq!(legacy, clean);
         assert_eq!(
-            Settings::edit(&profile, share("full", true)),
-            Err(SettingsError::GeminiEquivalentUnavailable)
+            legacy.live_gateway_grant(&profile, host).unwrap().digest(),
+            clean_grant.digest(),
+            "legacy Gemini-only fields grant nothing"
         );
-        assert_eq!(fs::read(profile.join(SETTINGS_FILE)).unwrap(), baseline);
-
-        // A cancelled dialog never saves; stale simultaneous confirmation is
-        // invalid after the actual atomic transaction issues its new epoch.
-        let selection = before.gemini_shared_selection("project", host).unwrap();
-        let duplicate = before.gemini_shared_selection("project", host).unwrap();
-        assert_eq!(selection.path(), canonical(&root));
-        let enable = |selection| SettingsEdit::GeminiShared {
-            alias: "project".into(),
-            chatgpt: true,
-            host_ceiling: host,
-            selection,
-            desktop: true,
-        };
-        assert!(!before.gemini_desktop_enabled);
-        Settings::edit(&profile, enable(selection)).unwrap();
-        let enabled = Settings::load(&profile).unwrap();
-        assert_eq!(enabled.approved_roots[0].gemini, "full");
-        assert!(enabled.gemini_equivalent_active_for("project", host));
-        assert!(enabled.gemini_command_active_for("project", host));
-        assert!(enabled.gemini_desktop_enabled);
-        assert_eq!(enabled.core_grant_generation, before.core_grant_generation);
-        assert!(!legacy.is_current());
-        let bytes = fs::read(profile.join(SETTINGS_FILE)).unwrap();
-        assert_eq!(
-            Settings::edit(&profile, enable(duplicate)),
-            Err(SettingsError::GeminiEquivalentUnavailable)
-        );
-        assert_eq!(fs::read(profile.join(SETTINGS_FILE)).unwrap(), bytes);
-        let full = enabled.live_pairing_grant(&profile, host, &[]).unwrap();
-        let restart = Settings::load(&profile)
-            .unwrap()
-            .live_pairing_grant(&profile, host, &[])
-            .unwrap();
-        assert_eq!(full.digest(), restart.digest());
-        assert!(full.is_current());
-        Settings::edit(&profile, share("full", false)).unwrap();
-        assert!(
-            full.is_current(),
-            "only GPT root toggle must not alter Gemini receipt"
-        );
-
-        Settings::edit(&profile, SettingsEdit::ReadOnly(true)).unwrap();
-        let readonly = Settings::load(&profile).unwrap();
-        assert!(readonly.gemini_shared_selection("project", host).is_none());
-        assert!(!full.is_current());
-        assert!(
-            !readonly
-                .gemini_full_capabilities("project", host)
-                .unwrap()
-                .delete_file
-        );
-        Settings::edit(&profile, share("off", false)).unwrap();
-        let revoked = Settings::load(&profile).unwrap();
-        assert!(revoked.approved_roots[0].gemini_full_grant.is_none());
-        assert!(!revoked.approved_roots[0].gemini_command);
-        assert!(
-            revoked.gemini_desktop_enabled,
-            "separate explicit Desktop grant remains independent"
-        );
+        assert_eq!(legacy.approved_roots[0].path, canonical(&root));
         Settings::edit(&profile, SettingsEdit::ReadOnly(false)).unwrap();
-        Settings::edit(&profile, share("read", false)).unwrap();
-        assert!(
-            !Settings::load(&profile)
-                .unwrap()
-                .gemini_command_active_for("project", host)
-        );
-        assert!(!full.is_current());
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let root = saved["approved_roots"][0].as_object().unwrap();
+        for field in [
+            "gemini",
+            "gemini_command",
+            "gemini_command_identity",
+            "gemini_full_grant",
+        ] {
+            assert!(!root.contains_key(field), "{field}");
+        }
+        for field in [
+            "gemini_grant_generation",
+            "gemini_desktop_enabled",
+            "gemini_desktop_grant_generation",
+        ] {
+            assert!(!saved.as_object().unwrap().contains_key(field), "{field}");
+        }
+        // Malformed legacy values still fail closed.
+        for (field, value) in [
+            ("gemini", json!("bogus")),
+            ("gemini", json!("full")),
+            ("gemini_command", json!("yes")),
+            ("gemini_command_identity", json!("short")),
+        ] {
+            let mut invalid = saved.clone();
+            invalid["approved_roots"][0][field] = value;
+            fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+            assert_eq!(Settings::load(&profile), Err(SettingsError::InvalidRoot));
+        }
     }
 
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
-    fn equivalent_ceiling_and_physical_receipt_cannot_be_widened_by_restart_or_permission_toggle() {
-        let (_scratch, profile, _root, _lease) = core_owner_fixture("equivalent-ceiling");
+    fn pairing_grant_cannot_be_widened_by_restart_or_permission_toggle() {
+        let (_scratch, profile, _root, _lease) = core_owner_fixture("grant-toggle");
         let host = crate::core_capabilities();
         let toggle = |enabled| SettingsEdit::Permission {
             name: "change".into(),
@@ -4797,53 +3806,25 @@ mod tests {
         };
         Settings::edit(&profile, toggle(false)).unwrap();
         let before = Settings::load(&profile).unwrap();
-        let selection = before.gemini_shared_selection("project", host).unwrap();
-        assert!(!selection.capabilities().create);
-        let stale = before.gemini_shared_selection("project", host).unwrap();
-        let enable = |selection| SettingsEdit::GeminiShared {
-            alias: "project".into(),
-            chatgpt: true,
-            host_ceiling: host,
-            selection,
-            desktop: false,
-        };
-        Settings::edit(&profile, enable(selection)).unwrap();
-        let retained = Settings::load(&profile).unwrap();
-        let old = retained.live_pairing_grant(&profile, host, &[]).unwrap();
+        let old = before.live_gateway_grant(&profile, host).unwrap();
         Settings::edit(&profile, toggle(true)).unwrap();
         let current = Settings::load(&profile).unwrap();
         assert!(!old.is_current());
-        assert!(!current.gemini_equivalent_active_for("project", host));
-        let caps = current.gemini_full_capabilities("project", host).unwrap();
-        assert!(!changes_allowed(caps));
-        assert_eq!(
-            Settings::edit(&profile, enable(stale)),
-            Err(SettingsError::GeminiEquivalentUnavailable)
-        );
-        let previous = fs::read(profile.join(SETTINGS_FILE)).unwrap();
-        assert_eq!(
-            Settings::edit(
-                &profile,
-                SettingsEdit::ShareQualified {
-                    alias: "project".into(),
-                    chatgpt: true,
-                    gemini: "edit".into(),
-                    host_ceiling: host,
-                }
-            ),
-            Err(SettingsError::GeminiEquivalentUnavailable)
-        );
-        assert_eq!(fs::read(profile.join(SETTINGS_FILE)).unwrap(), previous);
-        Settings::edit(
-            &profile,
-            enable(current.gemini_shared_selection("project", host).unwrap()),
-        )
-        .unwrap();
-        assert!(
-            Settings::load(&profile)
-                .unwrap()
-                .gemini_equivalent_active_for("project", host)
-        );
+        let widened = current.live_gateway_grant(&profile, host).unwrap();
+        assert_ne!(widened.digest(), old.digest());
+        // A restart re-derives the same digest from the persisted grant.
+        let restart = Settings::load(&profile)
+            .unwrap()
+            .live_gateway_grant(&profile, host)
+            .unwrap();
+        assert_eq!(widened.digest(), restart.digest());
+        assert!(restart.is_current());
+        Settings::edit(&profile, toggle(false)).unwrap();
+        assert!(!widened.is_current());
+        let narrowed = Settings::load(&profile).unwrap();
+        let narrowed_grant = narrowed.live_gateway_grant(&profile, host).unwrap();
+        assert_ne!(narrowed_grant.digest(), widened.digest());
+        assert!(!widened.is_current());
         Settings::edit(
             &profile,
             SettingsEdit::Rename {
@@ -4853,15 +3834,15 @@ mod tests {
         )
         .unwrap();
         let renamed = Settings::load(&profile).unwrap();
-        assert_eq!(renamed.approved_roots[0].gemini, "off");
-        assert!(renamed.approved_roots[0].gemini_full_grant.is_none());
-        assert!(!renamed.approved_roots[0].gemini_command);
+        let renamed_grant = renamed.live_gateway_grant(&profile, host).unwrap();
+        assert_ne!(renamed_grant.digest(), narrowed_grant.digest());
+        assert!(!narrowed_grant.is_current());
     }
 
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
-    fn equivalent_downgrade_never_infers_unsaved_search_permission() {
-        let (_scratch, profile, _root, _lease) = core_owner_fixture("equivalent-search-ceiling");
+    fn pairing_grant_tracks_search_permission_and_root_alias() {
+        let (_scratch, profile, _root, _lease) = core_owner_fixture("grant-search");
         let host = crate::core_capabilities();
         let search = |enabled| SettingsEdit::Permission {
             name: "search".into(),
@@ -4869,51 +3850,41 @@ mod tests {
         };
         Settings::edit(&profile, search(false)).unwrap();
         let before = Settings::load(&profile).unwrap();
-        let selection = before.gemini_shared_selection("project", host).unwrap();
-        assert!(selection.capabilities().read && !selection.capabilities().search);
-        let enable = |selection| SettingsEdit::GeminiShared {
-            alias: "project".into(),
-            chatgpt: true,
-            host_ceiling: host,
-            selection,
-            desktop: false,
-        };
-        let downgrade = |mode: &str| SettingsEdit::ShareQualified {
-            alias: "project".into(),
-            chatgpt: true,
-            gemini: mode.into(),
-            host_ceiling: host,
-        };
-        Settings::edit(&profile, enable(selection)).unwrap();
-        // Neither a current denial nor a later global enable may make old
-        // no-search consent become a legacy Find grant.
-        for enabled in [false, true] {
-            Settings::edit(&profile, search(enabled)).unwrap();
-            let current = Settings::load(&profile).unwrap();
-            assert!(
-                !current
-                    .gemini_full_capabilities("project", host)
-                    .unwrap()
-                    .search
-            );
-            let snapshot = fs::read(profile.join(SETTINGS_FILE)).unwrap();
-            for mode in ["read", "edit"] {
-                assert_eq!(
-                    Settings::edit(&profile, downgrade(mode)),
-                    Err(SettingsError::GeminiEquivalentUnavailable)
-                );
-                assert_eq!(fs::read(profile.join(SETTINGS_FILE)).unwrap(), snapshot);
-            }
-        }
-        let current = Settings::load(&profile).unwrap();
-        let fresh = current.gemini_shared_selection("project", host).unwrap();
-        assert!(fresh.capabilities().search);
-        Settings::edit(&profile, enable(fresh)).unwrap();
-        Settings::edit(&profile, downgrade("read")).unwrap();
-        let reduced = Settings::load(&profile).unwrap();
-        assert_eq!(reduced.approved_roots[0].gemini, "read");
-        assert!(reduced.approved_roots[0].gemini_full_grant.is_none());
-        assert!(!reduced.approved_roots[0].gemini_command);
+        let no_search = before.live_gateway_grant(&profile, host).unwrap();
+        Settings::edit(&profile, search(true)).unwrap();
+        let enabled = Settings::load(&profile).unwrap();
+        let with_search = enabled.live_gateway_grant(&profile, host).unwrap();
+        assert_ne!(with_search.digest(), no_search.digest());
+        assert!(!no_search.is_current());
+        Settings::edit(&profile, search(false)).unwrap();
+        let disabled = Settings::load(&profile).unwrap();
+        let again = disabled.live_gateway_grant(&profile, host).unwrap();
+        assert_ne!(again.digest(), with_search.digest());
+        assert!(!with_search.is_current());
+        Settings::edit(
+            &profile,
+            SettingsEdit::Share {
+                alias: "project".into(),
+                chatgpt: false,
+            },
+        )
+        .unwrap();
+        let unshared = Settings::load(&profile).unwrap();
+        let removed = unshared.live_gateway_grant(&profile, host).unwrap();
+        assert_ne!(removed.digest(), again.digest());
+        assert!(!again.is_current());
+        Settings::edit(
+            &profile,
+            SettingsEdit::Share {
+                alias: "project".into(),
+                chatgpt: true,
+            },
+        )
+        .unwrap();
+        let restored = Settings::load(&profile).unwrap();
+        let restored_grant = restored.live_gateway_grant(&profile, host).unwrap();
+        assert_ne!(restored_grant.digest(), removed.digest());
+        assert!(!removed.is_current());
     }
 
     #[test]
@@ -4935,10 +3906,6 @@ mod tests {
             settings.approved_roots,
             vec![ApprovedRoot {
                 chatgpt: true,
-                gemini: "off".into(),
-                gemini_command: false,
-                gemini_command_identity: None,
-                gemini_full_grant: None,
                 alias: "project".to_owned(),
                 path: canonical(&other),
             }]

@@ -30,7 +30,6 @@ struct Owner {
     folders: Vec<(String, String, bool)>,
     roots: Vec<PathBuf>,
     target: LoopbackTarget,
-    desktop: Option<comgu_mcp_server::server::AuthenticatedGeminiDesktopHandle>,
     desktop_grant: EffectiveCapabilities,
     alive: AtomicBool,
     managed: Mutex<Option<ManagedTailscale>>,
@@ -82,27 +81,21 @@ impl HostedTailscaleOwner {
         roots: &[(String, PathBuf)],
         caps: EffectiveCapabilities,
         target: LoopbackTarget,
-        desktop: Option<comgu_mcp_server::server::AuthenticatedGeminiDesktopHandle>,
         states: Arc<Mutex<ConnectionsState>>,
         log: BoundedLog,
     ) -> Result<Self, &'static str> {
-        let commands = settings.gemini_command_roots(caps);
-        let desktop_grant = if desktop.is_some() {
-            settings.gemini_desktop_grant(caps)
-        } else {
-            EffectiveCapabilities::default()
+        let desktop_grant = EffectiveCapabilities {
+            screen: caps.screen,
+            control: caps.control,
+            clipboard_read: caps.clipboard_read,
+            clipboard_write: caps.clipboard_write,
+            ..Default::default()
         };
         let mut folders: Vec<_> = settings
             .approved_roots
             .iter()
-            .filter(|r| r.gemini != "off")
-            .map(|r| {
-                (
-                    r.alias.clone(),
-                    r.gemini.clone(),
-                    commands.iter().any(|(alias, _)| alias == &r.alias),
-                )
-            })
+            .filter(|r| r.chatgpt)
+            .map(|r| (r.alias.clone(), "shared".to_owned(), caps.command))
             .collect();
         folders.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         if folders.is_empty() {
@@ -118,7 +111,6 @@ impl HostedTailscaleOwner {
             folders,
             roots: roots.iter().map(|(_, path)| path.clone()).collect(),
             target,
-            desktop,
             desktop_grant,
             alive: AtomicBool::new(true),
             managed: Mutex::new(None),
@@ -364,10 +356,10 @@ impl HostedTailscaleOwner {
             self.0.profile.clone(),
         )
         .with_pin_style(PinStyle::Grouped);
-        let proxy = Arc::new(
-            CoreMcpProxy::new(self.0.target.clone(), self.0.grant.clone())
-                .with_authenticated_desktop(self.0.desktop.clone()),
-        );
+        let proxy = Arc::new(CoreMcpProxy::new(
+            self.0.target.clone(),
+            self.0.grant.clone(),
+        ));
         let records: Arc<dyn HostedOwnerRecords> = records;
         let outcome = match ticket {
             None => ManagedTailscale::open(config, proxy, records, current.clone(), root),

@@ -100,10 +100,6 @@ fn load_accepts_valid_settings_and_canonicalizes_roots() {
         settings.approved_roots,
         vec![ApprovedRoot {
             chatgpt: true,
-            gemini: "off".into(),
-            gemini_command: false,
-            gemini_command_identity: None,
-            gemini_full_grant: None,
             alias: "project".to_owned(),
             path: canonical(&other),
         }]
@@ -1383,53 +1379,42 @@ fn secrets_settings_file_with_group_or_world_access_is_refused() {
 }
 
 #[test]
-fn native_gemini_only_add_is_atomic_and_never_shares_the_folder_with_chatgpt() {
+fn add_is_atomic_and_shares_the_folder_with_chatgpt_and_gemini() {
     use comgu_core_runtime::SettingsEdit;
-    let scratch = Scratch::new("settings-gemini-only-add");
+    let scratch = Scratch::new("settings-shared-add");
     let profile = scratch.profile();
     #[cfg(unix)]
     let _lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
     #[cfg(windows)]
     let _fixture_lock = windows_settings_fixture_lock(&profile);
-    let chatgpt = scratch.dir("gpt-project");
-    let gemini = scratch.dir("gemini-project");
+    let first = scratch.dir("gpt-project");
+    let second = scratch.dir("gemini-project");
     let nested = scratch.dir("gemini-project/nested");
-    Settings::edit(&profile, SettingsEdit::Add(chatgpt.clone())).unwrap();
-    Settings::edit(&profile, SettingsEdit::AddGeminiReadOnly(gemini.clone())).unwrap();
+    Settings::edit(&profile, SettingsEdit::Add(first.clone())).unwrap();
+    Settings::edit(&profile, SettingsEdit::Add(second.clone())).unwrap();
     let settings = Settings::load(&profile).unwrap();
     assert_eq!(settings.approved_roots.len(), 2);
-    assert_eq!(settings.root_pairs().len(), 1);
-    assert_eq!(settings.root_pairs()[0].1, canonical(&chatgpt));
-    let root = settings
-        .approved_roots
-        .iter()
-        .find(|root| root.path == canonical(&gemini))
-        .unwrap();
-    assert!(!root.chatgpt);
-    assert_eq!(root.gemini, "read");
-    assert!(!root.gemini_command);
+    assert_eq!(settings.root_pairs().len(), 2);
+    assert!(settings.approved_roots.iter().all(|root| root.chatgpt));
+    assert_eq!(settings.root_pairs()[0].1, canonical(&first));
+    assert_eq!(settings.root_pairs()[1].1, canonical(&second));
 
     let settings_path = profile.join(SETTINGS_FILE);
     let before = fs::read(&settings_path).unwrap();
     let doc: serde_json::Value = serde_json::from_slice(&before).unwrap();
     let row = &doc["approved_roots"][1];
-    assert_eq!(row["chatgpt"], false);
-    assert_eq!(row["gemini"], "read");
+    assert_eq!(row["chatgpt"], true);
+    assert!(row.get("gemini").is_none());
     assert!(row.get("gemini_full_grant").is_none());
-    for invalid in [chatgpt, gemini, nested, profile.clone()] {
-        assert!(Settings::edit(&profile, SettingsEdit::AddGeminiReadOnly(invalid)).is_err());
+    for invalid in [first, second, nested, profile.clone()] {
+        assert!(Settings::edit(&profile, SettingsEdit::Add(invalid)).is_err());
         assert_eq!(fs::read(&settings_path).unwrap(), before);
     }
-
-    // A GPT request for the existing Gemini-only directory must not merge or
-    // grant access as a side effect of selecting a duplicate path.
-    assert!(Settings::edit(&profile, SettingsEdit::Add(root.path.clone())).is_err());
-    assert_eq!(fs::read(&settings_path).unwrap(), before);
 }
 
 #[cfg(unix)]
 #[test]
-fn gemini_only_add_refuses_profile_spelled_through_an_aliased_parent() {
+fn add_refuses_profile_spelled_through_an_aliased_parent() {
     use comgu_core_runtime::SettingsEdit;
     use std::os::unix::fs::DirBuilderExt;
     let scratch = Scratch::new("settings-profile-alias");
@@ -1441,7 +1426,7 @@ fn gemini_only_add_refuses_profile_spelled_through_an_aliased_parent() {
     builder.mode(0o700);
     builder.create(&profile).unwrap();
     let _lease = comgu_profile::ProfileLease::try_acquire(&profile).unwrap();
-    assert!(Settings::edit(&profile, SettingsEdit::AddGeminiReadOnly(profile.clone())).is_err());
+    assert!(Settings::edit(&profile, SettingsEdit::Add(profile.clone())).is_err());
     assert!(!profile.join(SETTINGS_FILE).exists());
 }
 

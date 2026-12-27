@@ -140,8 +140,8 @@ fn gateway_pairs_proxies_to_core_mcp_and_refreshes_without_repairing() {
         .map(|tool| tool["name"].as_str().unwrap().to_owned())
         .collect();
     assert!(names.contains(&"read".to_owned()), "{names:?}");
-    assert!(!names.contains(&"exec_command".to_owned()), "{names:?}");
-    assert!(!names.contains(&"write_stdin".to_owned()), "{names:?}");
+    assert!(names.contains(&"exec_command".to_owned()), "{names:?}");
+    assert!(names.contains(&"write_stdin".to_owned()), "{names:?}");
 
     let call = client.mcp(
         Some(&tokens.access),
@@ -156,8 +156,9 @@ fn gateway_pairs_proxies_to_core_mcp_and_refreshes_without_repairing() {
     assert!(!text.contains(&scratch.path.to_string_lossy().to_string()));
 
     // A genuine OAuth bearer still does not establish local native window
-    // consent. The in-process desktop boundary refuses both legacy calls.
-    for tool in ["observe", "computer", "exec_command", "write_stdin"] {
+    // consent: without a wired desktop backend the desktop tools stay
+    // unregistered, while the shared Core command tools are dispatched.
+    for tool in ["observe", "computer"] {
         let refused = client.mcp(
             Some(&tokens.access),
             &call_body(json!(12), tool, json!({})),
@@ -167,6 +168,22 @@ fn gateway_pairs_proxies_to_core_mcp_and_refreshes_without_repairing() {
         assert_eq!(
             refused.rpc()["error"]["message"],
             format!("Tool {tool} not found")
+        );
+        let no_bearer = client.mcp(None, &call_body(json!(13), tool, json!({})), &[]);
+        assert_eq!(no_bearer.status, 401);
+    }
+    for tool in ["exec_command", "write_stdin"] {
+        let dispatched = client.mcp(
+            Some(&tokens.access),
+            &call_body(json!(12), tool, json!({})),
+            &[],
+        );
+        assert_eq!(dispatched.status, 200);
+        assert_ne!(
+            dispatched.rpc()["error"]["message"],
+            format!("Tool {tool} not found"),
+            "{}",
+            dispatched.text()
         );
         let no_bearer = client.mcp(None, &call_body(json!(13), tool, json!({})), &[]);
         assert_eq!(no_bearer.status, 401);
@@ -421,14 +438,13 @@ fn real_core_pairing_tracks_exact_grant_and_revoke_regrant_epoch() {
     let scratch = Scratch::new("scope");
     let profile = scratch.profile();
     let root = scratch.dir("project");
-    let configure = |mode: &str| {
+    let configure = |shared: bool| {
         let _lease = ProfileLease::try_acquire(&profile).unwrap();
         Settings::edit(
             &profile,
             SettingsEdit::Share {
                 alias: "project".into(),
-                chatgpt: true,
-                gemini: mode.into(),
+                chatgpt: shared,
             },
         )
         .unwrap();
@@ -437,7 +453,7 @@ fn real_core_pairing_tracks_exact_grant_and_revoke_regrant_epoch() {
         let _lease = ProfileLease::try_acquire(&profile).unwrap();
         Settings::edit(&profile, SettingsEdit::Add(root.clone())).unwrap();
     }
-    configure("read");
+    configure(true);
     let start = |restore: bool| {
         let lease = ProfileLease::try_acquire(&profile).unwrap();
         let route = if restore {
@@ -479,7 +495,7 @@ fn real_core_pairing_tracks_exact_grant_and_revoke_regrant_epoch() {
     let (id, secret, access, refresh_token) = pair(&runtime);
     runtime.gateway().unwrap().save_route("project").unwrap();
     runtime.shutdown();
-    configure("read"); // No-op: a genuine unchanged approval survives.
+    configure(true); // No-op: a genuine unchanged approval survives.
     let runtime = start(true);
     let client = TestClient::new(runtime.gateway_port().unwrap());
     assert_eq!(client.mcp(Some(&access), &list_body(), &[]).status, 200);
@@ -500,8 +516,7 @@ fn real_core_pairing_tracks_exact_grant_and_revoke_regrant_epoch() {
         &profile,
         SettingsEdit::Share {
             alias: "project".into(),
-            chatgpt: true,
-            gemini: "off".into(),
+            chatgpt: false,
         },
     )
     .unwrap();
@@ -529,7 +544,7 @@ fn real_core_pairing_tracks_exact_grant_and_revoke_regrant_epoch() {
     assert!(!runtime.gateway().unwrap().can_resume().unwrap());
     runtime.shutdown();
 
-    configure("read"); // Same final mode, different authorization generation.
+    configure(true); // Same final state, different authorization generation.
     let runtime = start(true);
     let client = TestClient::new(runtime.gateway_port().unwrap());
     assert_eq!(
@@ -563,9 +578,9 @@ fn real_core_pairing_tracks_exact_grant_and_revoke_regrant_epoch() {
     runtime.shutdown();
 }
 
-/// Private synthetic loopback checks. A route credential never follows
-/// broadened/replaced authorization, and neither revocation nor migration
-/// changes ChatGPT's Core/Desktop credentials.
+/// Private synthetic loopback checks. The raw Gemini route credential is
+/// derived from the shared Core+Desktop grant, so any change to that grant
+/// retires the old token while ChatGPT's Core/Desktop credentials stay.
 #[cfg(unix)]
 #[test]
 fn raw_gemini_credential_tracks_scope_and_live_revocation() {
@@ -577,16 +592,8 @@ fn raw_gemini_credential_tracks_scope_and_live_revocation() {
         let _lease = ProfileLease::try_acquire(&profile).unwrap();
         let alpha = scratch.dir("alpha");
         let beta = scratch.dir("beta");
-        scratch.file(
-            "alpha/data.txt",
-            b"alpha fixture
-",
-        );
-        scratch.file(
-            "beta/data.txt",
-            b"beta fixture
-",
-        );
+        scratch.file("alpha/data.txt", b"alpha fixture\n");
+        scratch.file("beta/data.txt", b"beta fixture\n");
         Settings::edit(&profile, SettingsEdit::Add(alpha)).unwrap();
         Settings::edit(&profile, SettingsEdit::Add(beta)).unwrap();
         Settings::edit(
@@ -594,7 +601,6 @@ fn raw_gemini_credential_tracks_scope_and_live_revocation() {
             SettingsEdit::Share {
                 alias: "alpha".into(),
                 chatgpt: true,
-                gemini: "read".into(),
             },
         )
         .unwrap();
@@ -606,14 +612,14 @@ fn raw_gemini_credential_tracks_scope_and_live_revocation() {
         CoreRuntime::start(CoreRuntimeConfig::new(&profile), lease).unwrap()
     };
     let path = |token: &str| format!("/mcp/gemini/{token}");
-    let read = |runtime: &CoreRuntime, token: &str, workspace: &str| {
+    let read = |runtime: &CoreRuntime, token: &str, alias: &str| {
         support::post_json(
             runtime.mcp_port().unwrap(),
             &path(token),
             &call_body(
                 json!(1),
                 "read",
-                json!({"workspace":workspace,"paths":["data.txt"]}),
+                json!({"paths":[format!("/{alias}/data.txt")]}),
             ),
         )
     };
@@ -637,40 +643,82 @@ fn raw_gemini_credential_tracks_scope_and_live_revocation() {
         },
     )
     .unwrap();
-    assert_eq!(read(&runtime, initial.gemini(), "alpha").status, 200);
+    // Disabling the shared command permission changes the shared grant, so
+    // the running listener refuses the old authority and the next start
+    // rotates the Gemini route token derived from it.
+    let refused = read(&runtime, initial.gemini(), "alpha");
+    assert_eq!(refused.status, 200);
+    let rpc = refused.rpc();
+    assert_eq!(rpc["result"]["isError"], true, "{rpc}");
+    assert_eq!(
+        rpc["result"]["content"][0]["text"],
+        comgu_files::OWNER_AUTHORITY_REVOKED
+    );
+    assert_eq!(
+        support::tool_names(&support::post_json(
+            runtime.mcp_port().unwrap(),
+            &path(initial.gemini()),
+            &support::list_body(false)
+        )),
+        [
+            "read",
+            "view_image",
+            "apply_patch",
+            "exec_command",
+            "write_stdin"
+        ]
+    );
     runtime.shutdown();
 
-    let runtime = start(); // Same Gemini ceiling, unrelated ChatGPT change.
-    assert_eq!(runtime.route_tokens(), &initial);
-    assert_eq!(read(&runtime, initial.gemini(), "alpha").status, 200);
+    let runtime = start();
+    let after_permission = runtime.route_tokens().clone();
+    assert_ne!(after_permission.gemini(), initial.gemini());
+    assert_eq!(after_permission.core(), initial.core());
+    assert_eq!(after_permission.desktop(), initial.desktop());
+    assert_eq!(read(&runtime, initial.gemini(), "alpha").status, 404);
+    assert!(
+        read(&runtime, after_permission.gemini(), "alpha")
+            .rpc()
+            .to_string()
+            .contains("alpha fixture")
+    );
     Settings::edit(
         &profile,
         SettingsEdit::Share {
             alias: "alpha".into(),
-            chatgpt: true,
-            gemini: "off".into(),
+            chatgpt: false,
         },
     )
     .unwrap();
-    assert_eq!(read(&runtime, initial.gemini(), "alpha").status, 404);
+    let refused = read(&runtime, after_permission.gemini(), "alpha");
+    assert_eq!(refused.status, 200);
+    assert_eq!(
+        refused.rpc()["result"]["content"][0]["text"],
+        comgu_files::OWNER_AUTHORITY_REVOKED
+    );
     Settings::edit(
         &profile,
         SettingsEdit::Share {
             alias: "beta".into(),
             chatgpt: true,
-            gemini: "read".into(),
         },
     )
     .unwrap();
-    assert_eq!(read(&runtime, initial.gemini(), "alpha").status, 404);
+    assert_eq!(
+        read(&runtime, after_permission.gemini(), "alpha").rpc()["result"]["content"][0]["text"],
+        comgu_files::OWNER_AUTHORITY_REVOKED
+    );
     runtime.shutdown();
 
     let runtime = start();
     let replacement = runtime.route_tokens().clone();
-    assert_ne!(replacement.gemini(), initial.gemini());
+    assert_ne!(replacement.gemini(), after_permission.gemini());
     assert_eq!(replacement.core(), initial.core());
     assert_eq!(replacement.desktop(), initial.desktop());
-    assert_eq!(read(&runtime, initial.gemini(), "beta").status, 404);
+    assert_eq!(
+        read(&runtime, after_permission.gemini(), "beta").status,
+        404
+    );
     assert!(
         read(&runtime, replacement.gemini(), "beta")
             .rpc()
@@ -680,10 +728,12 @@ fn raw_gemini_credential_tracks_scope_and_live_revocation() {
     runtime.shutdown();
 }
 
-/// Actual OAuth -> production workspace backend over local loopback.
+/// Actual OAuth -> shared Core backend over local loopback. A legacy v2
+/// pairing scope is refused after upgrade; a fresh owner PIN grants the
+/// shared Core+Desktop tools and the same approved roots as ChatGPT.
 #[cfg(unix)]
 #[test]
-fn gemini_image_requires_fresh_pairing_and_stays_in_selected_read_workspace() {
+fn gemini_oauth_gateway_exposes_shared_core_tools_and_invalidates_old_pairing() {
     use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig, RouteTokens, Settings, SettingsEdit};
     use comgu_gemini_gateway::crypto::{
         base64_standard_encode, digest_b64, hex, opaque_token, sha256,
@@ -692,7 +742,7 @@ fn gemini_image_requires_fresh_pairing_and_stays_in_selected_read_workspace() {
         AuthRequest, ExchangeRequest, PairingGrant, PairingStore, PinStyle, RouteKind,
     };
     use comgu_profile::ProfileLease;
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    use std::os::unix::fs::DirBuilderExt;
 
     const MODERN: &str = "2026-07-28";
     const PNG: &[u8] = &[
@@ -712,41 +762,10 @@ fn gemini_image_requires_fresh_pairing_and_stays_in_selected_read_workspace() {
     for root in [&alpha, &beta] {
         Settings::edit(&profile, SettingsEdit::Add(root.clone())).unwrap();
     }
-    for alias in ["alpha", "beta"] {
-        Settings::edit(
-            &profile,
-            SettingsEdit::Share {
-                alias: alias.into(),
-                chatgpt: true,
-                gemini: "read".into(),
-            },
-        )
-        .unwrap();
-    }
-    let settings = Settings::load(&profile).unwrap();
 
-    // Seed the exact dbbdb39 text-only authorization, using the prior v2
-    // digest format and ordinary OAuth transaction primitives. This is an
-    // upgrade fixture, not an alternate route or old-grant fallback.
-    let identity = |path: &std::path::Path| {
-        let meta = std::fs::symlink_metadata(path).unwrap();
-        [meta.dev().to_be_bytes(), meta.ino().to_be_bytes()].concat()
-    };
-    let roots: Vec<_> = [("alpha", &alpha), ("beta", &beta)]
-        .into_iter()
-        .map(|(alias, path)| (alias, path.to_str().unwrap(), "read", identity(path)))
-        .collect();
-    let old_scope = sha256(
-        &serde_json::to_vec(&(
-            "comgu:gemini-workspace-grant:read-find:v2",
-            profile.to_str().unwrap(),
-            identity(&profile),
-            &settings.gemini_grant_generation,
-            [true, true],
-            roots,
-        ))
-        .unwrap(),
-    );
+    // Seed a legacy v2 pairing scope. The new shared grant digest differs,
+    // so the old access/refresh and raw Gemini token must be refused.
+    let old_scope = sha256(b"comgu:gemini-workspace-grant:read-find:v2");
     let old_routes = RouteTokens::load_or_create(&profile).unwrap();
     comgu_gemini_gateway::state::write_private_atomic(
         &profile.join("mcp-routes.json"),
@@ -757,7 +776,6 @@ fn gemini_image_requires_fresh_pairing_and_stays_in_selected_read_workspace() {
         .unwrap(),
     )
     .unwrap();
-
     let state_dir = profile.join(GATEWAY_STATE_DIR);
     std::fs::DirBuilder::new()
         .mode(0o700)
@@ -845,18 +863,12 @@ fn gemini_image_requires_fresh_pairing_and_stays_in_selected_read_workspace() {
         support::post_json(
             raw_port,
             &format!("/mcp/gemini/{}", old_routes.gemini()),
-            &call_body(
-                json!(1),
-                "view_image",
-                json!({"workspace":"alpha","path":"pixel.png"})
-            )
+            &call_body(json!(1), "view_image", json!({"path":"/alpha/pixel.png"}))
         )
         .status,
         404
     );
 
-    // A fresh local owner PIN grants the newly explained approved image
-    // scope, not another workspace or any ChatGPT command authority.
     let pin = gateway.arm().unwrap().pin;
     let registration = register_client(&client, &[], "client_secret_post").json();
     let tokens = authorize_and_exchange(
@@ -877,7 +889,16 @@ fn gemini_image_requires_fresh_pairing_and_stays_in_selected_read_workspace() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["read", "view_image", "find"]);
+    assert_eq!(
+        names,
+        [
+            "read",
+            "view_image",
+            "apply_patch",
+            "exec_command",
+            "write_stdin"
+        ]
+    );
     for modern in [false, true] {
         let call = |args| {
             let mut request = call_body(json!(52), "view_image", args);
@@ -909,20 +930,49 @@ fn gemini_image_requires_fresh_pairing_and_stays_in_selected_read_workspace() {
             assert_eq!(rpc["id"], 52);
             rpc
         };
-        let good = call(json!({"workspace":"alpha","path":"pixel.png"}));
-        assert_eq!(good["result"]["content"][0]["type"], "image");
-        assert_eq!(good["result"]["content"][0]["mimeType"], "image/png");
-        assert_eq!(good["result"]["content"][0]["data"], expected);
-        assert_ne!(good["result"]["isError"], true);
-        for path in [
-            "/beta/pixel.png".to_owned(),
-            private.to_string_lossy().into_owned(),
-        ] {
-            let denied = call(json!({"workspace":"alpha","path":path}));
-            assert_eq!(denied["result"]["isError"], true);
-            assert!(!denied.to_string().contains(&expected));
+        for path in ["/alpha/pixel.png", "/beta/pixel.png"] {
+            let good = call(json!({"path": path}));
+            assert_eq!(good["result"]["content"][0]["type"], "image");
+            assert_eq!(good["result"]["content"][0]["mimeType"], "image/png");
+            assert_eq!(good["result"]["content"][0]["data"], expected);
+            assert_ne!(good["result"]["isError"], true);
         }
+        let denied = call(json!({"path": private.to_string_lossy()}));
+        assert_eq!(denied["result"]["isError"], true);
+        assert!(!denied.to_string().contains(&expected));
     }
+    let read = client
+        .mcp(
+            Some(&tokens.access),
+            &call_body(json!(53), "read", json!({"paths":["/alpha/pixel.png"]})),
+            &[],
+        )
+        .rpc();
+    assert_ne!(read["result"]["isError"], true, "{read}");
+    assert!(
+        read["result"]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|part| part["type"] == "image" && part["data"] == expected),
+        "{read}"
+    );
+    let patch = client
+        .mcp(
+            Some(&tokens.access),
+            &call_body(
+                json!(54),
+                "apply_patch",
+                json!({"patch":"*** Begin Patch\n*** Add File: /alpha/gateway.txt\n+gateway\n*** End Patch"}),
+            ),
+            &[],
+        )
+        .rpc();
+    assert_ne!(patch["result"]["isError"], true, "{patch}");
+    assert_eq!(
+        std::fs::read(alpha.join("gateway.txt")).unwrap(),
+        b"gateway\n"
+    );
 
     Settings::edit(
         &profile,
@@ -932,29 +982,26 @@ fn gemini_image_requires_fresh_pairing_and_stays_in_selected_read_workspace() {
         },
     )
     .unwrap();
-    let body = call_body(
-        json!(3),
-        "view_image",
-        json!({"workspace":"alpha","path":"pixel.png"}),
-    );
+    let body = call_body(json!(3), "view_image", json!({"path":"/alpha/pixel.png"}));
     assert_eq!(client.mcp(Some(&tokens.access), &body, &[]).status, 401);
+    let raw_refused = support::post_json(
+        raw_port,
+        support::url_path(runtime.gemini_url().unwrap(), raw_port),
+        &body,
+    );
+    assert_eq!(raw_refused.status, 200);
     assert_eq!(
-        support::post_json(
-            raw_port,
-            support::url_path(runtime.gemini_url().unwrap(), raw_port),
-            &body
-        )
-        .status,
-        404
+        raw_refused.rpc()["result"]["content"][0]["text"],
+        comgu_files::OWNER_AUTHORITY_REVOKED
     );
     assert!(runtime.shutdown().completed());
 }
 
-/// Linux exposes the actual Core V4A update engine only after explicit
-/// owner Edit; it does not imitate the stricter held snippet CAS tool.
+/// Linux exposes the actual Core V4A update engine through the shared
+/// Core grant; Gemini uses the same edit authority as ChatGPT.
 #[cfg(target_os = "linux")]
 #[test]
-fn linux_generic_patch_requires_explicit_edit_scope_and_preserves_strict_cas_hold() {
+fn linux_generic_patch_uses_shared_core_edit_grant() {
     use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig, Settings, SettingsEdit};
     use comgu_profile::ProfileLease;
     let scratch = Scratch::new("gemini-generic-edit");
@@ -963,55 +1010,12 @@ fn linux_generic_patch_requires_explicit_edit_scope_and_preserves_strict_cas_hol
     let docs = scratch.dir("docs");
     let a = scratch.file("project/a.txt", b"before-a\n");
     let b = scratch.file("project/b.txt", b"before-b\n");
-    let other = scratch.file("docs/read.txt", b"read-only\n");
+    let other = scratch.file("docs/read.txt", b"shared-docs\n");
     let secret = scratch.file("outside.txt", b"outside\n");
     let lease = ProfileLease::try_acquire(&profile).unwrap();
     for root in [project, docs] {
         Settings::edit(&profile, SettingsEdit::Add(root)).unwrap();
     }
-    for alias in ["project", "docs"] {
-        Settings::edit(
-            &profile,
-            SettingsEdit::Share {
-                alias: alias.into(),
-                chatgpt: true,
-                gemini: "read".into(),
-            },
-        )
-        .unwrap();
-    }
-    let host = comgu_core_runtime::core_capabilities();
-    let promote = |host_ceiling| SettingsEdit::ShareQualified {
-        alias: "project".into(),
-        chatgpt: true,
-        gemini: "edit".into(),
-        host_ceiling,
-    };
-    assert_eq!(
-        Settings::edit(
-            &profile,
-            promote(comgu_core_runtime::read_only_capabilities(host))
-        ),
-        Err(comgu_core_runtime::SettingsError::GeminiEditUnavailable)
-    );
-    assert_eq!(
-        Settings::edit(
-            &profile,
-            SettingsEdit::Share {
-                alias: "project".into(),
-                chatgpt: true,
-                gemini: "edit".into(),
-            }
-        ),
-        Err(comgu_core_runtime::SettingsError::GeminiEditUnavailable)
-    );
-    assert!(
-        Settings::load(&profile)
-            .unwrap()
-            .gemini_edit_available("project", host)
-    );
-    Settings::edit(&profile, promote(host)).unwrap();
-
     let clock = TestClock::new(1_700_000_000_000);
     let runtime = CoreRuntime::start(
         CoreRuntimeConfig::new(&profile)
@@ -1038,160 +1042,182 @@ fn linux_generic_patch_requires_explicit_edit_scope_and_preserves_strict_cas_hol
     let generic = tools
         .iter()
         .find(|tool| tool["name"] == "apply_patch")
-        .expect("authorized generic V4A editor");
-    assert_eq!(
-        generic["inputSchema"]["properties"]["workspace"]["enum"],
-        json!(["project"])
+        .expect("shared Core V4A editor");
+    assert!(
+        generic["inputSchema"]["properties"]
+            .get("workspace")
+            .is_none()
     );
     assert!(tools.iter().all(|tool| tool["name"] != "files_patch_v1"));
-    let call = |workspace: &str, patch: &str| {
+    let call = |patch: &str| {
         client
             .mcp(
                 Some(&tokens.access),
-                &call_body(
-                    json!(17),
-                    "apply_patch",
-                    json!({"workspace":workspace, "patch":patch}),
-                ),
+                &call_body(json!(17), "apply_patch", json!({"patch":patch})),
                 &[],
             )
             .rpc()
     };
     let result = call(
-        "project",
-        "*** Begin Patch\n*** Update File: a.txt\n@@\n-before-a\n+after-a\n*** Update File: b.txt\n@@\n-before-b\n+after-b\n*** End Patch",
+        "*** Begin Patch\n*** Update File: /project/a.txt\n@@\n-before-a\n+after-a\n*** Update File: /project/b.txt\n@@\n-before-b\n+after-b\n*** End Patch",
     );
     assert_ne!(result["result"]["isError"], true, "{result}");
-    assert_eq!(result["result"]["structuredContent"]["status"], "updated");
+    assert!(
+        result
+            .to_string()
+            .contains("Success. Updated the following files"),
+        "{result}"
+    );
     assert_eq!(std::fs::read(&a).unwrap(), b"after-a\n");
     assert_eq!(std::fs::read(&b).unwrap(), b"after-b\n");
-    for (workspace, patch) in [
-        (
-            "docs",
-            "*** Begin Patch\n*** Update File: read.txt\n@@\n-read-only\n+bad\n*** End Patch",
-        ),
-        (
-            "project",
-            "*** Begin Patch\n*** Update File: /docs/read.txt\n@@\n-read-only\n+bad\n*** End Patch",
-        ),
-        (
-            "project",
-            "*** Begin Patch\n*** Update File: ../outside.txt\n@@\n-outside\n+bad\n*** End Patch",
-        ),
-        (
-            "project",
-            "*** Begin Patch\n*** Add File: new.txt\n+bad\n*** End Patch",
-        ),
-        (
-            "project",
-            "*** Begin Patch\n*** Delete File: a.txt\n*** End Patch",
-        ),
-        (
-            "project",
-            "*** Begin Patch\n*** Update File: a.txt\n*** Move to: renamed.txt\n@@\n-after-a\n+bad\n*** End Patch",
-        ),
+    // Both approved roots are shared with the same Core capabilities.
+    let shared = call(
+        "*** Begin Patch\n*** Update File: /docs/read.txt\n@@\n-shared-docs\n+updated-docs\n*** End Patch",
+    );
+    assert_ne!(shared["result"]["isError"], true, "{shared}");
+    assert_eq!(std::fs::read(&other).unwrap(), b"updated-docs\n");
+    for patch in [
+        "*** Begin Patch\n*** Update File: /outside.txt\n@@\n-outside\n+bad\n*** End Patch",
+        "*** Begin Patch\n*** Update File: /project/../outside.txt\n@@\n-outside\n+bad\n*** End Patch",
+        "*** Begin Patch\n*** Update File: /project/missing.txt\n@@\n-missing\n+bad\n*** End Patch",
     ] {
-        let denied = call(workspace, patch);
+        let denied = call(patch);
         assert_eq!(denied["result"]["isError"], true, "{denied}");
     }
-    assert_eq!(std::fs::read(&a).unwrap(), b"after-a\n");
-    assert_eq!(std::fs::read(&other).unwrap(), b"read-only\n");
     assert_eq!(std::fs::read(&secret).unwrap(), b"outside\n");
-    assert!(!a.with_file_name("new.txt").exists());
-    assert!(!a.with_file_name("renamed.txt").exists());
     Settings::edit(
         &profile,
-        SettingsEdit::Share {
-            alias: "project".into(),
-            chatgpt: true,
-            gemini: "read".into(),
+        SettingsEdit::Permission {
+            name: "change".into(),
+            enabled: false,
         },
     )
     .unwrap();
-    assert_eq!(client.mcp(Some(&tokens.access), &call_body(json!(18), "apply_patch",
-        json!({"workspace":"project","patch":"*** Begin Patch\n*** Update File: a.txt\n@@\n-after-a\n+bad\n*** End Patch"})), &[]).status, 401);
+    assert_eq!(
+        client
+            .mcp(
+                Some(&tokens.access),
+                &call_body(
+                    json!(18),
+                    "apply_patch",
+                    json!({"patch":"*** Begin Patch\n*** Update File: /project/a.txt\n@@\n-after-a\n+bad\n*** End Patch"})
+                ),
+                &[]
+            )
+            .status,
+        401
+    );
+    assert_eq!(std::fs::read(&a).unwrap(), b"after-a\n");
+    runtime.shutdown();
+    let runtime = CoreRuntime::start(
+        CoreRuntimeConfig::new(&profile)
+            .with_connections(ConnectionConfig::new().with_gateway(manual_gateway(&clock))),
+        ProfileLease::try_acquire(&profile).unwrap(),
+    )
+    .unwrap();
+    let gateway = runtime.gateway().unwrap();
+    let client = TestClient::new(gateway.port());
+    let pin = gateway.arm().unwrap().pin;
+    let registration = register_client(&client, &[], "client_secret_post").json();
+    let tokens = authorize_and_exchange(
+        &client,
+        MANUAL_ISSUER,
+        registration["client_id"].as_str().unwrap(),
+        registration["client_secret"].as_str().unwrap(),
+        &pin,
+        "client_secret_post",
+        &[],
+        &[],
+    );
+    let list = client.mcp(Some(&tokens.access), &list_body(), &[]).rpc();
+    assert!(
+        list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|tool| tool["name"] != "apply_patch"),
+        "{list}"
+    );
+    let denied = client
+        .mcp(
+            Some(&tokens.access),
+            &call_body(
+                json!(19),
+                "apply_patch",
+                json!({"patch":"*** Begin Patch\n*** Update File: /project/a.txt\n@@\n-after-a\n+bad\n*** End Patch"}),
+            ),
+            &[],
+        )
+        .rpc();
+    assert_eq!(denied["error"]["code"], -32602, "{denied}");
     assert_eq!(std::fs::read(&a).unwrap(), b"after-a\n");
     runtime.shutdown();
 }
 
-/// Unsupported Unix production builds have no qualified native mutation backend.
-/// Even a folder explicitly configured as edit must fail closed.
+/// Unsupported Unix production builds still use the shared Core backend;
+/// Gemini lists the same tools as ChatGPT and edits only shared roots.
 #[cfg(all(unix, not(target_os = "linux")))]
 #[test]
-fn unsupported_platform_production_edit_grant_keeps_read_image_find_only() {
+fn unsupported_platform_gemini_uses_shared_core_edit_grant() {
     use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig, Settings, SettingsEdit};
     use comgu_profile::ProfileLease;
     let scratch = Scratch::new("edit-hold");
     let profile = scratch.profile();
     let root = scratch.dir("project");
-    let file = scratch.file("project/a.txt", b"unchanged");
+    let file = scratch.file("project/a.txt", b"unchanged\n");
     let lease = ProfileLease::try_acquire(&profile).unwrap();
     Settings::edit(&profile, SettingsEdit::Add(root)).unwrap();
-    let original = Settings::load(&profile).unwrap();
-    let owner_share = || SettingsEdit::ShareQualified {
-        alias: "project".into(),
-        chatgpt: true,
-        gemini: "edit".into(),
-        host_ceiling: comgu_core_runtime::core_capabilities(),
-    };
-    assert_eq!(
-        Settings::edit(&profile, owner_share()),
-        Err(comgu_core_runtime::SettingsError::GeminiEditUnavailable)
-    );
-    assert_eq!(Settings::load(&profile).unwrap(), original);
-    let legacy_share = |mode: &str| SettingsEdit::Share {
-        alias: "project".into(),
-        chatgpt: true,
-        gemini: mode.into(),
-    };
-    let settings_path = profile.join(comgu_core_runtime::SETTINGS_FILE);
-    let before = std::fs::read(&settings_path).unwrap();
-    assert_eq!(
-        Settings::edit(&profile, legacy_share("edit")),
-        Err(comgu_core_runtime::SettingsError::GeminiEditUnavailable)
-    );
-    assert_eq!(std::fs::read(&settings_path).unwrap(), before);
-    // Explicit synthetic persisted preference from another platform: no
-    // production edit API may create this on an unsupported platform.
-    let mut fixture: serde_json::Value = serde_json::from_slice(&before).unwrap();
-    fixture["approved_roots"][0]["gemini"] = json!("edit");
-    std::fs::write(&settings_path, serde_json::to_vec(&fixture).unwrap()).unwrap();
-    Settings::edit(&profile, owner_share()).unwrap();
-    Settings::edit(&profile, legacy_share("edit")).unwrap();
-    let settings = Settings::load(&profile).unwrap();
-    assert!(!settings.gemini_edit_available("project", comgu_core_runtime::core_capabilities()));
     let runtime = CoreRuntime::start(CoreRuntimeConfig::new(&profile), lease).unwrap();
     let port = runtime.mcp_port().unwrap();
-    let path = support::url_path(runtime.gemini_url().unwrap(), port);
+    let core = support::url_path(runtime.core_url().unwrap(), port);
+    let gemini = support::url_path(runtime.gemini_url().unwrap(), port);
+    let core_tools =
+        support::tool_names(&support::post_json(port, core, &support::list_body(false)));
+    let gemini_tools = support::tool_names(&support::post_json(
+        port,
+        gemini,
+        &support::list_body(false),
+    ));
+    assert_eq!(gemini_tools, core_tools);
     assert_eq!(
-        support::tool_names(&support::post_json(port, path, &support::list_body(false))),
-        ["read", "view_image", "find"]
+        gemini_tools,
+        [
+            "read",
+            "view_image",
+            "apply_patch",
+            "exec_command",
+            "write_stdin"
+        ]
     );
-    let denied=support::post_json(port,path,&support::call_body(json!(1),"files_patch_v1",json!({
-        "path":"a.txt","expected_sha256":comgu_gemini_gateway::crypto::digest_hex(b"unchanged"),
-        "patch":{"old_text":"unchanged","new_text":"changed"}
-    }))).rpc();
+    let patched = support::post_json(
+        port,
+        gemini,
+        &support::call_body(
+            json!(1),
+            "apply_patch",
+            json!({"patch":"*** Begin Patch\n*** Update File: /project/a.txt\n@@\n-unchanged\n+changed\n*** End Patch"}),
+        ),
+    )
+    .rpc();
+    assert_ne!(patched["result"]["isError"], true, "{patched}");
+    assert_eq!(std::fs::read(file).unwrap(), b"changed\n");
+    let denied = support::post_json(
+        port,
+        gemini,
+        &support::call_body(
+            json!(2),
+            "files_patch_v1",
+            json!({"path":"a.txt","expected_sha256":comgu_gemini_gateway::crypto::digest_hex(b"changed\n"),"patch":{"old_text":"changed","new_text":"bad"}}),
+        ),
+    )
+    .rpc();
     assert_eq!(denied["error"]["code"], -32602);
-    assert_eq!(std::fs::read(file).unwrap(), b"unchanged");
     runtime.shutdown();
-    let _lease = ProfileLease::try_acquire(&profile).unwrap();
-    Settings::edit(&profile, legacy_share("read")).unwrap();
-    let after_downgrade = std::fs::read(&settings_path).unwrap();
-    assert_eq!(
-        Settings::edit(&profile, legacy_share("edit")),
-        Err(comgu_core_runtime::SettingsError::GeminiEditUnavailable)
-    );
-    assert_eq!(
-        Settings::edit(&profile, owner_share()),
-        Err(comgu_core_runtime::SettingsError::GeminiEditUnavailable)
-    );
-    assert_eq!(std::fs::read(&settings_path).unwrap(), after_downgrade);
-    Settings::edit(&profile, legacy_share("off")).unwrap();
 }
 
 #[cfg(unix)]
 #[test]
-fn gemini_full_desktop_requires_actual_backend_and_exact_host_ceiling() {
+fn gemini_desktop_uses_shared_desktop_authority_and_backend() {
     use comgu_core_runtime::{
         CoreRuntime, CoreRuntimeConfig, Settings, SettingsEdit, desktop_capabilities,
     };
@@ -1217,22 +1243,12 @@ fn gemini_full_desktop_requires_actual_backend_and_exact_host_ceiling() {
             Box::pin(async { ToolOutcome::text("screen-only synthetic response") })
         }
     }
-    let scratch = Scratch::new("gemini-full-desktop-no-backend");
+    let scratch = Scratch::new("gemini-desktop-parity");
     let profile = scratch.profile();
     let root = scratch.dir("project");
     {
         let _lease = ProfileLease::try_acquire(&profile).unwrap();
         Settings::edit(&profile, SettingsEdit::Add(root)).unwrap();
-        Settings::edit(
-            &profile,
-            SettingsEdit::Share {
-                alias: "project".into(),
-                chatgpt: true,
-                gemini: "read".into(),
-            },
-        )
-        .unwrap();
-        Settings::edit(&profile, SettingsEdit::GeminiDesktopEnabled(true)).unwrap();
     }
     let pair = |runtime: &CoreRuntime| {
         let client = TestClient::new(runtime.gateway_port().unwrap());
@@ -1259,6 +1275,8 @@ fn gemini_full_desktop_requires_actual_backend_and_exact_host_ceiling() {
             .map(|tool| tool["name"].as_str().unwrap().to_owned())
             .collect()
     };
+    // Without a wired desktop backend the shared desktop authority grants
+    // nothing, even when the host advertises desktop capabilities.
     let runtime = CoreRuntime::start(
         CoreRuntimeConfig::new(&profile)
             .with_capabilities(desktop_capabilities())
@@ -1277,10 +1295,15 @@ fn gemini_full_desktop_requires_actual_backend_and_exact_host_ceiling() {
     let client = TestClient::new(runtime.gateway_port().unwrap());
     assert_eq!(
         names(client.mcp(Some(&old_access), &list_body(), &[])),
-        ["read", "view_image", "find"]
+        [
+            "read",
+            "view_image",
+            "apply_patch",
+            "exec_command",
+            "write_stdin"
+        ]
     );
     let unavailable = projection(&runtime);
-    assert!(!unavailable.capabilities.screen && !unavailable.capabilities.control);
     assert!(
         unavailable
             .tools
@@ -1309,7 +1332,14 @@ fn gemini_full_desktop_requires_actual_backend_and_exact_host_ceiling() {
     let access = pair(&runtime);
     assert_eq!(
         names(client.mcp(Some(&access), &list_body(), &[])),
-        ["read", "view_image", "find", "observe"]
+        [
+            "read",
+            "view_image",
+            "apply_patch",
+            "exec_command",
+            "write_stdin",
+            "observe"
+        ]
     );
     let projected = projection(&runtime);
     assert!(
@@ -1350,34 +1380,42 @@ fn gemini_full_desktop_requires_actual_backend_and_exact_host_ceiling() {
         "screen-only synthetic response"
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    Settings::edit(&profile, SettingsEdit::GeminiDesktopEnabled(false)).unwrap();
-    let revoked = projection(&runtime);
-    assert!(
-        !revoked.capabilities.screen
-            && !revoked.capabilities.control
-            && !revoked.capabilities.clipboard_read
-            && !revoked.capabilities.clipboard_write
-    );
-    assert!(
-        !revoked
-            .tools
-            .iter()
-            .any(|tool| (tool.name == "observe" || tool.name == "computer") && tool.live)
-    );
+    Settings::edit(
+        &profile,
+        SettingsEdit::Permission {
+            name: "screen".into(),
+            enabled: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(client.mcp(Some(&access), &list_body(), &[]).status, 401);
+    // The running desktop authority is revoked immediately: a raw Gemini
+    // observe call is refused without reaching the native backend.
+    let raw_port = runtime.mcp_port().unwrap();
+    let raw_path = support::url_path(runtime.gemini_url().unwrap(), raw_port);
+    let refused = support::post_json(
+        raw_port,
+        raw_path,
+        &call_body(json!(19), "observe", json!({})),
+    )
+    .sse_json();
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    assert!(refused.to_string().contains("TOOL_DISABLED"), "{refused}");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     runtime.shutdown();
 }
 
 #[test]
-fn oauth_workspace_revoke_mid_forward_withholds_read_find_image_and_confirmed_patch_receipts() {
+fn oauth_revoke_mid_forward_withholds_core_tool_results() {
     use comgu_mcp_server::{
         BoxFuture, CoreBackend, CoreTool, EffectiveCapabilities, ToolCall, ToolContent, ToolOutcome,
     };
     use std::sync::{Mutex, mpsc};
-    struct PausedWorkspace {
+    struct PausedCore {
         entered: mpsc::SyncSender<()>,
         proceed: Arc<Mutex<mpsc::Receiver<()>>>,
     }
-    impl PausedWorkspace {
+    impl PausedCore {
         fn delayed(&self, patch: bool, image: bool) -> BoxFuture<'static, ToolOutcome> {
             let entered = self.entered.clone();
             let proceed = self.proceed.clone();
@@ -1415,28 +1453,7 @@ fn oauth_workspace_revoke_mid_forward_withholds_read_find_image_and_confirmed_pa
             })
         }
     }
-    impl CoreBackend for PausedWorkspace {
-        fn gemini_read_workspaces(&self) -> Option<&[String]> {
-            static ROOTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-            Some(ROOTS.get_or_init(|| vec!["project".into()]))
-        }
-        fn gemini_view_image(&self) -> bool {
-            true
-        }
-        fn gemini_edit_workspaces(&self) -> Option<&[String]> {
-            self.gemini_read_workspaces()
-        }
-        fn gemini_apply_patch_workspaces(&self) -> Option<&[String]> {
-            self.gemini_read_workspaces()
-        }
-
-        fn call_gemini_patch<'a>(
-            &'a self,
-            _: &'a serde_json::Value,
-            _: LiveContext,
-        ) -> BoxFuture<'a, ToolOutcome> {
-            self.delayed(true, false)
-        }
+    impl CoreBackend for PausedCore {
         fn call<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, ToolOutcome> {
             self.delayed(
                 call.tool == CoreTool::ApplyPatch,
@@ -1445,15 +1462,9 @@ fn oauth_workspace_revoke_mid_forward_withholds_read_find_image_and_confirmed_pa
         }
     }
     const MODERN: &str = "2026-07-28";
-    for (tool, modern) in [
-        "read",
-        "find",
-        "view_image",
-        "files_patch_v1",
-        "apply_patch",
-    ]
-    .into_iter()
-    .flat_map(|tool| [(tool, false), (tool, true)])
+    for (tool, modern) in ["read", "find", "view_image", "apply_patch"]
+        .into_iter()
+        .flat_map(|tool| [(tool, false), (tool, true)])
     {
         let scratch = Scratch::new("oauth-workspace-revoke");
         let profile = scratch.profile();
@@ -1474,20 +1485,14 @@ fn oauth_workspace_revoke_mid_forward_withholds_read_find_image_and_confirmed_pa
             )
             .unwrap(),
             move || LiveContext { capabilities: caps },
-            NativeCoreBackend::new(Arc::new(ApprovedRoots::new())),
-        )
-        .with_gemini_backend(
-            caps,
-            PausedWorkspace {
+            PausedCore {
                 entered: entered_tx,
                 proceed: Arc::new(Mutex::new(proceed_rx)),
             },
         )
-        .with_gemini_guard(|| true)
+        .with_core_guard(Arc::new(|| true))
         .start()
         .unwrap();
-        // The raw workspace owner grant stays current. Only this authenticated
-        // OAuth access session is revoked while the backend has the request.
         let log = BoundedLog::open(&profile, DEFAULT_LOG_LIMIT_BYTES);
         let clock = TestClock::new(1_700_000_000_000);
         let mut manager = ConnectionManager::start(
@@ -1541,28 +1546,35 @@ fn oauth_workspace_revoke_mid_forward_withholds_read_find_image_and_confirmed_pa
             "{}",
             response.text()
         );
-        if matches!(tool, "files_patch_v1" | "apply_patch") {
-            assert_eq!(response.status, 200);
-            assert_eq!(
-                response.header("content-type"),
-                Some(if modern {
-                    "application/json"
-                } else {
-                    "text/event-stream"
-                })
-            );
-            let rpc = response.rpc();
-            assert_eq!(rpc["jsonrpc"], "2.0");
-            assert_eq!(rpc["id"], 91);
-            assert_eq!(rpc["result"]["isError"], true);
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            response.header("content-type"),
+            Some(if modern {
+                "application/json"
+            } else {
+                "text/event-stream"
+            })
+        );
+        let rpc = response.rpc();
+        assert_eq!(rpc["jsonrpc"], "2.0");
+        assert_eq!(rpc["id"], 91);
+        assert_eq!(rpc["result"]["isError"], true);
+        if tool == "apply_patch" {
             assert_eq!(
                 rpc["result"]["structuredContent"],
                 json!({"status":"updated","result_withheld":true})
             );
             assert!(rpc.to_string().contains("Do not replay"));
         } else {
-            assert_eq!(response.status, 401);
-            assert_eq!(response.json()["error"], "invalid_token");
+            assert!(
+                rpc["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains(
+                        "TOOL_DISABLED: Gemini authorization revoked before result delivery."
+                    ),
+                "{rpc}"
+            );
         }
         assert_eq!(manager.shutdown(), vec![ShutdownStep::GatewayStopped]);
         server.stop();
@@ -1587,7 +1599,6 @@ fn settings_restore_retains_exact_owned_port_and_revokes_stale_route() {
             SettingsEdit::Share {
                 alias: "project".into(),
                 chatgpt: true,
-                gemini: "read".into(),
             },
         )
         .unwrap();
@@ -1694,7 +1705,6 @@ fn retained_tailscale_gateway_requires_current_exact_public_mapping() {
             SettingsEdit::Share {
                 alias: "project".into(),
                 chatgpt: true,
-                gemini: "read".into(),
             },
         )
         .unwrap();
@@ -1798,12 +1808,11 @@ fn retained_tailscale_gateway_requires_current_exact_public_mapping() {
         )));
 }
 
-/// Exercise actual startup/consent/transport admission with ordinary scratch
-/// roots and no process launch. The separate hosted native fixture below
-/// verifies real execution and PTY under the existing OS confiner.
+/// The Gemini command tools follow the shared Core grant on both the OAuth
+/// gateway and the raw route; there is no separate Gemini command consent.
 #[cfg(target_os = "linux")]
 #[test]
-fn gemini_command_catalog_requires_explicit_owner_workspace_and_never_raw_route() {
+fn gemini_command_tools_follow_shared_core_grant_on_oauth_and_raw_routes() {
     use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig, Settings, SettingsEdit};
     use comgu_profile::ProfileLease;
     let scratch = Scratch::new("gemini-command-gate");
@@ -1812,15 +1821,6 @@ fn gemini_command_catalog_requires_explicit_owner_workspace_and_never_raw_route(
     let mut lease = Some(ProfileLease::try_acquire(&profile).unwrap());
     for alias in ["alpha", "beta"] {
         Settings::edit(&profile, SettingsEdit::Add(scratch.dir(alias))).unwrap();
-        Settings::edit(
-            &profile,
-            SettingsEdit::Share {
-                alias: alias.into(),
-                chatgpt: true,
-                gemini: "read".into(),
-            },
-        )
-        .unwrap();
     }
     let start = |lease| {
         CoreRuntime::start(
@@ -1847,21 +1847,76 @@ fn gemini_command_catalog_requires_explicit_owner_workspace_and_never_raw_route(
         &[],
         &[],
     );
-    let read_list = client.mcp(Some(&old.access), &list_body(), &[]).rpc();
-    assert!(!read_list.to_string().contains("\"name\":\"exec_command\""));
     let old_raw = runtime.route_tokens().clone();
-    let host = comgu_core_runtime::core_capabilities();
-    let consent = Settings::load(&profile)
+    let port = runtime.mcp_port().unwrap();
+    let raw_path = support::url_path(runtime.gemini_url().unwrap(), port);
+    let expected = [
+        "read",
+        "view_image",
+        "apply_patch",
+        "exec_command",
+        "write_stdin",
+    ];
+    let oauth_list = client.mcp(Some(&old.access), &list_body(), &[]).rpc();
+    let oauth_names: Vec<_> = oauth_list["result"]["tools"]
+        .as_array()
         .unwrap()
-        .gemini_command_selection("alpha", host)
-        .unwrap();
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(oauth_names, expected);
+    let raw_names = support::tool_names(&support::post_json(
+        port,
+        raw_path,
+        &support::list_body(false),
+    ));
+    assert_eq!(raw_names, expected);
+    for name in ["run_project_task", "job_status", "job_logs", "cancel_job"] {
+        assert!(!oauth_names.contains(&name));
+        let denied = client
+            .mcp(
+                Some(&old.access),
+                &call_body(json!(30), name, json!({})),
+                &[],
+            )
+            .rpc();
+        assert_eq!(denied["error"]["code"], -32602, "{name}: {denied}");
+    }
+    let call = |workdir: &str| {
+        call_body(
+            json!(31),
+            "exec_command",
+            json!({"workdir":workdir,"cmd":"printf fixture"}),
+        )
+    };
+    let denied = client.mcp(Some(&old.access), &call("/outside"), &[]).rpc();
+    assert_eq!(denied["result"]["isError"], true, "{denied}");
+    let patch = |alias: &str| {
+        call_body(
+            json!(32),
+            "apply_patch",
+            json!({"patch": format!("*** Begin Patch\n*** Add File: /{alias}/gateway.txt\n+gateway\n*** End Patch")}),
+        )
+    };
+    let allowed = client.mcp(Some(&old.access), &patch("alpha"), &[]).rpc();
+    assert_ne!(allowed["result"]["isError"], true, "{allowed}");
+    let raw_allowed = support::post_json(port, raw_path, &patch("beta")).rpc();
+    assert_ne!(raw_allowed["result"]["isError"], true, "{raw_allowed}");
+    assert_eq!(
+        std::fs::read(scratch.path.join("alpha/gateway.txt")).unwrap(),
+        b"gateway\n"
+    );
+    assert_eq!(
+        std::fs::read(scratch.path.join("beta/gateway.txt")).unwrap(),
+        b"gateway\n"
+    );
+    assert_eq!(client.mcp(None, &call("/alpha"), &[]).status, 401);
+
     Settings::edit(
         &profile,
-        SettingsEdit::GeminiCommand {
-            alias: "alpha".into(),
-            enabled: true,
-            host_ceiling: host,
-            selection: Some(consent),
+        SettingsEdit::Permission {
+            name: "programs".into(),
+            enabled: false,
         },
     )
     .unwrap();
@@ -1900,57 +1955,27 @@ fn gemini_command_catalog_requires_explicit_owner_workspace_and_never_raw_route(
         &[],
     );
     let list = client.mcp(Some(&tokens.access), &list_body(), &[]).rpc();
-    let catalog = list["result"]["tools"].as_array().unwrap();
-    for name in ["read", "view_image", "find", "exec_command", "write_stdin"] {
-        assert!(catalog.iter().any(|tool| tool["name"] == name), "{list}");
-    }
-    let exec = catalog
+    let names: Vec<_> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
         .iter()
-        .find(|tool| tool["name"] == "exec_command")
-        .unwrap();
-    assert_eq!(
-        exec["inputSchema"]["properties"]["workspace"]["enum"],
-        json!(["alpha"])
-    );
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["read", "view_image", "find", "apply_patch"]);
     let port = runtime.mcp_port().unwrap();
     let raw_path = support::url_path(runtime.gemini_url().unwrap(), port);
-    let raw_list = support::post_json(port, raw_path, &list_body()).rpc();
-    assert!(!raw_list.to_string().contains("\"name\":\"exec_command\""));
-    let call = |workspace: &str, workdir: &str| {
-        call_body(
-            json!(31),
-            "exec_command",
-            json!({"workspace":workspace,"workdir":workdir,"cmd":"printf fixture","request_id":"gate-test"}),
-        )
-    };
-    for (workspace, workdir) in [("beta", "/beta"), ("alpha", "/beta")] {
-        let denied = client
-            .mcp(Some(&tokens.access), &call(workspace, workdir), &[])
-            .rpc();
-        assert_eq!(denied["result"]["isError"], true, "{denied}");
-    }
-    let denied_raw = support::post_json(port, raw_path, &call("alpha", "/alpha")).rpc();
     assert_eq!(
-        denied_raw["error"]["message"], "Tool exec_command not found",
-        "{denied_raw}"
+        support::tool_names(&support::post_json(
+            port,
+            raw_path,
+            &support::list_body(false)
+        )),
+        ["read", "view_image", "find", "apply_patch"]
     );
-    assert_eq!(client.mcp(None, &call("alpha", "/alpha"), &[]).status, 401);
-    Settings::edit(
-        &profile,
-        SettingsEdit::GeminiCommand {
-            alias: "alpha".into(),
-            enabled: false,
-            host_ceiling: Default::default(),
-            selection: None,
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        client
-            .mcp(Some(&tokens.access), &call("alpha", "/alpha"), &[])
-            .status,
-        401
-    );
+    let denied = client.mcp(Some(&tokens.access), &call("/alpha"), &[]).rpc();
+    assert_eq!(denied["error"]["code"], -32602, "{denied}");
+    let denied_raw = support::post_json(port, raw_path, &call("/alpha")).rpc();
+    assert_eq!(denied_raw["error"]["code"], -32602, "{denied_raw}");
     assert!(runtime.shutdown().completed());
 }
 
@@ -1960,7 +1985,7 @@ fn gemini_command_catalog_requires_explicit_owner_workspace_and_never_raw_route(
 /// external OAuth provider/credentials are involved.
 #[cfg(target_os = "linux")]
 #[test]
-fn gemini_scoped_native_terminal_survives_oauth_refresh_without_replaying_job() {
+fn gemini_native_terminal_survives_oauth_refresh_without_replaying_job() {
     use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig, Settings, SettingsEdit};
     use comgu_profile::ProfileLease;
     let scratch = Scratch::new("gemini-command-native");
@@ -1968,30 +1993,6 @@ fn gemini_scoped_native_terminal_survives_oauth_refresh_without_replaying_job() 
     let clock = TestClock::new(1_700_000_000_000);
     let lease = ProfileLease::try_acquire(&profile).unwrap();
     Settings::edit(&profile, SettingsEdit::Add(scratch.dir("alpha"))).unwrap();
-    Settings::edit(
-        &profile,
-        SettingsEdit::Share {
-            alias: "alpha".into(),
-            chatgpt: true,
-            gemini: "read".into(),
-        },
-    )
-    .unwrap();
-    let host = comgu_core_runtime::core_capabilities();
-    let selected = Settings::load(&profile)
-        .unwrap()
-        .gemini_command_selection("alpha", host)
-        .unwrap();
-    Settings::edit(
-        &profile,
-        SettingsEdit::GeminiCommand {
-            alias: "alpha".into(),
-            enabled: true,
-            host_ceiling: host,
-            selection: Some(selected),
-        },
-    )
-    .unwrap();
     let runtime = CoreRuntime::start(
         CoreRuntimeConfig::new(&profile)
             .with_connections(ConnectionConfig::new().with_gateway(manual_gateway(&clock))),
@@ -2014,36 +2015,80 @@ fn gemini_scoped_native_terminal_survives_oauth_refresh_without_replaying_job() 
         &[],
         &[],
     );
-    let args = json!({"workspace":"alpha","workdir":"/alpha","cmd":"printf 'READY\\n'; read -r value; printf 'RECEIVED:%s\\n' \"$value\"",
-        "tty":true,"yield_time_ms":250,"request_id":"native-one"});
-    let body = call_body(json!(1), "exec_command", args.clone());
-    let first = client.mcp(Some(&token.access), &body, &[]).rpc();
+    let args = json!({"workdir":"/alpha","cmd":"printf 'READY\\n'; read -r value; printf 'RECEIVED:%s\\n' \"$value\"",
+        "tty":true,"yield_time_ms":250});
+    let first = client
+        .mcp(
+            Some(&token.access),
+            &call_body(json!(1), "exec_command", args.clone()),
+            &[],
+        )
+        .rpc();
     assert_ne!(first["result"]["isError"], true, "{first}");
-    let job = first["result"]["structuredContent"]["job_id"]
+    let structured = &first["result"]["structuredContent"];
+    let session_id = structured["session_id"].as_u64().expect("session id") as i64;
+    let status_handle = structured["status_handle"]
         .as_str()
-        .expect("durable job")
+        .expect("status handle")
         .to_owned();
-    let status = call_body(
-        json!(2),
-        "write_stdin",
-        json!({"workspace":"alpha","job_id":job,"mode":"status"}),
-    );
-    let until = std::time::Instant::now() + Duration::from_secs(12);
-    loop {
-        let response = client.mcp(Some(&token.access), &status, &[]).rpc();
-        assert_ne!(
-            response["result"]["structuredContent"]["job_state"], "failed",
-            "{response}"
-        );
-        if response["result"]["structuredContent"]["session_id"].is_number() {
-            break;
+    let terminal_handle = structured["terminal_handle"]
+        .as_str()
+        .expect("terminal handle")
+        .to_owned();
+    let mut output = structured["output"].as_str().unwrap_or("").to_owned();
+    let poll = |access: &str, chars: Option<&str>, yield_ms: u64| {
+        let mut args = json!({"session_id": session_id, "yield_time_ms": yield_ms});
+        if let Some(chars) = chars {
+            args["chars"] = json!(chars);
         }
-        assert!(std::time::Instant::now() < until, "{response}");
+        client
+            .mcp(Some(access), &call_body(json!(2), "write_stdin", args), &[])
+            .rpc()
+    };
+    let until = std::time::Instant::now() + Duration::from_secs(12);
+    while !output.contains("READY") {
+        let response = poll(&token.access, None, 250);
+        assert_ne!(response["result"]["isError"], true, "{response}");
+        output.push_str(
+            response["result"]["structuredContent"]["output"]
+                .as_str()
+                .unwrap_or(""),
+        );
+        assert!(std::time::Instant::now() < until, "{output}");
         std::thread::sleep(Duration::from_millis(30));
     }
+    let status = client
+        .mcp(
+            Some(&token.access),
+            &call_body(
+                json!(3),
+                "write_stdin",
+                json!({"session_id": session_id, "mode":"status", "status_handle": status_handle}),
+            ),
+            &[],
+        )
+        .rpc();
+    assert_ne!(status["result"]["isError"], true, "{status}");
+    assert_eq!(
+        status["result"]["structuredContent"]["command_status"],
+        "running"
+    );
     // Actual access expiry/refresh must not cancel the owned running process.
     clock.advance(ACCESS_TTL_MS + 1);
-    assert_eq!(client.mcp(Some(&token.access), &status, &[]).status, 401);
+    assert_eq!(
+        client
+            .mcp(
+                Some(&token.access),
+                &call_body(
+                    json!(4),
+                    "write_stdin",
+                    json!({"session_id": session_id, "mode":"status", "status_handle": status_handle}),
+                ),
+                &[],
+            )
+            .status,
+        401
+    );
     let renewed = refresh(
         &client,
         id,
@@ -2056,45 +2101,45 @@ fn gemini_scoped_native_terminal_survives_oauth_refresh_without_replaying_job() 
     assert_eq!(renewed.status, 200, "{}", renewed.text());
     let new = renewed.json();
     let access = new["access_token"].as_str().unwrap();
-    let duplicate = client.mcp(Some(access), &body, &[]).rpc();
-    assert_eq!(
-        duplicate["result"]["structuredContent"]["job_id"], job,
-        "{duplicate}"
-    );
-    let input = call_body(
-        json!(3),
-        "write_stdin",
-        json!({"workspace":"alpha","job_id":job,"chars":"ordinary fixture input\n","request_id":"native-input","yield_time_ms":250}),
-    );
-    let response = client.mcp(Some(access), &input, &[]).rpc();
-    assert_ne!(response["result"]["isError"], true, "{response}");
+    let input = client
+        .mcp(
+            Some(access),
+            &call_body(
+                json!(5),
+                "write_stdin",
+                json!({"session_id": session_id, "chars":"ordinary fixture input\n", "yield_time_ms":250, "terminal_handle": terminal_handle}),
+            ),
+            &[],
+        )
+        .rpc();
+    assert_ne!(input["result"]["isError"], true, "{input}");
+    let mut output = input["result"]["structuredContent"]["output"]
+        .as_str()
+        .unwrap_or("")
+        .to_owned();
     let until = std::time::Instant::now() + Duration::from_secs(12);
     loop {
-        let result = client.mcp(Some(access), &status, &[]).rpc();
-        let receipt = &result["result"]["structuredContent"];
-        assert_ne!(receipt["job_state"], "failed", "{result}");
-        if receipt["job_state"] == "succeeded" {
-            assert_eq!(receipt["exit_code"], 0);
-            assert!(
-                receipt["detail"]
-                    .as_str()
-                    .unwrap()
-                    .contains("RECEIVED:ordinary fixture input"),
-                "{result}"
-            );
+        let response = poll(access, None, 250);
+        assert_ne!(response["result"]["isError"], true, "{response}");
+        output.push_str(
+            response["result"]["structuredContent"]["output"]
+                .as_str()
+                .unwrap_or(""),
+        );
+        if output.contains("RECEIVED:ordinary fixture input") {
             break;
         }
-        assert!(std::time::Instant::now() < until, "{result}");
+        assert!(std::time::Instant::now() < until, "{output}");
         std::thread::sleep(Duration::from_millis(30));
     }
     assert!(runtime.shutdown().completed());
 }
 
-/// Real OAuth and native single-root backend on the disposable hosted runner.
-/// No real account, tunnel or user computer is involved.
+/// Real OAuth and raw Gemini routes share the same Core backend and shared
+/// roots; revoking the shared grant retires both.
 #[cfg(target_os = "linux")]
 #[test]
-fn equivalent_oauth_workspace_has_core_operations_without_widening_legacy_or_raw() {
+fn oauth_and_raw_routes_expose_the_same_shared_core_operations() {
     use comgu_core_runtime::{CoreRuntime, CoreRuntimeConfig, Settings, SettingsEdit};
     use comgu_profile::ProfileLease;
     const PNG: &[u8] = &[
@@ -2113,31 +2158,6 @@ fn equivalent_oauth_workspace_has_core_operations_without_widening_legacy_or_raw
     for root in [&alpha, &beta] {
         Settings::edit(&profile, SettingsEdit::Add(root.clone())).unwrap();
     }
-    Settings::edit(
-        &profile,
-        SettingsEdit::Share {
-            alias: "alpha".into(),
-            chatgpt: true,
-            gemini: "read".into(),
-        },
-    )
-    .unwrap();
-    let host = comgu_core_runtime::core_capabilities();
-    let selection = Settings::load(&profile)
-        .unwrap()
-        .gemini_shared_selection("beta", host)
-        .unwrap();
-    Settings::edit(
-        &profile,
-        SettingsEdit::GeminiShared {
-            alias: "beta".into(),
-            chatgpt: true,
-            host_ceiling: host,
-            selection,
-            desktop: false,
-        },
-    )
-    .unwrap();
     let clock = TestClock::new(1_700_000_000_000);
     let runtime = CoreRuntime::start(
         CoreRuntimeConfig::new(&profile)
@@ -2170,50 +2190,33 @@ fn equivalent_oauth_workspace_has_core_operations_without_widening_legacy_or_raw
         [
             "read",
             "view_image",
-            "find",
             "apply_patch",
             "exec_command",
             "write_stdin"
         ]
     );
-    let patch = tools
-        .iter()
-        .find(|tool| tool["name"] == "apply_patch")
-        .unwrap();
-    assert_eq!(
-        patch["inputSchema"]["properties"]["workspace"]["enum"],
-        json!(["beta"])
+    assert!(
+        tools
+            .iter()
+            .all(|tool| tool["inputSchema"]["properties"].get("workspace").is_none())
     );
     let call = |name: &str, args| {
         client
             .mcp(Some(&tokens.access), &call_body(json!(21), name, args), &[])
             .rpc()
     };
-    let read = call("read", json!({"workspace":"beta","paths":["/beta"]}));
-    assert_ne!(read["result"]["isError"], true, "{read}");
-    assert!(read.to_string().contains("full.txt"));
-    assert!(!read.to_string().contains("legacy.txt"));
-    let digest = call(
+    let read = call(
         "read",
-        json!({"workspace":"beta","paths":["full.txt"],"text_digest":true}),
+        json!({"paths":["/beta/full.txt","/alpha/legacy.txt"]}),
     );
-    assert!(
-        digest
-            .to_string()
-            .contains(&comgu_gemini_gateway::crypto::digest_hex(
-                b"full original\n"
-            ))
-    );
-    let image = call("view_image", json!({"workspace":"beta","path":"pixel.png"}));
+    assert_ne!(read["result"]["isError"], true, "{read}");
+    assert!(read.to_string().contains("full original"));
+    assert!(read.to_string().contains("legacy unchanged"));
+    let image = call("view_image", json!({"path":"/beta/pixel.png"}));
     assert_eq!(image["result"]["content"][0]["mimeType"], "image/png");
-    let find = call(
-        "find",
-        json!({"workspace":"beta","query":"full.txt","mode":"name"}),
-    );
-    assert!(find.to_string().contains("full.txt"));
     let created = call(
         "apply_patch",
-        json!({"workspace":"beta","patch":"*** Begin Patch\n*** Add File: new.txt\n+new content\n*** End Patch"}),
+        json!({"patch":"*** Begin Patch\n*** Add File: /beta/new.txt\n+new content\n*** End Patch"}),
     );
     assert_ne!(created["result"]["isError"], true, "{created}");
     assert_eq!(
@@ -2222,7 +2225,7 @@ fn equivalent_oauth_workspace_has_core_operations_without_widening_legacy_or_raw
     );
     let moved = call(
         "apply_patch",
-        json!({"workspace":"beta","patch":"*** Begin Patch\n*** Update File: new.txt\n*** Move to: moved.txt\n@@\n-new content\n+moved content\n*** End Patch"}),
+        json!({"patch":"*** Begin Patch\n*** Update File: /beta/new.txt\n*** Move to: /beta/moved.txt\n@@\n-new content\n+moved content\n*** End Patch"}),
     );
     assert_ne!(moved["result"]["isError"], true, "{moved}");
     assert!(!beta.join("new.txt").exists());
@@ -2232,35 +2235,51 @@ fn equivalent_oauth_workspace_has_core_operations_without_widening_legacy_or_raw
     );
     let deleted = call(
         "apply_patch",
-        json!({"workspace":"beta","patch":"*** Begin Patch\n*** Delete File: moved.txt\n*** End Patch"}),
+        json!({"patch":"*** Begin Patch\n*** Delete File: /beta/moved.txt\n*** End Patch"}),
     );
     assert_ne!(deleted["result"]["isError"], true, "{deleted}");
     assert!(!beta.join("moved.txt").exists());
     let denied = call(
         "apply_patch",
-        json!({"workspace":"alpha","patch":"*** Begin Patch\n*** Delete File: legacy.txt\n*** End Patch"}),
+        json!({"patch":"*** Begin Patch\n*** Delete File: /outside.txt\n*** End Patch"}),
     );
     assert_eq!(denied["result"]["isError"], true, "{denied}");
-    let denied = call(
-        "apply_patch",
-        json!({"workspace":"beta","patch":"*** Begin Patch\n*** Delete File: /alpha/legacy.txt\n*** End Patch"}),
+    // The raw Gemini route has the same shared authority as the OAuth route.
+    let raw_port = runtime.mcp_port().unwrap();
+    let raw_path = support::url_path(runtime.gemini_url().unwrap(), raw_port);
+    assert_eq!(
+        support::tool_names(&support::post_json(
+            raw_port,
+            raw_path,
+            &support::list_body(false)
+        )),
+        names
     );
-    assert_eq!(denied["result"]["isError"], true, "{denied}");
-    let raw = support::post_json(runtime.mcp_port().unwrap(),
-        &format!("/mcp/gemini/{}", runtime.route_tokens().gemini()),
-        &call_body(json!(22), "apply_patch", json!({"workspace":"beta","patch":"*** Begin Patch\n*** Delete File: full.txt\n*** End Patch"}))).rpc();
-    assert!(
-        raw.get("error").is_some() || raw["result"]["isError"] == true,
-        "{raw}"
-    );
-    assert_eq!(std::fs::read(&full).unwrap(), b"full original\n");
-    assert_eq!(std::fs::read(&legacy).unwrap(), b"legacy unchanged\n");
+    let raw_read = support::post_json(
+        raw_port,
+        raw_path,
+        &call_body(json!(22), "read", json!({"paths":["/beta/full.txt"]})),
+    )
+    .rpc();
+    assert_ne!(raw_read["result"]["isError"], true, "{raw_read}");
+    assert!(raw_read.to_string().contains("full original"));
+    let raw_patch = support::post_json(
+        raw_port,
+        raw_path,
+        &call_body(
+            json!(23),
+            "apply_patch",
+            json!({"patch":"*** Begin Patch\n*** Update File: /beta/full.txt\n@@\n-full original\n+raw updated\n*** End Patch"}),
+        ),
+    )
+    .rpc();
+    assert_ne!(raw_patch["result"]["isError"], true, "{raw_patch}");
+    assert_eq!(std::fs::read(&full).unwrap(), b"raw updated\n");
     Settings::edit(
         &profile,
         SettingsEdit::Share {
             alias: "beta".into(),
-            chatgpt: true,
-            gemini: "off".into(),
+            chatgpt: false,
         },
     )
     .unwrap();
@@ -2268,16 +2287,23 @@ fn equivalent_oauth_workspace_has_core_operations_without_widening_legacy_or_raw
         client
             .mcp(
                 Some(&tokens.access),
-                &call_body(
-                    json!(23),
-                    "read",
-                    json!({"workspace":"beta","paths":["full.txt"]})
-                ),
+                &call_body(json!(24), "read", json!({"paths":["/beta/full.txt"]})),
                 &[]
             )
             .status,
         401
     );
-    assert_eq!(std::fs::read(&full).unwrap(), b"full original\n");
+    let raw_refused = support::post_json(
+        raw_port,
+        raw_path,
+        &call_body(json!(25), "read", json!({"paths":["/beta/full.txt"]})),
+    );
+    assert_eq!(raw_refused.status, 200);
+    assert_eq!(
+        raw_refused.rpc()["result"]["content"][0]["text"],
+        comgu_files::OWNER_AUTHORITY_REVOKED
+    );
+    assert_eq!(std::fs::read(&full).unwrap(), b"raw updated\n");
+    assert_eq!(std::fs::read(&legacy).unwrap(), b"legacy unchanged\n");
     runtime.shutdown();
 }

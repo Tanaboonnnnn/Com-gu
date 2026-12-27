@@ -1,5 +1,12 @@
 # Gemini Computer Use scope decision and native proof
 
+> **Superseded (2026-12-27):** Gemini now shares the ChatGPT Core + Desktop
+> tools and permission grants in one connector. The separate Gemini Desktop
+> opt-in described below was removed; see `native/crates/comgu-core-runtime/README.md`
+> and `docs/rewrite/GEMINI_PARITY.md`. This document remains as the historical
+> record of the earlier decision.
+
+
 ## Owner decision (2026-12-25)
 
 The product owner explicitly chose **Full Desktop** for Gemini, equivalent to the

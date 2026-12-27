@@ -95,11 +95,7 @@ fn runtime_owns_connections_and_shuts_them_down_before_mcp() {
         .push(comgu_core_runtime::ApprovedRoot {
             alias: "project".into(),
             path: root,
-            chatgpt: false,
-            gemini: "read".into(),
-            gemini_command: false,
-            gemini_command_identity: None,
-            gemini_full_grant: None,
+            chatgpt: true,
         });
     let config = CoreRuntimeConfig::new(&profile)
         .with_settings(settings)

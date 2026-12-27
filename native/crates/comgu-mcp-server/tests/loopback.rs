@@ -1027,6 +1027,8 @@ fn gemini_combined_surface_lists_core_and_desktop_tools() {
             "view_image",
             "find",
             "apply_patch",
+            "exec_command",
+            "write_stdin",
             "observe",
             "computer"
         ]
@@ -1034,11 +1036,9 @@ fn gemini_combined_surface_lists_core_and_desktop_tools() {
     let desktop_wide = post_json(port, &host, &desktop, &list_body(false));
     assert_eq!(tool_names(&desktop_wide), ["observe", "computer"]);
 
-    // Cross-surface calls stay unknown tools. Raw Gemini terminal calls
-    // require the separate authenticated in-process command service.
+    // Cross-surface calls stay unknown tools; Gemini exposes the same Core
+    // and Desktop tools as ChatGPT on its own combined route.
     for (path, tool) in [
-        (&gemini, "exec_command"),
-        (&gemini, "write_stdin"),
         (&core, "observe"),
         (&core, "computer"),
         (&desktop, "read"),
@@ -1091,6 +1091,26 @@ fn gemini_combined_surface_lists_core_and_desktop_tools() {
         computer.sse_json()["result"]["content"][0]["text"],
         "synthetic:computer:none"
     );
+    let exec = post_json(
+        port,
+        &host,
+        &gemini,
+        &call_body(json!(5), "exec_command", json!({ "cmd": "fixture" })),
+    );
+    assert_eq!(
+        exec.sse_json()["result"]["content"][0]["text"],
+        "synthetic:exec_command:none"
+    );
+    let stdin = post_json(
+        port,
+        &host,
+        &gemini,
+        &call_body(json!(6), "write_stdin", json!({ "session_id": 1 })),
+    );
+    assert_eq!(
+        stdin.sse_json()["result"]["content"][0]["text"],
+        "synthetic:write_stdin:none"
+    );
     let calls = server
         .desktop_backend
         .as_ref()
@@ -1100,7 +1120,7 @@ fn gemini_combined_surface_lists_core_and_desktop_tools() {
     assert_eq!(calls[0].tool, DesktopTool::Observe);
     assert_eq!(calls[0].arguments["what"], "windows");
     assert_eq!(calls[1].tool, DesktopTool::Computer);
-    assert_eq!(server.backend.call_count(), 1);
+    assert_eq!(server.backend.call_count(), 3);
 }
 
 #[test]
@@ -1168,7 +1188,15 @@ fn gemini_live_guards_refuse_after_revoke_and_recover_on_regrant() {
     let listed = post_json(port, &host, &gemini, &list_body(false));
     assert_eq!(
         tool_names(&listed),
-        ["read", "view_image", "apply_patch", "observe", "computer"]
+        [
+            "read",
+            "view_image",
+            "apply_patch",
+            "exec_command",
+            "write_stdin",
+            "observe",
+            "computer"
+        ]
     );
 
     // Revoke screen: observe stays listed, refuses with the v4.1.7 message.
@@ -1178,7 +1206,15 @@ fn gemini_live_guards_refuse_after_revoke_and_recover_on_regrant() {
     let cached = post_json(port, &host, &gemini, &list_body(false));
     assert_eq!(
         tool_names(&cached),
-        ["read", "view_image", "apply_patch", "observe", "computer"]
+        [
+            "read",
+            "view_image",
+            "apply_patch",
+            "exec_command",
+            "write_stdin",
+            "observe",
+            "computer"
+        ]
     );
     let observe = post_json(
         port,
@@ -1287,7 +1323,7 @@ fn gemini_live_guards_refuse_after_revoke_and_recover_on_regrant() {
 }
 
 #[test]
-fn gemini_desktop_tools_return_tool_unavailable_until_cua_adapter_is_wired() {
+fn gemini_without_desktop_backend_lists_no_desktop_tools() {
     let server = TestServer::start(all_on());
     let host = server.host();
     let port = server.port();
@@ -1296,7 +1332,13 @@ fn gemini_desktop_tools_return_tool_unavailable_until_cua_adapter_is_wired() {
     let listed = post_json(port, &host, &gemini, &list_body(false));
     assert_eq!(
         tool_names(&listed),
-        ["read", "view_image", "apply_patch", "observe", "computer"]
+        [
+            "read",
+            "view_image",
+            "apply_patch",
+            "exec_command",
+            "write_stdin"
+        ]
     );
     for (id, tool, arguments) in [
         (json!(1), "observe", json!({ "what": "windows" })),
@@ -1308,12 +1350,11 @@ fn gemini_desktop_tools_return_tool_unavailable_until_cua_adapter_is_wired() {
     ] {
         let response = post_json(port, &host, &gemini, &call_body(id, tool, arguments));
         let rpc = response.sse_json();
-        assert_eq!(rpc["result"]["isError"], true, "{tool}: {rpc}");
+        assert_eq!(rpc["error"]["code"], -32602, "{tool}: {rpc}");
         assert_eq!(
-            rpc["result"]["content"][0]["text"],
-            format!(
-                "TOOL_UNAVAILABLE: {tool} is not available in this native build: no desktop driver is wired."
-            )
+            rpc["error"]["message"],
+            format!("Tool {tool} not found"),
+            "{tool}: {rpc}"
         );
     }
 }
@@ -1824,7 +1865,7 @@ fn expect_100_continue_is_answered_before_the_body() {
 }
 
 #[test]
-fn raw_gemini_read_find_image_and_patch_withhold_mid_call_revocation() {
+fn raw_gemini_uses_core_backend_and_withholds_mid_call_revocation() {
     use comgu_mcp_server::{
         BoxFuture, CoreBackend, McpServer, McpServerConfig, ToolCall, ToolContent, ToolOutcome,
     };
@@ -1838,10 +1879,11 @@ fn raw_gemini_read_find_image_and_patch_withhold_mid_call_revocation() {
         entered: mpsc::SyncSender<()>,
         finish: Arc<Mutex<mpsc::Receiver<()>>>,
     }
-    impl Delayed {
-        fn delayed(&self, patch: bool, image: bool) -> BoxFuture<'static, ToolOutcome> {
+    impl CoreBackend for Delayed {
+        fn call<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, ToolOutcome> {
             let entered = self.entered.clone();
             let finish = self.finish.clone();
+            let image = call.tool == CoreTool::ViewImage;
             Box::pin(async move {
                 tokio::task::spawn_blocking(move || {
                     entered.send(()).unwrap();
@@ -1853,15 +1895,7 @@ fn raw_gemini_read_find_image_and_patch_withhold_mid_call_revocation() {
                 })
                 .await
                 .unwrap();
-                if patch {
-                    ToolOutcome {
-                        content: vec![ToolContent::Text("secret-patch-data".into())],
-                        is_error: false,
-                        structured_content: Some(
-                            json!({"status":"updated","path":"secret-path","sha256":"secret-digest"}),
-                        ),
-                    }
-                } else if image {
+                if image {
                     ToolOutcome {
                         content: vec![ToolContent::Image {
                             data: "c2VjcmV0LWltYWdl".into(),
@@ -1876,29 +1910,7 @@ fn raw_gemini_read_find_image_and_patch_withhold_mid_call_revocation() {
             })
         }
     }
-    impl CoreBackend for Delayed {
-        fn gemini_read_workspaces(&self) -> Option<&[String]> {
-            static WORKSPACES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-            Some(WORKSPACES.get_or_init(|| vec!["docs".into()]))
-        }
-        fn gemini_view_image(&self) -> bool {
-            true
-        }
-        fn gemini_edit_workspaces(&self) -> Option<&[String]> {
-            self.gemini_read_workspaces()
-        }
-        fn call_gemini_patch<'a>(
-            &'a self,
-            _: &'a serde_json::Value,
-            _: LiveContext,
-        ) -> BoxFuture<'a, ToolOutcome> {
-            self.delayed(true, false)
-        }
-        fn call<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, ToolOutcome> {
-            self.delayed(false, call.tool == CoreTool::ViewImage)
-        }
-    }
-    for tool in ["read", "find", "view_image", "files_patch_v1"] {
+    for tool in ["read", "find", "view_image"] {
         let grant = Arc::new(AtomicBool::new(true));
         let guard = Arc::clone(&grant);
         let (entered_tx, entered_rx) = mpsc::sync_channel(1);
@@ -1912,16 +1924,12 @@ fn raw_gemini_read_find_image_and_patch_withhold_mid_call_revocation() {
         let server = McpServer::new(
             McpServerConfig::new(CORE, DESKTOP, GEMINI, VERSION).unwrap(),
             move || LiveContext { capabilities: caps },
-            SyntheticBackend::new(),
-        )
-        .with_gemini_backend(
-            caps,
             Delayed {
                 entered: entered_tx,
                 finish: Arc::new(Mutex::new(finish_rx)),
             },
         )
-        .with_gemini_guard(move || guard.load(Ordering::Acquire))
+        .with_core_guard(Arc::new(move || guard.load(Ordering::Acquire)))
         .start()
         .unwrap();
         let port = server.port();
@@ -1939,26 +1947,22 @@ fn raw_gemini_read_find_image_and_patch_withhold_mid_call_revocation() {
         assert_eq!(value["result"]["isError"], true);
         assert!(!value.to_string().contains("secret-"), "{value}");
         assert!(!value.to_string().contains("c2VjcmV0LWltYWdl"), "{value}");
-        if tool == "files_patch_v1" {
-            assert_eq!(
-                value["result"]["structuredContent"],
-                json!({"status":"updated","result_withheld":true})
-            );
-            assert!(value.to_string().contains("Do not replay"));
-        } else {
-            assert!(
-                value
-                    .to_string()
-                    .contains("authorization revoked before result delivery")
-            );
-        }
+        assert!(value.to_string().contains("before result delivery"));
         let next = post_json(
             port,
             &format!("127.0.0.1:{port}"),
             &format!("/mcp/gemini/{GEMINI}"),
             &call_body(json!(45), tool, json!({})),
         );
-        assert_eq!(next.status, 404);
+        assert_eq!(next.status, 200);
+        let next = next.sse_json();
+        assert_eq!(next["result"]["isError"], true);
+        assert!(
+            next["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("before dispatch")
+        );
         server.stop();
     }
 }

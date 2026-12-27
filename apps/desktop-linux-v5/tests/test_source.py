@@ -269,33 +269,28 @@ class SourceChecks(unittest.TestCase):
                      "unsafe", "reqwest", "http://", "https://", "ensure_token"):
             self.assertNotIn(item, rust)
 
-    def test_equivalent_gemini_scope_is_a_native_owner_transaction(self):
+    def test_shared_folder_grant_is_a_native_owner_transaction(self):
         # Source contract only; actual native owner dialog + dispatch is a
         # hosted product/runtime check, never claimed by this static test.
         for platform in ("linux", "windows"):
             main = (CHECKOUT / f"apps/desktop-{platform}-v5/src/main.rs").read_text(encoding="utf-8")
-            self.assertIn("lifecycle::folder_share_equivalent,", main)
+            self.assertIn("lifecycle::folder_share,", main)
+            for removed in ("folder_share_equivalent", "folder_add_gemini",
+                            "set_gemini_desktop", "set_gemini_command"):
+                self.assertNotIn(removed, main)
         lifecycle = (CHECKOUT / "apps/desktop-v5/lifecycle.rs").read_text(encoding="utf-8")
-        command = lifecycle.split("pub async fn folder_share_equivalent(", 1)[1].split(
+        command = lifecycle.split("pub async fn folder_share(", 1)[1].split(
             "pub async fn folder_remove(", 1
         )[0]
-        signature = command.split(") -> Result<bool, String>", 1)[0]
+        signature = command.split(") -> Result<(), String>", 1)[0]
         self.assertIn("alias: String", signature)
         self.assertIn("chatgpt: bool", signature)
-        for forbidden in ("path:", "host_ceiling:", "desktop:", "selection:"):
+        for forbidden in ("path:", "host_ceiling:", "desktop:", "selection:", "gemini:"):
             self.assertNotIn(forbidden, signature)
-        for before, after in (
-            ("owner_identity(&state)", "gemini_shared_selection"),
-            ("gemini_shared_selection", "native_owner_dialog"),
-            ("native_owner_dialog", "return Ok(false)"),
-            ("return Ok(false)", "SettingsEdit::GeminiShared"),
-        ):
-            self.assertLess(command.index(before), command.index(after))
-        self.assertIn("selection.path().display()", command)
-        self.assertIn("Some(&owner)", command)
-        self.assertIn("NOT limited to this folder", command)
-        self.assertIn("if !owner.desktop_available", command)
-        self.assertIn("expected.is_none() || (*desktop && !host.desktop_backend_available())", lifecycle)
+        self.assertIn("SettingsEdit::Share { alias, chatgpt }", command)
+        for removed in ("folder_share_equivalent", "folder_add_gemini",
+                        "set_gemini_desktop", "set_gemini_command"):
+            self.assertNotIn(removed, lifecycle)
 
     def test_tauri_config_keeps_build_authority_off_and_strict_csp(self):
         c = json.loads((APP / "tauri.conf.json").read_text(encoding="utf-8"))

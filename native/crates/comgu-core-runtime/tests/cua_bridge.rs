@@ -1260,7 +1260,6 @@ fn gemini_full_desktop_reuses_cua_and_revokes_queued_oauth_authority() {
             SettingsEdit::Share {
                 alias: "project".into(),
                 chatgpt: true,
-                gemini: "read".into(),
             },
         )
         .unwrap();
@@ -1321,52 +1320,19 @@ fn gemini_full_desktop_reuses_cua_and_revokes_queued_oauth_authority() {
             .collect()
     };
     let runtime = start(false);
-    let off = projection(&runtime);
-    assert!(
-        !off.capabilities.screen
-            && !off.capabilities.control
-            && !off.capabilities.clipboard_read
-            && !off.capabilities.clipboard_write
-    );
-    assert!(
-        off.tools
-            .iter()
-            .all(|tool| tool.name != "observe" && tool.name != "computer")
-    );
-    let old_access = pair(&runtime);
-    let client = gw::TestClient::new(runtime.gateway_port().unwrap());
-    assert_eq!(
-        names(client.mcp(Some(&old_access), &gw::list_body(), &[])),
-        ["read", "view_image", "find"]
-    );
-    assert!(
-        client
-            .mcp(
-                Some(&old_access),
-                &gw::call_body(json!(10), "observe", json!({})),
-                &[]
-            )
-            .rpc()["error"]
-            .is_object()
-    );
-    runtime.gateway().unwrap().save_route("project").unwrap();
-    Settings::edit(&profile, SettingsEdit::GeminiDesktopEnabled(true)).unwrap();
-    assert_eq!(
-        client.mcp(Some(&old_access), &gw::list_body(), &[]).status,
-        401
-    );
-    assert!(runtime.shutdown().completed());
-
-    let runtime = start(true);
-    let client = gw::TestClient::new(runtime.gateway_port().unwrap());
-    assert_eq!(
-        client.mcp(Some(&old_access), &gw::list_body(), &[]).status,
-        401
-    );
     let access = pair(&runtime);
+    let client = gw::TestClient::new(runtime.gateway_port().unwrap());
     assert_eq!(
         names(client.mcp(Some(&access), &gw::list_body(), &[])),
-        ["read", "view_image", "find", "observe", "computer"]
+        [
+            "read",
+            "view_image",
+            "apply_patch",
+            "exec_command",
+            "write_stdin",
+            "observe",
+            "computer"
+        ]
     );
     let projected = projection(&runtime);
     assert!(
@@ -1393,7 +1359,7 @@ fn gemini_full_desktop_reuses_cua_and_revokes_queued_oauth_authority() {
         init["result"]["instructions"]
             .as_str()
             .unwrap()
-            .contains("not isolated to a window")
+            .contains("desktop")
     );
     let raw_port = runtime.mcp_port().unwrap();
     let raw = runtime_support::url_path(runtime.gemini_url().unwrap(), raw_port);
@@ -1403,16 +1369,28 @@ fn gemini_full_desktop_reuses_cua_and_revokes_queued_oauth_authority() {
             raw,
             &runtime_support::list_body(false)
         )),
-        ["read", "view_image", "find"]
+        [
+            "read",
+            "view_image",
+            "apply_patch",
+            "exec_command",
+            "write_stdin",
+            "observe",
+            "computer"
+        ]
     );
+    let raw_observed = runtime_support::post_json(
+        raw_port,
+        raw,
+        &runtime_support::call_body(json!(11), "observe", json!({"what":"window", "window":101})),
+    )
+    .sse_json();
     assert!(
-        runtime_support::post_json(
-            raw_port,
-            raw,
-            &runtime_support::call_body(json!(11), "observe", json!({}))
-        )
-        .sse_json()["error"]
-            .is_object()
+        raw_observed["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Notepad"),
+        "{raw_observed}"
     );
 
     let observed = client
@@ -1490,9 +1468,11 @@ fn gemini_full_desktop_reuses_cua_and_revokes_queued_oauth_authority() {
         batch["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
-            .starts_with("PARTIAL_BATCH: completed_count=1 failed_index=1."),
+            .contains("Do not replay"),
         "{batch}"
     );
+    assert!(!batch.to_string().contains("first"));
+    assert!(!batch.to_string().contains("second"));
     let desktop = runtime_support::url_path(runtime.desktop_url().unwrap(), raw_port);
     let local = runtime_support::post_json(
         raw_port,
@@ -1537,23 +1517,34 @@ fn gemini_full_desktop_reuses_cua_and_revokes_queued_oauth_authority() {
         "{withheld}"
     );
     let renewed = pair(&runtime);
-    Settings::edit(&profile, SettingsEdit::GeminiDesktopEnabled(false)).unwrap();
+    Settings::edit(
+        &profile,
+        SettingsEdit::Permission {
+            name: "desktop".into(),
+            enabled: false,
+        },
+    )
+    .unwrap();
     assert_eq!(
         client.mcp(Some(&renewed), &gw::list_body(), &[]).status,
         401
     );
-    let revoked = projection(&runtime);
+    // The shared desktop permission is enforced live at dispatch: the raw
+    // Gemini route refuses the desktop action even though the startup
+    // projection still lists the exposed tool.
+    let refused = runtime_support::post_json(
+        raw_port,
+        raw,
+        &runtime_support::call_body(json!(18), "observe", json!({"what":"window", "window":101})),
+    )
+    .sse_json();
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
     assert!(
-        !revoked.capabilities.screen
-            && !revoked.capabilities.control
-            && !revoked.capabilities.clipboard_read
-            && !revoked.capabilities.clipboard_write
-    );
-    assert!(
-        !revoked
-            .tools
-            .iter()
-            .any(|tool| (tool.name == "observe" || tool.name == "computer") && tool.live)
+        refused["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("TOOL_DISABLED"),
+        "{refused}"
     );
     assert!(runtime.shutdown().completed());
     drop(backend);
