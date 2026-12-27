@@ -44,7 +44,7 @@ const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 const DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 const DRAIN_LIMIT: usize = 64 * 1024 * 1024;
-const ACCEPT_POLL: Duration = Duration::from_millis(20);
+const ACCEPT_POLL: Duration = Duration::from_millis(250);
 const SHUTDOWN_DRAIN: Duration = Duration::from_secs(5);
 const KEEP_ALIVE_IDLE: Duration = Duration::from_secs(30);
 

@@ -55,17 +55,18 @@ async function setup(t, firstRun = false, stopped = false, options = {}) {
   w.TextEncoder ||= TextEncoder;
   w.CSS ||= {};
   w.CSS.escape ||= s => s.replace(/[^a-z0-9-]/gi, c => '\\' + c);
-  const nativeInterval = w.setInterval;
+  const nativeTimeout = w.setTimeout;
   let poll;
-  w.setInterval = (fn, ms) => {
-    if (ms === 2000) { poll = fn; return 1; }
-    return nativeInterval.call(w, fn, ms);
+  const pollDelays = [];
+  w.setTimeout = (fn, ms) => {
+    if (ms === 5000 || ms === 2000) { poll = fn; pollDelays.push(ms); return 1; }
+    return nativeTimeout.call(w, fn, ms);
   };
   w.matchMedia = () => ({ matches: false });
   w.eval(asset('activity.js'));
   await settle();
   if (firstRun) { d.querySelector('.nav-btn[data-page=connections]').click(); await settle(); }
-  return { d, w, calls, poll: async () => { poll(); await settle(); },
+  return { d, w, calls, pollDelays, poll: async () => { poll(); await settle(); },
     revoke: () => { owned = false; }, finishAdd: () => resolveAdd(false) };
 }
 
@@ -2013,4 +2014,18 @@ test('read-only Gemini accounts still render and allow owner revoke without wide
   revoke.click(); await settle();
   assert.equal(calls.filter(c=>c.command==='revoke_gemini_account').length,1);
   assert.ok(!calls.some(c=>['set_permission','set_read_only','folder_share'].includes(c.command)));
+});
+
+test('idle polling backs off to five seconds while a running job keeps the fast cadence', async t => {
+  let running = [];
+  const { poll, pollDelays } = await setup(t, false, false, { responses: {
+    activity_list: () => ({ running, history: [], revision: 1 }),
+  } });
+  assert.equal(pollDelays.at(-1), 5000);
+  running = [{ id: 'job-live', kind: 'command', state: 'running', created_at: 1000, started_at: 1000, preview: 'work', command: 'work' }];
+  await poll();
+  assert.equal(pollDelays.at(-1), 2000);
+  running = [];
+  await poll();
+  assert.equal(pollDelays.at(-1), 5000);
 });

@@ -77,6 +77,7 @@ pub use settings::{
     ApprovedRoot, CloudflaredSelection, CloudflaredStartApproval, GeminiCommandSelection,
     GeminiFullGrant, GeminiSharedSelection, MAX_APPROVED_ROOTS, MAX_ROOT_PATH_BYTES,
     MAX_SETTINGS_BYTES, SETTINGS_FILE, SETTINGS_VERSION, Settings, SettingsEdit, SettingsError,
+    SetupAvailability,
 };
 pub use tokens::{ROUTE_TOKENS_FILE, RouteTokens, TokenFileError};
 
