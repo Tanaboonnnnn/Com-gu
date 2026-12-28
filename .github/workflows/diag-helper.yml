@@ -1,5 +1,7 @@
 name: diag-helper
-on: workflow_dispatch
+on:
+  push:
+    branches: [v4/computer-use-4.4.0]
 permissions:
   contents: read
 jobs:
