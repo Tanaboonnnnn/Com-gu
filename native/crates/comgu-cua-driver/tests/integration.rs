@@ -590,7 +590,7 @@ fn windows_observe_control_clipboard_and_sessions() {
         json!({
             "action": "click",
             "target": {"window": hwnd},
-            "element_token": "s00000001:0"
+            "element_token": "s00000000:0"
         }),
     ));
     match stale {
