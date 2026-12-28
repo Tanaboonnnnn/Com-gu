@@ -6,8 +6,11 @@
 //! equivalent) or `PrintWindow(PW_RENDERFULLCONTENT)` for one exact window.
 //! Input uses `SendInput` with absolute virtual-desktop coordinates, Unicode
 //! keyboard events and wheel events. Window discovery uses `EnumWindows`;
-//! accessibility uses a bounded MSAA (`IAccessible`) walk with a child-window
-//! fallback; menus use the Win32 menu API. No shell helper, Node, network,
+//! accessibility uses a bounded UI Automation walk with an MSAA (`IAccessible`)
+//! fallback and then a child-window fallback; background clicks use UIA
+//! `Invoke` at the requested point when the control exposes it and otherwise
+//! fall back to posted window messages; `set_value` uses the UIA `Value`
+//! pattern; menus use the Win32 menu API. No shell helper, Node, network,
 //! telemetry or update service code is involved.
 
 use std::collections::HashMap;
@@ -18,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GlobalFree, HWND, LPARAM, POINT, RECT, SysFreeString, SysStringLen,
+    CloseHandle, GlobalFree, HWND, LPARAM, POINT, RECT, SysAllocString, SysFreeString, SysStringLen,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, ClientToScreen, CreateCompatibleBitmap,
@@ -26,7 +29,9 @@ use windows_sys::Win32::Graphics::Gdi::{
     HGDIOBJ, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows_sys::Win32::Storage::Xps::PrintWindow;
-use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows_sys::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
     SetClipboardData,
@@ -41,7 +46,7 @@ use windows_sys::Win32::System::Threading::{
     QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::System::Variant::{VARIANT, VT_I4, VariantClear, VariantInit};
-use windows_sys::Win32::UI::Accessibility::AccessibleObjectFromWindow;
+use windows_sys::Win32::UI::Accessibility::{AccessibleObjectFromWindow, CUIAutomation};
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_PER_MONITOR_AWARE, DPI_AWARENESS_SYSTEM_AWARE, DPI_AWARENESS_UNAWARE,
     GetAwarenessFromDpiAwarenessContext, GetDpiForMonitor, GetDpiForSystem, GetDpiForWindow,
@@ -67,7 +72,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SWP_NOACTIVATE,
     SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow, WM_COMMAND, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WS_EX_TOOLWINDOW,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WS_EX_TOOLWINDOW, WindowFromPoint,
 };
 use windows_sys::core::BOOL;
 use windows_sys::core::{GUID, HRESULT};
@@ -75,7 +80,7 @@ use windows_sys::core::{GUID, HRESULT};
 use super::{
     AppInfo, CaptureRequest, CaptureResponse, ClipboardRequest, ClipboardResponse, CursorPosition,
     DesktopState, ElementInfo, FrameRequest, InputBatch, Platform, RawCapture, ScreenSize,
-    WindowInfo, WindowState, WindowStateQuery, WindowsRequest, WindowsResponse,
+    SetValueTarget, WindowInfo, WindowState, WindowStateQuery, WindowsRequest, WindowsResponse,
 };
 use crate::DriverError;
 use crate::payload::{
@@ -103,6 +108,17 @@ const MK_RBUTTON: usize = 0x0002;
 const MK_MBUTTON: usize = 0x0010;
 
 const IID_IACCESSIBLE: GUID = GUID::from_u128(0x618736e0_3c3d_11cf_810c_00aa00389b71);
+const IID_IUIAUTOMATION: GUID = GUID::from_u128(0x30cbe57d_d9d0_452a_ab13_7ac5ac4825ee);
+const IID_IUIAUTOMATION_INVOKE_PATTERN: GUID =
+    GUID::from_u128(0xfb377fbe_8ea6_46d5_9c73_6499642d3059);
+const IID_IUIAUTOMATION_VALUE_PATTERN: GUID =
+    GUID::from_u128(0xa94cd8b1_0844_4cd6_9d2d_640537ab39e9);
+const UIA_INVOKE_PATTERN: i32 = 10000;
+const UIA_VALUE_PATTERN: i32 = 10002;
+const UIA_EXPAND_COLLAPSE_PATTERN: i32 = 10005;
+const UIA_SELECTION_ITEM_PATTERN: i32 = 10010;
+const UIA_TOGGLE_PATTERN: i32 = 10015;
+const UIA_MAX_SET_VALUE_ELEMENTS: u32 = 2_000;
 
 #[derive(Default)]
 pub struct WindowsPlatform;
@@ -1617,6 +1633,756 @@ fn child_window_walk(hwnd: HWND, query: &str, max_elements: u32) -> (Vec<Element
 }
 
 // ---------------------------------------------------------------------------
+// UI Automation (UIA) accessibility walk, patterns and background invoke
+// ---------------------------------------------------------------------------
+
+#[repr(C)]
+struct IUnknownVtbl {
+    query_interface:
+        unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
+    add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+}
+
+#[repr(C)]
+struct IUIAutomationVtbl {
+    base: IUnknownVtbl,
+    compare_elements: usize,
+    compare_runtime_ids: usize,
+    get_root_element: usize,
+    element_from_handle: unsafe extern "system" fn(*mut c_void, HWND, *mut *mut c_void) -> HRESULT,
+    element_from_point: unsafe extern "system" fn(*mut c_void, POINT, *mut *mut c_void) -> HRESULT,
+    get_focused_element: usize,
+    get_root_element_build_cache: usize,
+    element_from_handle_build_cache: usize,
+    element_from_point_build_cache: usize,
+    get_focused_element_build_cache: usize,
+    create_tree_walker: usize,
+    control_view_walker: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
+    content_view_walker: usize,
+    raw_view_walker: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
+}
+
+#[repr(C)]
+struct IUIAutomationElementVtbl {
+    base: IUnknownVtbl,
+    set_focus: usize,
+    get_runtime_id: usize,
+    find_first: usize,
+    find_all: usize,
+    find_first_build_cache: usize,
+    find_all_build_cache: usize,
+    build_updated_cache: usize,
+    get_current_property_value: usize,
+    get_current_property_value_ex: usize,
+    get_cached_property_value: usize,
+    get_cached_property_value_ex: usize,
+    get_current_pattern_as:
+        unsafe extern "system" fn(*mut c_void, i32, *const GUID, *mut *mut c_void) -> HRESULT,
+    get_cached_pattern_as: usize,
+    get_current_pattern: unsafe extern "system" fn(*mut c_void, i32, *mut *mut c_void) -> HRESULT,
+    get_cached_pattern: usize,
+    get_cached_parent: usize,
+    get_cached_children: usize,
+    current_process_id: unsafe extern "system" fn(*mut c_void, *mut i32) -> HRESULT,
+    current_control_type: unsafe extern "system" fn(*mut c_void, *mut i32) -> HRESULT,
+    current_localized_control_type: usize,
+    current_name: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
+    current_accelerator_key: usize,
+    current_access_key: usize,
+    current_has_keyboard_focus: usize,
+    current_is_keyboard_focusable: usize,
+    current_is_enabled: unsafe extern "system" fn(*mut c_void, *mut BOOL) -> HRESULT,
+    current_automation_id: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
+    current_class_name: usize,
+    current_help_text: usize,
+    current_culture: usize,
+    current_is_control_element: usize,
+    current_is_content_element: usize,
+    current_is_password: unsafe extern "system" fn(*mut c_void, *mut BOOL) -> HRESULT,
+    current_native_window_handle: usize,
+    current_item_type: usize,
+    current_is_offscreen: unsafe extern "system" fn(*mut c_void, *mut BOOL) -> HRESULT,
+    current_orientation: usize,
+    current_framework_id: usize,
+    current_is_required_for_form: usize,
+    current_item_status: usize,
+    current_bounding_rectangle: unsafe extern "system" fn(*mut c_void, *mut RECT) -> HRESULT,
+}
+
+#[repr(C)]
+struct IUIAutomationTreeWalkerVtbl {
+    base: IUnknownVtbl,
+    get_parent_element: usize,
+    get_first_child_element:
+        unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> HRESULT,
+    get_last_child_element: usize,
+    get_next_sibling_element:
+        unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> HRESULT,
+}
+
+#[repr(C)]
+struct IUIAutomationInvokePatternVtbl {
+    base: IUnknownVtbl,
+    invoke: unsafe extern "system" fn(*mut c_void) -> HRESULT,
+}
+
+#[repr(C)]
+struct IUIAutomationValuePatternVtbl {
+    base: IUnknownVtbl,
+    set_value: unsafe extern "system" fn(*mut c_void, *mut c_void) -> HRESULT,
+    current_value: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
+    current_is_read_only: unsafe extern "system" fn(*mut c_void, *mut BOOL) -> HRESULT,
+}
+
+struct ComObject<T> {
+    pointer: *mut c_void,
+    _marker: std::marker::PhantomData<T>,
+}
+
+impl<T> ComObject<T> {
+    unsafe fn new(pointer: *mut c_void) -> Option<Self> {
+        if pointer.is_null() {
+            None
+        } else {
+            Some(Self {
+                pointer,
+                _marker: std::marker::PhantomData,
+            })
+        }
+    }
+
+    unsafe fn vtbl(&self) -> &T {
+        unsafe { &**(self.pointer as *mut *const T) }
+    }
+}
+
+impl<T> Drop for ComObject<T> {
+    fn drop(&mut self) {
+        if !self.pointer.is_null() {
+            unsafe {
+                let table = *(self.pointer as *mut *const IUnknownVtbl);
+                ((*table).release)(self.pointer);
+            }
+        }
+    }
+}
+
+type Uia = ComObject<IUIAutomationVtbl>;
+type UiaElement = ComObject<IUIAutomationElementVtbl>;
+type UiaWalker = ComObject<IUIAutomationTreeWalkerVtbl>;
+type UiaInvokePattern = ComObject<IUIAutomationInvokePatternVtbl>;
+type UiaValuePattern = ComObject<IUIAutomationValuePatternVtbl>;
+
+impl Uia {
+    unsafe fn create() -> Option<Self> {
+        unsafe {
+            CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+            let mut pointer: *mut c_void = std::ptr::null_mut();
+            let hr = CoCreateInstance(
+                &CUIAutomation,
+                std::ptr::null_mut(),
+                CLSCTX_INPROC_SERVER,
+                &IID_IUIAUTOMATION,
+                &mut pointer,
+            );
+            if hr < 0 {
+                None
+            } else {
+                ComObject::new(pointer)
+            }
+        }
+    }
+
+    unsafe fn element_from_handle(&self, hwnd: HWND) -> Option<UiaElement> {
+        unsafe {
+            let mut pointer: *mut c_void = std::ptr::null_mut();
+            let hr = (self.vtbl().element_from_handle)(self.pointer, hwnd, &mut pointer);
+            if hr < 0 {
+                None
+            } else {
+                ComObject::new(pointer)
+            }
+        }
+    }
+
+    unsafe fn element_from_point(&self, x: i32, y: i32) -> Option<UiaElement> {
+        unsafe {
+            let mut pointer: *mut c_void = std::ptr::null_mut();
+            let hr = (self.vtbl().element_from_point)(self.pointer, POINT { x, y }, &mut pointer);
+            if hr < 0 {
+                None
+            } else {
+                ComObject::new(pointer)
+            }
+        }
+    }
+
+    unsafe fn control_view_walker(&self) -> Option<UiaWalker> {
+        unsafe {
+            let mut pointer: *mut c_void = std::ptr::null_mut();
+            let hr = (self.vtbl().control_view_walker)(self.pointer, &mut pointer);
+            if hr < 0 {
+                None
+            } else {
+                ComObject::new(pointer)
+            }
+        }
+    }
+
+    unsafe fn raw_view_walker(&self) -> Option<UiaWalker> {
+        unsafe {
+            let mut pointer: *mut c_void = std::ptr::null_mut();
+            let hr = (self.vtbl().raw_view_walker)(self.pointer, &mut pointer);
+            if hr < 0 {
+                None
+            } else {
+                ComObject::new(pointer)
+            }
+        }
+    }
+}
+
+impl UiaElement {
+    unsafe fn process_id(&self) -> Option<i32> {
+        let mut value = 0i32;
+        let hr = unsafe { (self.vtbl().current_process_id)(self.pointer, &mut value) };
+        if hr < 0 { None } else { Some(value) }
+    }
+
+    unsafe fn control_type(&self) -> Option<i32> {
+        let mut value = 0i32;
+        let hr = unsafe { (self.vtbl().current_control_type)(self.pointer, &mut value) };
+        if hr < 0 { None } else { Some(value) }
+    }
+
+    unsafe fn name(&self) -> Option<String> {
+        let mut bstr: *mut c_void = std::ptr::null_mut();
+        let hr = unsafe { (self.vtbl().current_name)(self.pointer, &mut bstr) };
+        if hr < 0 || bstr.is_null() {
+            return None;
+        }
+        let text = unsafe { bstr_to_string(bstr.cast::<u16>()) };
+        Some(truncate_chars(text, MAX_LABEL_CHARS))
+    }
+
+    unsafe fn automation_id(&self) -> Option<String> {
+        let mut bstr: *mut c_void = std::ptr::null_mut();
+        let hr = unsafe { (self.vtbl().current_automation_id)(self.pointer, &mut bstr) };
+        if hr < 0 || bstr.is_null() {
+            return None;
+        }
+        let text = unsafe { bstr_to_string(bstr.cast::<u16>()) };
+        Some(truncate_chars(text, MAX_LABEL_CHARS))
+    }
+
+    unsafe fn is_enabled(&self) -> Option<bool> {
+        let mut value: BOOL = 0;
+        let hr = unsafe { (self.vtbl().current_is_enabled)(self.pointer, &mut value) };
+        if hr < 0 { None } else { Some(value != 0) }
+    }
+
+    unsafe fn is_password(&self) -> Option<bool> {
+        let mut value: BOOL = 0;
+        let hr = unsafe { (self.vtbl().current_is_password)(self.pointer, &mut value) };
+        if hr < 0 { None } else { Some(value != 0) }
+    }
+
+    unsafe fn is_offscreen(&self) -> Option<bool> {
+        let mut value: BOOL = 0;
+        let hr = unsafe { (self.vtbl().current_is_offscreen)(self.pointer, &mut value) };
+        if hr < 0 { None } else { Some(value != 0) }
+    }
+
+    unsafe fn bounding_rectangle(&self) -> Option<(f64, f64, f64, f64)> {
+        let mut rect = RECT::default();
+        let hr = unsafe { (self.vtbl().current_bounding_rectangle)(self.pointer, &mut rect) };
+        if hr < 0 {
+            return None;
+        }
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        if width <= 0 || height <= 0 {
+            None
+        } else {
+            Some((
+                f64::from(rect.left),
+                f64::from(rect.top),
+                f64::from(width),
+                f64::from(height),
+            ))
+        }
+    }
+
+    unsafe fn has_pattern(&self, pattern_id: i32) -> bool {
+        let mut pointer: *mut c_void = std::ptr::null_mut();
+        let hr =
+            unsafe { (self.vtbl().get_current_pattern)(self.pointer, pattern_id, &mut pointer) };
+        if hr < 0 || pointer.is_null() {
+            return false;
+        }
+        unsafe {
+            let table = *(pointer as *mut *const IUnknownVtbl);
+            ((*table).release)(pointer);
+        }
+        true
+    }
+
+    unsafe fn pattern<T>(&self, pattern_id: i32, iid: &GUID) -> Option<ComObject<T>> {
+        let mut pointer: *mut c_void = std::ptr::null_mut();
+        let hr = unsafe {
+            (self.vtbl().get_current_pattern_as)(self.pointer, pattern_id, iid, &mut pointer)
+        };
+        if hr < 0 {
+            None
+        } else {
+            unsafe { ComObject::new(pointer) }
+        }
+    }
+
+    unsafe fn value(&self) -> Option<String> {
+        let pattern = unsafe {
+            self.pattern::<IUIAutomationValuePatternVtbl>(
+                UIA_VALUE_PATTERN,
+                &IID_IUIAUTOMATION_VALUE_PATTERN,
+            )
+        }?;
+        unsafe { pattern.current_value() }
+    }
+}
+
+impl UiaWalker {
+    unsafe fn first_child(&self, element: &UiaElement) -> Option<UiaElement> {
+        let mut pointer: *mut c_void = std::ptr::null_mut();
+        let hr = unsafe {
+            (self.vtbl().get_first_child_element)(self.pointer, element.pointer, &mut pointer)
+        };
+        if hr < 0 {
+            None
+        } else {
+            unsafe { ComObject::new(pointer) }
+        }
+    }
+
+    unsafe fn next_sibling(&self, element: &UiaElement) -> Option<UiaElement> {
+        let mut pointer: *mut c_void = std::ptr::null_mut();
+        let hr = unsafe {
+            (self.vtbl().get_next_sibling_element)(self.pointer, element.pointer, &mut pointer)
+        };
+        if hr < 0 {
+            None
+        } else {
+            unsafe { ComObject::new(pointer) }
+        }
+    }
+}
+
+impl UiaInvokePattern {
+    unsafe fn invoke(&self) -> bool {
+        unsafe { (self.vtbl().invoke)(self.pointer) >= 0 }
+    }
+}
+
+impl UiaValuePattern {
+    unsafe fn current_value(&self) -> Option<String> {
+        let mut bstr: *mut c_void = std::ptr::null_mut();
+        let hr = unsafe { (self.vtbl().current_value)(self.pointer, &mut bstr) };
+        if hr < 0 || bstr.is_null() {
+            return None;
+        }
+        let text = unsafe { bstr_to_string(bstr.cast::<u16>()) };
+        Some(truncate_chars(text, MAX_VALUE_CHARS))
+    }
+
+    unsafe fn is_read_only(&self) -> Option<bool> {
+        let mut value: BOOL = 0;
+        let hr = unsafe { (self.vtbl().current_is_read_only)(self.pointer, &mut value) };
+        if hr < 0 { None } else { Some(value != 0) }
+    }
+
+    unsafe fn set_value(&self, text: &str) -> bool {
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let bstr = unsafe { SysAllocString(wide.as_ptr()) };
+        if bstr.is_null() {
+            return false;
+        }
+        let hr = unsafe { (self.vtbl().set_value)(self.pointer, bstr as *mut c_void) };
+        unsafe { SysFreeString(bstr) };
+        hr >= 0
+    }
+}
+
+fn uia_role(control_type: i32) -> &'static str {
+    match control_type {
+        50000 => "button",
+        50001 => "calendar",
+        50002 => "checkbox",
+        50003 => "combobox",
+        50004 => "edit",
+        50005 => "link",
+        50006 => "graphic",
+        50007 => "listitem",
+        50008 => "list",
+        50009 => "menu",
+        50010 => "menubar",
+        50011 => "menuitem",
+        50012 => "progressbar",
+        50013 => "radio",
+        50014 => "scrollbar",
+        50015 => "slider",
+        50016 => "spinbutton",
+        50017 => "statusbar",
+        50018 => "tab",
+        50019 => "tabitem",
+        50020 => "text",
+        50021 => "toolbar",
+        50022 => "tooltip",
+        50023 => "outline",
+        50024 => "outlineitem",
+        50025 => "custom",
+        50026 => "group",
+        50027 => "thumb",
+        50028 => "datagrid",
+        50029 => "dataitem",
+        50030 => "document",
+        50031 => "splitbutton",
+        50032 => "window",
+        50033 => "pane",
+        50034 => "header",
+        50035 => "headeritem",
+        50036 => "table",
+        50037 => "titlebar",
+        50038 => "separator",
+        50039 => "semanticzoom",
+        50040 => "appbar",
+        _ => "unknown",
+    }
+}
+
+unsafe fn uia_actions(element: &UiaElement) -> Option<Vec<String>> {
+    let mut actions = Vec::new();
+    if unsafe { element.has_pattern(UIA_INVOKE_PATTERN) } {
+        actions.push("invoke".to_string());
+    }
+    if unsafe { element.has_pattern(UIA_VALUE_PATTERN) } {
+        actions.push("set_value".to_string());
+    }
+    if unsafe { element.has_pattern(UIA_TOGGLE_PATTERN) } {
+        actions.push("toggle".to_string());
+    }
+    if unsafe { element.has_pattern(UIA_SELECTION_ITEM_PATTERN) } {
+        actions.push("select".to_string());
+    }
+    if unsafe { element.has_pattern(UIA_EXPAND_COLLAPSE_PATTERN) } {
+        actions.push("expand".to_string());
+    }
+    if actions.is_empty() {
+        None
+    } else {
+        Some(actions)
+    }
+}
+
+fn uia_walk(
+    hwnd: HWND,
+    query: &str,
+    max_elements: u32,
+    max_depth: u32,
+    timeout_ms: u32,
+    cancel: &AtomicBool,
+) -> Result<(Vec<ElementInfo>, bool, Option<&'static str>), DriverError> {
+    unsafe {
+        let uia = Uia::create().ok_or_else(|| {
+            rejected(
+                "ACCESSIBILITY_UNAVAILABLE",
+                "UI Automation is unavailable on this desktop",
+            )
+        })?;
+        let root = uia.element_from_handle(hwnd).ok_or_else(|| {
+            rejected(
+                "ACCESSIBILITY_UNAVAILABLE",
+                "the window did not expose a UI Automation element",
+            )
+        })?;
+        let walker = uia
+            .control_view_walker()
+            .or_else(|| uia.raw_view_walker())
+            .ok_or_else(|| {
+                rejected(
+                    "ACCESSIBILITY_UNAVAILABLE",
+                    "the UI Automation tree walker is unavailable",
+                )
+            })?;
+        let mut budget = WalkBudget::new(max_elements, max_depth, timeout_ms);
+        let mut elements: Vec<ElementInfo> = Vec::new();
+        let mut stack: Vec<(UiaElement, u32, Option<u64>)> = Vec::new();
+        if let Some(first) = walker.first_child(&root) {
+            stack.push((first, 1, None));
+        }
+        while let Some((element, depth, parent_index)) = stack.pop() {
+            if budget.exhausted(cancel) {
+                break;
+            }
+            if elements.len() as u32 >= budget.max_elements {
+                budget.stop("max_elements");
+                break;
+            }
+            budget.visited += 1;
+            let role = uia_role(element.control_type().unwrap_or(0));
+            let label = element.name().filter(|text| !text.is_empty());
+            let automation_id = element.automation_id().filter(|text| !text.is_empty());
+            let is_password = element.is_password().unwrap_or(false);
+            let value = if is_password {
+                None
+            } else {
+                element.value().filter(|text| !text.is_empty())
+            };
+            let enabled = element.is_enabled();
+            let frame = element.bounding_rectangle();
+            let actions = uia_actions(&element);
+            let include = matches_query(query, role, label.as_deref(), automation_id.as_deref());
+            let mut index = None;
+            if include {
+                let element_index = elements.len() as u64;
+                index = Some(element_index);
+                elements.push(ElementInfo {
+                    role: role.to_string(),
+                    depth,
+                    automation_id,
+                    label,
+                    value,
+                    enabled,
+                    selected: None,
+                    is_password: if is_password { Some(true) } else { None },
+                    actions,
+                    parent_index,
+                    frame,
+                });
+            }
+            if let Some(sibling) = walker.next_sibling(&element) {
+                stack.push((sibling, depth, parent_index));
+            }
+            if depth < budget.max_depth {
+                if let Some(child) = walker.first_child(&element) {
+                    stack.push((child, depth + 1, index.or(parent_index)));
+                }
+            } else if walker.first_child(&element).is_some() {
+                budget.stop("max_depth");
+            }
+        }
+        if cancel.load(Ordering::SeqCst) {
+            return Err(DriverError::cancelled());
+        }
+        Ok((elements, budget.truncated, budget.truncation_reason))
+    }
+}
+
+fn uia_invoke_at_point(hwnd: HWND, screen_x: i32, screen_y: i32) -> bool {
+    unsafe {
+        let Some(uia) = Uia::create() else {
+            return false;
+        };
+        let Some(element) = uia.element_from_point(screen_x, screen_y) else {
+            return false;
+        };
+        let expected_pid = window_pid(hwnd);
+        if element.process_id().and_then(|pid| u32::try_from(pid).ok()) != Some(expected_pid) {
+            return false;
+        }
+        if element.is_offscreen().unwrap_or(false) {
+            return false;
+        }
+        let Some(pattern) = element.pattern::<IUIAutomationInvokePatternVtbl>(
+            UIA_INVOKE_PATTERN,
+            &IID_IUIAUTOMATION_INVOKE_PATTERN,
+        ) else {
+            return false;
+        };
+        pattern.invoke()
+    }
+}
+
+unsafe fn uia_element_for_value(
+    uia: &Uia,
+    hwnd: HWND,
+    pid: u32,
+    x: i32,
+    y: i32,
+) -> Option<UiaElement> {
+    unsafe {
+        if let Some(element) = uia.element_from_point(x, y) {
+            let same_process = element
+                .process_id()
+                .and_then(|value| u32::try_from(value).ok())
+                == Some(pid);
+            if same_process
+                && !element.is_offscreen().unwrap_or(false)
+                && element.has_pattern(UIA_VALUE_PATTERN)
+            {
+                return Some(element);
+            }
+        }
+        let root = uia.element_from_handle(hwnd)?;
+        let walker = uia
+            .control_view_walker()
+            .or_else(|| uia.raw_view_walker())?;
+        let mut stack: Vec<UiaElement> = Vec::new();
+        if let Some(first) = walker.first_child(&root) {
+            stack.push(first);
+        }
+        let mut best: Option<(i64, UiaElement)> = None;
+        let mut visited = 0u32;
+        while let Some(element) = stack.pop() {
+            if visited >= UIA_MAX_SET_VALUE_ELEMENTS {
+                break;
+            }
+            visited += 1;
+            let sibling = walker.next_sibling(&element);
+            let child = walker.first_child(&element);
+            if let Some((left, top, width, height)) = element.bounding_rectangle() {
+                let contains = f64::from(x) >= left
+                    && f64::from(x) < left + width
+                    && f64::from(y) >= top
+                    && f64::from(y) < top + height;
+                if contains && element.has_pattern(UIA_VALUE_PATTERN) {
+                    let area = (width * height) as i64;
+                    if best.as_ref().is_none_or(|(best_area, _)| area < *best_area) {
+                        best = Some((area, element));
+                    }
+                }
+            }
+            if let Some(sibling) = sibling {
+                stack.push(sibling);
+            }
+            if let Some(child) = child {
+                stack.push(child);
+            }
+        }
+        best.map(|(_, element)| element)
+    }
+}
+
+fn uia_set_value(target: &SetValueTarget) -> Result<Value, DriverError> {
+    let hwnd = target.window_id as usize as HWND;
+    unsafe {
+        if IsWindow(hwnd) == 0 {
+            return Err(rejected(
+                "WINDOW_NOT_FOUND",
+                "no window with that id is open",
+            ));
+        }
+    }
+    let pid = window_pid(hwnd);
+    if let Some(expected) = target.pid {
+        if pid != expected {
+            return Err(rejected(
+                "WINDOW_NOT_FOUND",
+                "the window does not belong to the requested process",
+            ));
+        }
+    }
+    let x = target.x.round() as i32;
+    let y = target.y.round() as i32;
+    unsafe {
+        let uia = Uia::create().ok_or_else(|| {
+            rejected(
+                "ACCESSIBILITY_UNAVAILABLE",
+                "UI Automation is unavailable on this desktop",
+            )
+        })?;
+        let element = uia_element_for_value(&uia, hwnd, pid, x, y).ok_or_else(|| {
+            rejected(
+                "VALUE_PATTERN_UNAVAILABLE",
+                "the referenced control does not expose a Value pattern",
+            )
+        })?;
+        let pattern = element
+            .pattern::<IUIAutomationValuePatternVtbl>(
+                UIA_VALUE_PATTERN,
+                &IID_IUIAUTOMATION_VALUE_PATTERN,
+            )
+            .ok_or_else(|| {
+                rejected(
+                    "VALUE_PATTERN_UNAVAILABLE",
+                    "the referenced control does not expose a Value pattern",
+                )
+            })?;
+        if pattern.is_read_only().unwrap_or(false) {
+            return Err(rejected(
+                "VALUE_READONLY",
+                "the referenced control is read-only",
+            ));
+        }
+        if !pattern.set_value(&target.text) {
+            return Err(rejected(
+                "VALUE_FAILED",
+                "the control rejected the new value",
+            ));
+        }
+    }
+    Ok(json!({
+        "effect": "confirmed",
+        "route": "uia_value",
+        "chars": target.text.chars().count(),
+    }))
+}
+
+fn ensure_background_point_visible(
+    hwnd: HWND,
+    screen_x: i32,
+    screen_y: i32,
+) -> Result<(), DriverError> {
+    let point_window = unsafe {
+        WindowFromPoint(POINT {
+            x: screen_x,
+            y: screen_y,
+        })
+    };
+    if point_window.is_null() {
+        return Err(rejected(
+            "BACKGROUND_UNAVAILABLE",
+            "no window is visible at the requested point; no input was sent",
+        ));
+    }
+    let target_root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    let point_root = unsafe { GetAncestor(point_window, GA_ROOT) };
+    let target_root = if target_root.is_null() {
+        hwnd
+    } else {
+        target_root
+    };
+    let point_root = if point_root.is_null() {
+        point_window
+    } else {
+        point_root
+    };
+    if point_root != target_root {
+        return Err(rejected(
+            "BACKGROUND_OCCLUDED",
+            "another window covers the requested point; no input was sent",
+        ));
+    }
+    Ok(())
+}
+
+fn background_point(hwnd: HWND, x: f64, y: f64) -> Result<(i32, i32), DriverError> {
+    let (wx, wy, ww, wh) = window_rect(hwnd)
+        .ok_or_else(|| rejected("WINDOW_NOT_FOUND", "the window has no drawable area"))?;
+    let local_x = x.round() as i32;
+    let local_y = y.round() as i32;
+    if local_x < 0 || local_y < 0 || local_x >= ww || local_y >= wh {
+        return Err(rejected(
+            "INVALID_ARGUMENT",
+            "background point is outside the window",
+        ));
+    }
+    let screen_x = wx + local_x;
+    let screen_y = wy + local_y;
+    ensure_background_point_visible(hwnd, screen_x, screen_y)?;
+    Ok((screen_x, screen_y))
+}
+
+// ---------------------------------------------------------------------------
 // OS action implementations behind the six Platform primitives
 // ---------------------------------------------------------------------------
 
@@ -1717,7 +2483,9 @@ impl WindowsPlatform {
         let mut elements_complete = true;
         if query.include_accessibility_tree {
             let filter = query.query.as_deref().unwrap_or("");
-            match msaa_walk(
+            let mut uia_failure: Option<&'static str> = None;
+            let mut uia_result: Option<(Vec<ElementInfo>, bool, Option<&'static str>)> = None;
+            match uia_walk(
                 hwnd,
                 filter,
                 query.max_elements,
@@ -1726,7 +2494,53 @@ impl WindowsPlatform {
                 cancel,
             ) {
                 Ok((found, walk_truncated, reason)) => {
-                    if found.is_empty() && filter.is_empty() {
+                    if !found.is_empty() || !filter.is_empty() {
+                        uia_result = Some((found, walk_truncated, reason));
+                    } else {
+                        uia_failure = Some("uia_empty");
+                    }
+                }
+                Err(_) => {
+                    uia_failure = Some("uia_unavailable");
+                }
+            }
+            if let Some((found, walk_truncated, reason)) = uia_result {
+                elements = found;
+                truncated = walk_truncated;
+                truncation_reason = reason.map(str::to_string);
+            } else {
+                match msaa_walk(
+                    hwnd,
+                    filter,
+                    query.max_elements,
+                    query.max_depth,
+                    query.timeout_ms,
+                    cancel,
+                ) {
+                    Ok((found, walk_truncated, reason)) => {
+                        if found.is_empty() && filter.is_empty() {
+                            let (fallback, fallback_truncated) =
+                                child_window_walk(hwnd, filter, query.max_elements);
+                            elements = fallback;
+                            truncated = fallback_truncated;
+                            truncation_reason = if fallback_truncated {
+                                Some("max_elements".to_string())
+                            } else {
+                                None
+                            };
+                            degraded = true;
+                            degraded_reason = Some(uia_failure.unwrap_or("msaa_empty").to_string());
+                        } else {
+                            elements = found;
+                            truncated = walk_truncated;
+                            truncation_reason = reason.map(str::to_string);
+                            if let Some(reason) = uia_failure {
+                                degraded = true;
+                                degraded_reason = Some(reason.to_string());
+                            }
+                        }
+                    }
+                    Err(_) => {
                         let (fallback, fallback_truncated) =
                             child_window_walk(hwnd, filter, query.max_elements);
                         elements = fallback;
@@ -1737,25 +2551,9 @@ impl WindowsPlatform {
                             None
                         };
                         degraded = true;
-                        degraded_reason = Some("msaa_empty".to_string());
-                    } else {
-                        elements = found;
-                        truncated = walk_truncated;
-                        truncation_reason = reason.map(str::to_string);
+                        degraded_reason =
+                            Some(uia_failure.unwrap_or("msaa_unavailable").to_string());
                     }
-                }
-                Err(_) => {
-                    let (fallback, fallback_truncated) =
-                        child_window_walk(hwnd, filter, query.max_elements);
-                    elements = fallback;
-                    truncated = fallback_truncated;
-                    truncation_reason = if fallback_truncated {
-                        Some("max_elements".to_string())
-                    } else {
-                        None
-                    };
-                    degraded = true;
-                    degraded_reason = Some("msaa_unavailable".to_string());
                 }
             }
             if truncated {
@@ -1981,8 +2779,32 @@ impl WindowsPlatform {
                     "desktop clicks require foreground delivery",
                 ));
             };
-            let (wx, wy, _, _) = window_rect(hwnd)
-                .ok_or_else(|| rejected("WINDOW_NOT_FOUND", "the window has no drawable area"))?;
+            let (local_x, local_y) = if request.from_element {
+                let (wx, wy, _, _) = window_rect(hwnd).ok_or_else(|| {
+                    rejected("WINDOW_NOT_FOUND", "the window has no drawable area")
+                })?;
+                (x - f64::from(wx), y - f64::from(wy))
+            } else {
+                (x, y)
+            };
+            let (screen_x, screen_y) = background_point(hwnd, local_x, local_y)?;
+            if request.button == Button::Left
+                && request.count == 1
+                && uia_invoke_at_point(hwnd, screen_x, screen_y)
+            {
+                return Ok(json!({
+                    "effect": "confirmed",
+                    "route": "uia_invoke",
+                    "button": request.button.name(),
+                    "count": request.count,
+                }));
+            }
+            if request.from_element {
+                return Err(rejected(
+                    "BACKGROUND_UNAVAILABLE",
+                    "the referenced control does not expose an Invoke pattern; retry with delivery_mode foreground",
+                ));
+            }
             let mut origin = POINT { x: 0, y: 0 };
             unsafe {
                 if ClientToScreen(hwnd, &mut origin) == 0 {
@@ -1992,8 +2814,8 @@ impl WindowsPlatform {
                     ));
                 }
             }
-            let client_x = x.round() as i32 - (origin.x - wx);
-            let client_y = y.round() as i32 - (origin.y - wy);
+            let client_x = screen_x - origin.x;
+            let client_y = screen_y - origin.y;
             let (down, up, keys) = match request.button {
                 Button::Left => (WM_LBUTTONDOWN, WM_LBUTTONUP, MK_LBUTTON),
                 Button::Right => (WM_RBUTTONDOWN, WM_RBUTTONUP, MK_RBUTTON),
@@ -2017,7 +2839,11 @@ impl WindowsPlatform {
                 "count": request.count,
             }));
         }
-        let (desktop_x, desktop_y) = desktop_point_for(&request.target, x, y)?;
+        let (desktop_x, desktop_y) = if request.from_element {
+            (x.round() as i32, y.round() as i32)
+        } else {
+            desktop_point_for(&request.target, x, y)?
+        };
         ensure_point_on_desktop(desktop_x, desktop_y)?;
         let window_click = matches!(request.target, Target::Window { .. });
         if window_click && win_plan::cursor_clip_excludes_point(cursor_clip(), desktop_x, desktop_y)
@@ -2067,6 +2893,9 @@ impl WindowsPlatform {
                     "desktop drags require foreground delivery",
                 ));
             };
+            if let Some(start) = request.points.first() {
+                background_point(hwnd, start.x, start.y)?;
+            }
             return background_drag(hwnd, request);
         }
         let mut points = Vec::with_capacity(request.points.len());
@@ -2196,10 +3025,7 @@ impl WindowsPlatform {
                     "desktop scrolls require foreground delivery",
                 ));
             };
-            let (wx, wy, _, _) = window_rect(hwnd)
-                .ok_or_else(|| rejected("WINDOW_NOT_FOUND", "the window has no drawable area"))?;
-            let screen_x = wx + request.x.round() as i32;
-            let screen_y = wy + request.y.round() as i32;
+            let (screen_x, screen_y) = background_point(hwnd, request.x, request.y)?;
             let lparam = (((screen_y & 0xFFFF) as u32) << 16) | ((screen_x & 0xFFFF) as u32);
             if vertical != 0 {
                 let delta =
@@ -2423,6 +3249,7 @@ impl Platform for WindowsPlatform {
             InputBatch::PressKey(request) => self.press_key(request),
             InputBatch::Hotkey(request) => self.hotkey(request),
             InputBatch::InvokeMenu(request) => self.invoke_menu(request),
+            InputBatch::SetValue(target) => uia_set_value(target),
         }
     }
 

@@ -1439,7 +1439,11 @@ fn click_impl(request: &ClickRequest) -> Result<Value, DriverError> {
         ));
     }
     ensure_accessibility()?;
-    let (desktop_x, desktop_y) = desktop_point_for(&request.target, x, y)?;
+    let (desktop_x, desktop_y) = if request.from_element {
+        (x.round() as i32, y.round() as i32)
+    } else {
+        desktop_point_for(&request.target, x, y)?
+    };
     ensure_point_on_desktop(desktop_x, desktop_y)?;
     let source = input_source()?;
     move_pointer(&source, desktop_x, desktop_y)?;
@@ -2522,6 +2526,7 @@ impl Platform for MacosPlatform {
             InputBatch::Drag(request) => self.drag(request, cancel),
             InputBatch::Scroll(request) => self.scroll(request),
             InputBatch::TypeText(request) => self.type_text(request, cancel),
+            InputBatch::SetValue(_) => Err(DriverError::unsupported()),
             InputBatch::PressKey(request) => self.press_key(request),
             InputBatch::Hotkey(request) => self.hotkey(request),
             InputBatch::InvokeMenu(request) => self.invoke_menu(request),
@@ -2594,6 +2599,7 @@ mod tests {
             count: 1,
             session: None,
             coordinate_space: None,
+            from_element: false,
         };
         let error = expect_err(platform.click(&click));
         assert_eq!(error.code, "BACKGROUND_UNAVAILABLE");
@@ -2690,6 +2696,7 @@ mod tests {
             count: 1,
             session: None,
             coordinate_space: None,
+            from_element: false,
         };
         let error = expect_err(platform.click(&click));
         assert_eq!(error.code, "ACCESSIBILITY_PERMISSION_DENIED");

@@ -640,6 +640,7 @@ impl Platform for LinuxPlatform {
             InputBatch::Drag(request) => self.drag(request, cancel),
             InputBatch::Scroll(request) => self.scroll(request),
             InputBatch::TypeText(request) => self.type_text(request, cancel),
+            InputBatch::SetValue(_) => Err(DriverError::unsupported()),
             InputBatch::PressKey(request) => self.press_key(request),
             InputBatch::Hotkey(request) => self.hotkey(request),
             InputBatch::InvokeMenu(request) => self.invoke_menu(request),

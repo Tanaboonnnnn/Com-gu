@@ -1,6 +1,6 @@
 [package]
 name = "comgu-mcp-server"
-version = "5.0.6"
+version = "5.0.7"
 edition = "2024"
 rust-version = "1.85"
 publish = false

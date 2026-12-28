@@ -140,12 +140,19 @@ Screenshot details:
 
 Accessibility walk (`get_window_state`):
 
-- Windows uses a bounded MSAA (`IAccessible`) walk with `max_elements`,
-  `max_depth` and a wall-clock `timeout_ms` budget; a walk that hits a budget
-  returns a partial tree flagged `truncated` with `truncation_reason`
-  (`max_elements`, `max_depth`, `timeout`, `budget`). When MSAA is unavailable
-  or empty, a bounded child-window enumeration provides elements and the
-  result is flagged `degraded` (`msaa_unavailable` / `msaa_empty`).
+- Windows uses a bounded UI Automation (`IUIAutomation`) walk first, with
+  `max_elements`, `max_depth` and a wall-clock `timeout_ms` budget; a walk
+  that hits a budget returns a partial tree flagged `truncated` with
+  `truncation_reason` (`max_elements`, `max_depth`, `timeout`, `budget`).
+  Roles come from `ControlType` (`button`, `edit`, `checkbox`, `tabitem`,
+  ...), `automation_id` from `AutomationId`, `value` from the `Value`
+  pattern (never for password fields), and `actions` from the supported
+  patterns (`invoke`, `set_value`, `toggle`, `select`, `expand`). When UIA is
+  unavailable or empty, a bounded MSAA (`IAccessible`) walk is tried next,
+  and when that is unavailable or empty a bounded child-window enumeration
+  provides elements; the result is flagged `degraded` with
+  `degraded_reason` `uia_unavailable` / `uia_empty` / `msaa_unavailable` /
+  `msaa_empty`.
 - macOS uses a bounded `AXUIElement` walk from the exact `AXWindow` (mapped to
   its `CGWindowID` through `_AXUIElementGetWindow`) with the same budgets and
   reasons. Roles are normalized (`AXButton` → `button`, `AXTextField` →
@@ -160,14 +167,21 @@ Accessibility walk (`get_window_state`):
   cancellation, which fail the call).
 - `element_token` is `s<snapshot:08x>:<index>` and is valid for the last 16
   snapshots. `click` with `element_token` resolves the stored element frame
-  center and clicks there in the foreground; unknown/expired tokens return
-  `STALE_ELEMENT_TOKEN` (`applied:false`).
+  center (desktop coordinates) and clicks there; unknown/expired tokens
+  return `STALE_ELEMENT_TOKEN` (`applied:false`). With
+  `delivery_mode:"background"` the click uses UIA `Invoke` at that point when
+  the control exposes an Invoke pattern (route `uia_invoke`); otherwise on
+  Windows it is refused with `BACKGROUND_UNAVAILABLE` (`applied:false`) so the
+  caller can retry with `delivery_mode:"foreground"`, while on X11 the click
+  is posted to the child window at that point (route `send_event`). `set_value`
+  resolves the same token and writes through the UIA `Value` pattern.
 
 ### `control`
 
 | `action` | Payload | Result |
 | --- | --- | --- |
 | `click` | `x`,`y` or `element_token`; `target?`; `delivery_mode?` (`foreground` default, `background`); `button?` (`left` default, `right`, `middle`); `count?` (1–3); `coordinate_space?` | `{effect, route, button, count, cursor?, foreground?}` |
+| `set_value` | `element_token`, `text` (≤20,000 chars), `session?` | `{effect:"confirmed", route:"uia_value", chars}` (Windows UIA `Value` pattern; `VALUE_PATTERN_UNAVAILABLE`, `VALUE_READONLY`, `VALUE_FAILED` on refusal; `UNSUPPORTED_PLATFORM` on Linux/macOS) |
 | `double_click` | same as `click` without `count` (count fixed to 2) | same |
 | `move` / `move_cursor` | `x`, `y`, `target?`, `coordinate_space?` | `{effect, route:"sendinput", cursor}` |
 | `drag` | `from_x`,`from_y`,`to_x`,`to_y` or `path:[{x,y}...]` (2–64 points); `duration_ms?` (0–10000); `steps?` (1–200, default 12); `button?`; `modifier?` (≤4 of ctrl/alt/shift/win); `target?`; `delivery_mode?`; `coordinate_space?` | `{effect, route, button, cursor?}` |
@@ -211,12 +225,20 @@ Coordinates and delivery:
   modifier flags for `press_key`/`hotkey`. Chords hold keys for 35 ms before
   release on both platforms; drags pace steps (12 ms default, or
   `duration_ms / steps`).
-- Background delivery is available for window targets only on Windows:
-  `click`, `scroll` and `drag` post `WM_*` messages to the window without
-  moving the pointer or focus. On macOS there is no public per-window
-  injection, so every `background` request is refused with
-  `BACKGROUND_UNAVAILABLE` (`applied:false`); desktop targets refuse it on
-  both platforms.
+- Background delivery is available for window targets only on Windows and
+  X11. On Windows, `click`, `scroll` and `drag` first verify that the target
+  point is not covered by another top-level window (`WindowFromPoint` +
+  `GetAncestor`): a covered point is refused with `BACKGROUND_OCCLUDED` and a
+  point with no visible window with `BACKGROUND_UNAVAILABLE`
+  (`applied:false`). A single left background click tries UIA `Invoke` at the
+  point (route `uia_invoke`, works for WPF/WinUI/Chromium controls without
+  moving the pointer or focus); coordinate clicks otherwise post `WM_*`
+  messages to the window (route `post_message`), while element-token clicks
+  are refused with `BACKGROUND_UNAVAILABLE` so the caller can retry
+  foreground. Background scroll and drag post `WM_*` messages. On macOS there
+  is no public per-window injection, so every
+  `background` request is refused with `BACKGROUND_UNAVAILABLE`
+  (`applied:false`); desktop targets refuse it on both platforms.
 - `focus_window` uses `SetForegroundWindow` with the v4 fallback
   (`AttachThreadInput` to the foreground thread, restore if minimized, and an
   ALT tap retry), then confirms the foreground change within 250 ms on
@@ -257,7 +279,7 @@ Coordinates and delivery:
 
 | Platform | Status |
 | --- | --- |
-| Windows x64 | Complete: GDI/PrintWindow capture, SendInput, clipboard, EnumWindows, Toolhelp process list, MSAA walk + child-window fallback, Win32 menus, SetWindowPos, sessions, snapshots. |
+| Windows x64 | Complete: GDI/PrintWindow capture, SendInput, clipboard, EnumWindows, Toolhelp process list, UIA walk with MSAA + child-window fallback, UIA Invoke background clicks and UIA Value `set_value`, Win32 menus, SetWindowPos, sessions, snapshots. |
 | Linux x64 | X11 backend complete (`x11rb`, pure safe Rust): root/window `GetImage` capture converted from the server's visual masks, EWMH `_NET_CLIENT_LIST_STACKING`/`_NET_CLIENT_LIST`/`_NET_WM_PID`/`_NET_WM_STATE`/`_NET_ACTIVE_WINDOW` window discovery and geometry, XTEST input with automatic Shift detection and spare-keycode Unicode typing, background `XSendEvent` click/scroll/drag for window targets, EWMH focus (`_NET_ACTIVE_WINDOW` + raise + readback) and `_NET_MOVERESIZE_WINDOW` frame changes with `ConfigureWindow` fallback, owned `CLIPBOARD` selection (`UTF8_STRING`/`STRING`/`TARGETS`, INCR both ways), `/proc` app list, bounded AT-SPI2 accessibility walk with child-window fallback, AT-SPI2 menu-path actions. Wayland portal backend (`zbus`, pure Rust, session D-Bus): capture through `org.freedesktop.portal.Screenshot` (explicit portal consent; PNG file read once and removed), input through a `RemoteDesktop` session combined with a `ScreenCast` source selection (explicit user grant; absolute pointer coordinates in the granted stream's logical size). Wayland window enumeration/targeting, cursor position and clipboard fail closed; ScreenCast PipeWire frame consumption is not included (capture uses the Screenshot portal). |
 | macOS arm64 | Implemented in `platform/macos.rs`: AX window listing (with the `CGWindowID` bridge) and bounded AX tree walk, ScreenCaptureKit display/window capture, CGEvent input, CGDisplay screen geometry, NSPasteboard clipboard, `NSWorkspace` app listing, AX focus/menu/frame control. TCC gates fail closed (`ACCESSIBILITY_PERMISSION_DENIED`, `SCREEN_RECORDING_PERMISSION_DENIED`) without prompting. Compiles with `--locked` and passes the non-GUI tests on the hosted macOS arm64 runner; live GUI/TCC behavior on a signed Mac is NOT_RUN. |
 
@@ -493,8 +515,12 @@ cargo test --manifest-path native/Cargo.toml --locked -p comgu-cua-driver
   child-window fallback are covered by unit tests and the Xvfb test.
 - Real X11 capture/input against a physical desktop and multi-monitor RandR
   layouts (Xvfb single-screen only).
-- Real UIA (as opposed to MSAA) tree walking, DPI-scaled multi-monitor
-  coordinate edge cases, elevated (UIPI) windows, and OS permission prompts.
+- Live UIA walks, `Invoke` background clicks and `Value` writes against real
+  Windows applications (the Windows target is compile-checked and clippy-clean
+  on the Linux CI runner; the Windows GUI fixture exercises only the
+  child-window fallback and posted background clicks), DPI-scaled
+  multi-monitor coordinate edge cases, elevated (UIPI) windows, and OS
+  permission prompts.
 - macOS multi-display capture, native menu invocation against a live app,
   window-only capture of occluded/minimized windows, and scroll-direction
   verification against a real application.

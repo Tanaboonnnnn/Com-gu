@@ -31,15 +31,15 @@ use serde_json::{Value, json};
 use crate::geometry::CaptureGeometry;
 use crate::payload::{
     self, Action, ClickPosition, ClickRequest, ClipboardReadRequest, ClipboardWriteRequest,
-    CoordinateSpace, DEFAULT_MAX_WIDTH, DeliveryMode, DragRequest, FocusWindowRequest,
-    GetDesktopStateRequest, GetWindowStateRequest, HotkeyRequest, InvokeMenuRequest,
-    ListWindowsRequest, MAX_CLIPBOARD_READ_CHARS, MoveCursorRequest, PressKeyRequest,
-    ScreenshotRequest, ScrollRequest, SetWindowFrameRequest, Target, TypeTextRequest, WaitRequest,
+    CoordinateSpace, DEFAULT_MAX_WIDTH, DragRequest, FocusWindowRequest, GetDesktopStateRequest,
+    GetWindowStateRequest, HotkeyRequest, InvokeMenuRequest, ListWindowsRequest,
+    MAX_CLIPBOARD_READ_CHARS, MoveCursorRequest, PressKeyRequest, ScreenshotRequest, ScrollRequest,
+    SetValueRequest, SetWindowFrameRequest, Target, TypeTextRequest, WaitRequest,
 };
 use crate::platform::{
     CaptureRequest, CaptureResponse, ClipboardRequest, ClipboardResponse, ElementInfo,
-    FrameRequest, InputBatch, Platform, RawCapture, WindowStateQuery, WindowsRequest,
-    WindowsResponse,
+    FrameRequest, InputBatch, Platform, RawCapture, SetValueTarget, WindowStateQuery,
+    WindowsRequest, WindowsResponse,
 };
 use crate::{DriverError, JobOutcome, MAX_CAPTURE_BASE64, base64_encode, encode_png, scale_rgba};
 
@@ -246,6 +246,14 @@ struct Snapshot {
     frames: Vec<Option<(f64, f64, f64, f64)>>,
 }
 
+#[derive(Debug)]
+struct ResolvedElement {
+    window_id: u64,
+    pid: Option<u32>,
+    x: f64,
+    y: f64,
+}
+
 #[derive(Default)]
 struct SnapshotStore {
     snapshots: VecDeque<Snapshot>,
@@ -281,7 +289,7 @@ impl SnapshotStore {
         (snapshot_id, tokens)
     }
 
-    fn resolve(&self, token: &str) -> Result<(u64, Option<u32>, f64, f64), DriverError> {
+    fn resolve(&self, token: &str) -> Result<ResolvedElement, DriverError> {
         let stale = || {
             DriverError::rejected(
                 "STALE_ELEMENT_TOKEN",
@@ -303,12 +311,12 @@ impl SnapshotStore {
             .copied()
             .flatten()
             .ok_or_else(stale)?;
-        Ok((
-            snapshot.window_id,
-            snapshot.pid,
-            frame.0 + frame.2 / 2.0,
-            frame.1 + frame.3 / 2.0,
-        ))
+        Ok(ResolvedElement {
+            window_id: snapshot.window_id,
+            pid: snapshot.pid,
+            x: frame.0 + frame.2 / 2.0,
+            y: frame.1 + frame.3 / 2.0,
+        })
     }
 }
 
@@ -438,6 +446,7 @@ impl Ops {
             Action::Drag(request) => self.drag(request, cancel),
             Action::Scroll(request) => self.scroll(request, cancel),
             Action::TypeText(request) => self.type_text(request, cancel),
+            Action::SetValue(request) => self.set_value(request, cancel),
             Action::PressKey(request) => self.press_key(request, cancel),
             Action::Hotkey(request) => self.hotkey(request, cancel),
             Action::FocusWindow(request) => self.focus_window(request),
@@ -856,14 +865,20 @@ impl Ops {
             }
         }
         if let ClickPosition::ElementToken(token) = &request.position {
-            let (window_id, pid, x, y) = self
+            let element = self
                 .snapshots
                 .lock()
                 .map_err(|_| DriverError::rejected("INTERNAL", "snapshot state is unavailable"))?
                 .resolve(token)?;
-            request.target = Target::Window { window_id, pid };
-            request.position = ClickPosition::Point { x, y };
-            request.delivery_mode = DeliveryMode::Foreground;
+            request.target = Target::Window {
+                window_id: element.window_id,
+                pid: element.pid,
+            };
+            request.position = ClickPosition::Point {
+                x: element.x,
+                y: element.y,
+            };
+            request.from_element = true;
         }
         self.platform.input(&InputBatch::Click(request), cancel)
     }
@@ -910,6 +925,28 @@ impl Ops {
         cancel: &AtomicBool,
     ) -> Result<Value, DriverError> {
         self.platform.input(&InputBatch::TypeText(request), cancel)
+    }
+
+    fn set_value(
+        &self,
+        request: SetValueRequest,
+        cancel: &AtomicBool,
+    ) -> Result<Value, DriverError> {
+        let element = self
+            .snapshots
+            .lock()
+            .map_err(|_| DriverError::rejected("INTERNAL", "snapshot state is unavailable"))?
+            .resolve(&request.element_token)?;
+        self.platform.input(
+            &InputBatch::SetValue(SetValueTarget {
+                window_id: element.window_id,
+                pid: element.pid,
+                x: element.x,
+                y: element.y,
+                text: request.text,
+            }),
+            cancel,
+        )
     }
 
     fn press_key(
@@ -985,6 +1022,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::payload::DeliveryMode;
     use crate::platform::{AppInfo, CursorPosition, DesktopState, ScreenSize, WindowState};
 
     #[derive(Default)]
@@ -1151,6 +1189,7 @@ mod tests {
                 InputBatch::Drag(_) => "input:drag",
                 InputBatch::Scroll(_) => "input:scroll",
                 InputBatch::TypeText(_) => "input:type_text",
+                InputBatch::SetValue(_) => "input:set_value",
                 InputBatch::PressKey(_) => "input:press_key",
                 InputBatch::Hotkey(_) => "input:hotkey",
                 InputBatch::InvokeMenu(_) => "input:invoke_menu",
@@ -1278,6 +1317,27 @@ mod tests {
         let outcome = ops.execute("control", json!({"action": "wait", "ms": 0}), &cancel);
         assert!(outcome.ok);
         assert!(state.calls.lock().unwrap().is_empty());
+
+        *state.window_state.lock().unwrap() = Some(window_state_with_element());
+        let observed = ops.execute(
+            "observe",
+            json!({"action": "get_window_state", "window_id": 9, "include_screenshot": false}),
+            &cancel,
+        );
+        assert!(observed.ok);
+        let _ = std::mem::take(&mut *state.calls.lock().unwrap());
+        let token = observed.payload.unwrap()["elements"][0]["element_token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let outcome = ops.execute(
+            "control",
+            json!({"action": "set_value", "element_token": token, "text": "hello"}),
+            &cancel,
+        );
+        assert!(outcome.ok);
+        let calls = std::mem::take(&mut *state.calls.lock().unwrap());
+        assert_eq!(calls, vec!["input:set_value".to_string()]);
     }
 
     #[test]
@@ -1338,6 +1398,71 @@ mod tests {
             }
             other => panic!("unexpected input batch: {other:?}"),
         }
+    }
+
+    #[test]
+    fn ops_resolves_background_element_clicks_and_set_value() {
+        let (platform, state) = FakePlatform::new();
+        let ops = Ops::new(Box::new(platform));
+        let cancel = AtomicBool::new(false);
+
+        *state.window_state.lock().unwrap() = Some(window_state_with_element());
+        let observed = ops.execute(
+            "observe",
+            json!({"action": "get_window_state", "window_id": 9, "include_screenshot": false}),
+            &cancel,
+        );
+        assert!(observed.ok);
+        let token = observed.payload.unwrap()["elements"][0]["element_token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let outcome = ops.execute(
+            "control",
+            json!({"action": "click", "element_token": token, "delivery_mode": "background"}),
+            &cancel,
+        );
+        assert!(outcome.ok);
+        match state.last_input.lock().unwrap().clone().unwrap() {
+            InputBatch::Click(request) => {
+                assert_eq!(
+                    request.target,
+                    Target::Window {
+                        window_id: 9,
+                        pid: Some(7)
+                    }
+                );
+                assert_eq!(request.position, ClickPosition::Point { x: 25.0, y: 40.0 });
+                assert_eq!(request.delivery_mode, DeliveryMode::Background);
+                assert!(request.from_element);
+            }
+            other => panic!("unexpected input batch: {other:?}"),
+        }
+
+        let outcome = ops.execute(
+            "control",
+            json!({"action": "set_value", "element_token": token, "text": "hello"}),
+            &cancel,
+        );
+        assert!(outcome.ok);
+        match state.last_input.lock().unwrap().clone().unwrap() {
+            InputBatch::SetValue(target) => {
+                assert_eq!(target.window_id, 9);
+                assert_eq!(target.pid, Some(7));
+                assert_eq!((target.x, target.y), (25.0, 40.0));
+                assert_eq!(target.text, "hello");
+            }
+            other => panic!("unexpected input batch: {other:?}"),
+        }
+
+        let stale = ops.execute(
+            "control",
+            json!({"action": "set_value", "element_token": "s00000001:99", "text": "x"}),
+            &cancel,
+        );
+        assert!(!stale.ok);
+        assert_eq!(stale.code.as_deref(), Some("STALE_ELEMENT_TOKEN"));
     }
 
     #[test]
@@ -1557,9 +1682,9 @@ mod tests {
         let (snapshot_id, tokens) = store.store(7, Some(9), &elements);
         assert_eq!(snapshot_id, "s00000001");
         assert_eq!(tokens, vec!["s00000001:0".to_string()]);
-        let (window_id, pid, x, y) = store.resolve("s00000001:0").unwrap();
-        assert_eq!((window_id, pid), (7, Some(9)));
-        assert_eq!((x, y), (25.0, 40.0));
+        let resolved = store.resolve("s00000001:0").unwrap();
+        assert_eq!((resolved.window_id, resolved.pid), (7, Some(9)));
+        assert_eq!((resolved.x, resolved.y), (25.0, 40.0));
         assert_eq!(
             store.resolve("s00000001:1").unwrap_err().code,
             "STALE_ELEMENT_TOKEN"

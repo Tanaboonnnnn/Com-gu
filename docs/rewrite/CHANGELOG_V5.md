@@ -1,5 +1,11 @@
 # ComGu 5 (native) changelog
 
+## [5.0.7]
+- Windows CUA driver walks UI Automation first (roles, names, automation ids, values and `invoke`/`set_value`/`toggle`/`select`/`expand` actions) with MSAA and child-window fallbacks and `uia_unavailable`/`uia_empty` degraded reasons.
+- Background clicks on Windows check occlusion (`BACKGROUND_OCCLUDED`/`BACKGROUND_UNAVAILABLE`), use UIA `Invoke` at the point when available (`uia_invoke`) and otherwise post `WM_*` messages; background scroll and drag check occlusion too.
+- Add `set_value` (UIA `Value` pattern, route `uia_value`) to the driver and wire Core `set_value` to it; Core `click_ref` is background-first with a foreground fallback on `BACKGROUND_UNAVAILABLE`/`BACKGROUND_OCCLUDED`.
+- Fix element-token click coordinates on Windows, X11 and macOS to use the element's desktop coordinates instead of adding the window origin twice.
+
 ## [5.0.6]
 - Windows `exec_command` reuses one stable per-profile capability SID and grants each approved root once instead of propagating and revoking ACLs per session; core shutdown no longer waits on ACL revocation. Files moved into an approved folder from outside keep their old DACL with inheritance disabled, so they do not receive the capability ACE; re-enable inheritance on the moved path (`icacls <path> /inheritance:e`, add `/T` for a folder) or grant the profile capability SID directly to repair confined writes.
 - Preserve the owner's zrok startup-verification consent (`verifyOnStartup`) across Stop and re-verify for the same saved route, scope and capabilities, so a re-paired Gemini route no longer falls back to `consent_off` after the next core restart; Stop still suppresses automatic startup, and a changed route, scope or capabilities invalidates the retained consent.
