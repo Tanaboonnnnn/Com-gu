@@ -30,8 +30,8 @@ commands that could only ever fail.
   help rather than dispatching the command. A malformed `--profile` option
   remains a usage error.
 - `version`, `--version`, `-v`: off a terminal stdout is only the package
-  version and one LF (currently `5.0.6`); on a terminal it is the short
-  ComGu-CLI banner `ComGu-CLI 5.0.6`. Exits 0 and stderr is empty.
+  version and one LF (currently `5.0.7`); on a terminal it is the short
+  ComGu-CLI banner `ComGu-CLI 5.0.7`. Exits 0 and stderr is empty.
   `--json`, `--no-color` and `--profile VALUE` are consumed anywhere in argv
   but do not change version.
 - `status --profile <path> [--json] [--no-color]`: admits the explicit
@@ -186,7 +186,7 @@ wordmark teal, healthy states teal/green, secondary text dim and errors red):
 
 ```text
 $ comgu version
-ComGu-CLI 5.0.6
+ComGu-CLI 5.0.7
 
 $ comgu status --profile <path>
 ComGu-CLI · Core status
@@ -283,7 +283,7 @@ Connections:
 
 `--json` prints the decoded reply data as one JSON line plus LF for `tools`,
 `channels`, `activity [list|show <id>]`, `profile` and `settings`. The
-original plain contract is unchanged: `5.0.6\n`, the three
+original plain contract is unchanged: `5.0.7\n`, the three
 status lines, the exact status `--json` line, `Stop requested.\n`, plain error
 sentences on stderr and the single-line plain usage. Pure render functions in
 `src/style.rs` take the colour depth explicitly so unit tests cover plain,

@@ -1,13 +1,24 @@
-# ComGu 5.0.6 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb
+# ComGu 5.0.7 — Windows x64 MSI, Ubuntu 24.04 amd64 .deb
 
-ComGu 5.0.6 is the native rewrite of ComGu: a Rust/Tokio Core, a native
+ComGu 5.0.7 is the native rewrite of ComGu: a Rust/Tokio Core, a native
 ComGu-CLI and a thin Tauri 2 desktop app using the system WebView. Neither
 Electron nor a bundled Node.js runtime is part of the production Core. This
 release ships the Windows x64 per-user MSI and the Ubuntu 24.04 amd64 `.deb`;
 macOS is Core-only in V1 and has no installer in this release. The native CLI
 is built from the native workspace and is not included in these installers.
 
-## What's new in 5.0.6
+## What's new in 5.0.7
+
+- **Windows computer use walks UI Automation first.** The bundled `comgu-cua-driver` reads the window's UI Automation tree (roles, names, automation ids, values, and the supported patterns `invoke`, `set_value`, `toggle`, `select`, `expand`) and falls back to MSAA and then child-window enumeration when UIA is unavailable or empty; the result reports `degraded_reason` `uia_unavailable` / `uia_empty` / `msaa_unavailable` / `msaa_empty`. This exposes controls in WPF, WinUI 3/UWP, Electron/Chromium and WebView2 apps that MSAA missed.
+- **Background clicks that do not steal focus.** A single left background click on Windows first checks that the target point is not covered by another top-level window (`BACKGROUND_OCCLUDED` / `BACKGROUND_UNAVAILABLE` refusals instead of clicking the wrong window), then uses UI Automation `Invoke` at the point when the control exposes an Invoke pattern (route `uia_invoke`) and otherwise posts `WM_*` messages (route `post_message`). Background scroll and drag check occlusion too.
+- **`set_value` works on Windows.** `computer` `set_value` writes through the UI Automation `Value` pattern (route `uia_value`; `VALUE_PATTERN_UNAVAILABLE`, `VALUE_READONLY`, `VALUE_FAILED` on refusal) instead of returning `UNSUPPORTED`. Linux and macOS report `UNSUPPORTED_PLATFORM`.
+- **`click_ref` is background-first.** Core sends `click_ref` with `delivery_mode:"background"` and retries in the foreground automatically only when the driver refuses with `BACKGROUND_UNAVAILABLE` or `BACKGROUND_OCCLUDED`; element-token clicks now use the element's desktop coordinates on Windows, X11 and macOS instead of adding the window origin twice.
+
+## Upgrade notes from 5.0.6
+
+- No action required. The computer-use changes ship inside the bundled `comgu-cua-driver` sidecar and the Core bridge; existing `observe`/`computer` calls keep their schema. `click_ref` may now complete without changing the foreground window, and `set_value` is available on Windows controls that expose a UIA Value pattern.
+
+## Retained from 5.0.6
 
 - **Fast Windows `exec_command` on large approved folders.** Windows `exec_command` confinement now uses one stable per-profile capability SID with a grant ledger. Each approved write root is granted once and reused across sessions instead of propagating and revoking inheritable ACLs on every session, and core shutdown no longer waits on ACL revocation. This fixes the 40–65s `exec_command` latency and the ~58s core shutdown observed with large approved roots (for example a 110k-file OneDrive folder). The first command after upgrading, or after approving a new root, still pays one recursive ACL propagation; later commands and core restarts reuse the grant.
 - **zrok startup-verification consent survives Stop and re-verify.** The owner's "Automatically verify this connection when ComGu restarts" choice (`verifyOnStartup`) is preserved when a hosted zrok route is stopped and verified again for the same saved route, scope and capabilities, so a re-paired Gemini route no longer falls back to `consent_off` after the next core restart. Stop still suppresses automatic startup; a changed route, scope or capabilities invalidates the retained consent, and one-shot routes never gain consent.
@@ -115,11 +126,11 @@ is built from the native workspace and is not included in these installers.
 | Asset | Platform | What it is |
 | --- | --- | --- |
 | `ComGu5.msi` | Windows x64 | Per-user MSI (`InstallScope="perUser"`, `InstallPrivileges="limited"`, `Platform="x64"`) that installs `ComGu5Desktop.exe` (the single app, which hosts Core in-process) and `comgu-cua-driver.exe` (the CUA desktop driver sidecar) into `%LOCALAPPDATA%\ComGu5NativeProgram`, alongside the four pinned provider files in its `provider/` subdirectory. `<MajorUpgrade>` replaces older ComGu 5 MSIs that share the fixed UpgradeCode and refuses downgrades. Includes a Start Menu shortcut and branded ARP icon; no custom actions, services, elevation or automatic launch. Unsigned. |
-| `comgu5_5.0.6_amd64.deb` | Ubuntu 24.04 amd64 | Provisional package with `/usr/bin/comgu5-desktop` (the single app, which hosts Core in-process), `/usr/bin/comgu-cua-driver` (the CUA driver sidecar), four provider files under `/usr/lib/comgu5/provider/`, `/usr/share/applications/com.comgu.v5.desktop` and `/usr/share/doc/comgu5/copyright`. Runtime `Depends` include the verified dynamic application dependencies and `libsecret-tools`. Unsigned. |
+| `comgu5_5.0.7_amd64.deb` | Ubuntu 24.04 amd64 | Provisional package with `/usr/bin/comgu5-desktop` (the single app, which hosts Core in-process), `/usr/bin/comgu-cua-driver` (the CUA driver sidecar), four provider files under `/usr/lib/comgu5/provider/`, `/usr/share/applications/com.comgu.v5.desktop` and `/usr/share/doc/comgu5/copyright`. Runtime `Depends` include the verified dynamic application dependencies and `libsecret-tools`. Unsigned. |
 | `SHA256SUMS.txt` | all | SHA-256 checksums for every attached asset. Verify before running anything. |
 | `comgu5-windows-x64.cdx.json` | Windows x64 | CycloneDX-style SBOM (deterministic, no timestamp) with the MSI identity (`comgu:windows:msi:sha256` / `:bytes`) and MSI authoring source hashes. |
 | `comgu5-linux-x64.cdx.json` | Ubuntu 24.04 amd64 | CycloneDX-style SBOM with the `.deb` identity (`comgu:linux:deb:sha256` / `:bytes`) and packaging metadata. |
-| `comgu5_5.0.6_amd64.receipt.json` | Ubuntu 24.04 amd64 | `.deb` build/readback receipt (control fields, derived `Depends`, role ELF hashes, archive members, `.deb` hash). |
+| `comgu5_5.0.7_amd64.receipt.json` | Ubuntu 24.04 amd64 | `.deb` build/readback receipt (control fields, derived `Depends`, role ELF hashes, archive members, `.deb` hash). |
 | `ComGu-CLI-windows-x64.zip` | Windows x64 | Separate native CLI archive. |
 | `ComGu-CLI-linux-x64.tar.gz` | Ubuntu 24.04 amd64 | Separate native CLI archive. |
 
@@ -153,7 +164,7 @@ is built from the native workspace and is not included in these installers.
 - **Release creation**: the workflow creates or updates an unpublished GitHub
   release and re-checks that it is still unpublished; it has no publish step,
   no tag push and no `--latest`. Publishing the release and tag is a manual
-  owner step. The tag `comgu5-5.0.6` does not start with `v`, so it does not
+  owner step. The tag `comgu5-5.0.7` does not start with `v`, so it does not
   trigger the v4 `publish.yml` `v*` tag workflow.
 
 The exact run id, source commit, run URL and per-asset hashes for the build are
@@ -222,10 +233,10 @@ recorded in the generated build record section of the release body.
 ## Install and verify
 
 1. Download the assets for your platform from the release page (tag
-   `comgu5-5.0.6`): `ComGu5.msi` for Windows x64,
-   `comgu5_5.0.6_amd64.deb` for Ubuntu 24.04 amd64, and `SHA256SUMS.txt`. The
+   `comgu5-5.0.7`): `ComGu5.msi` for Windows x64,
+   `comgu5_5.0.7_amd64.deb` for Ubuntu 24.04 amd64, and `SHA256SUMS.txt`. The
    SBOMs (`comgu5-windows-x64.cdx.json`, `comgu5-linux-x64.cdx.json`), the
-   `.deb` receipt (`comgu5_5.0.6_amd64.receipt.json`) and separate Windows/Linux CLI archives are attached to the same release.
+   `.deb` receipt (`comgu5_5.0.7_amd64.receipt.json`) and separate Windows/Linux CLI archives are attached to the same release.
    macOS packaging is NOT_RUN.
 2. Verify the checksums first: download the assets you need plus
    `SHA256SUMS.txt` into one directory and run
@@ -238,7 +249,7 @@ recorded in the generated build record section of the release body.
    Core in-process on the installed profile, shows only the Tauri window (the
    native Core window appears only for first-run Setup consent) and opens on
    Connections. The artifacts are unsigned.
-4. **Ubuntu 24.04 amd64**: `sudo apt install ./comgu5_5.0.6_amd64.deb` (or
+4. **Ubuntu 24.04 amd64**: `sudo apt install ./comgu5_5.0.7_amd64.deb` (or
    `sudo dpkg -i` followed by `sudo apt-get -f install`). When
    `COMGU_V5_DATA_HOME` is set it must be an explicit absolute, owned,
    non-symlink, mode-0700 directory with a literal `comgu5` component; when it

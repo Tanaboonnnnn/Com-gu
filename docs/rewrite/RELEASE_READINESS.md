@@ -1,10 +1,10 @@
 # Release readiness
 
-## ComGu 5.0.6 (development candidate; NOT release evidence)
+## ComGu 5.0.7 (development candidate; NOT release evidence)
 
 Installer identity remains ComGu 5; the desktop frame title is ComGu. Fresh install
 and upgrade checks use the byte- and SHA-256-pinned published 5.0.3 MSI and DEB
-as predecessors. Existing 5.0.3 proof does not verify a 5.0.6 build. Candidate
+as predecessors. Existing 5.0.3 proof does not verify a 5.0.7 build. Candidate
 builds, installed probes and visible tray behavior remain NOT_RUN until evidence
 from this exact integration commit is recorded. No live-account result or
 permission to publish follows from this file.
