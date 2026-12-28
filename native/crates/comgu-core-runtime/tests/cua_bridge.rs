@@ -539,10 +539,7 @@ fn computer_actions_use_recorded_frames_and_clipboard() {
         json!({"actions": [{"type": "set_value", "ref": "s00000001:1", "text": "x"}]}),
         caps,
     );
-    assert_error(
-        &set_value,
-        "UNSUPPORTED: set_value is not supported by the wired CUA driver; use click_ref then type.",
-    );
+    assert_eq!(assert_ok(&set_value), "Done 1/1 via driver: set_value.");
 
     let crop = computer(
         &bridge.backend,

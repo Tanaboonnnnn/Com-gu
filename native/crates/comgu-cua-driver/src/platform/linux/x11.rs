@@ -1411,6 +1411,11 @@ fn click_background(
         ));
     };
     let resolved = resolve_window(x11, atoms, *window_id, *pid)?;
+    let (x, y) = if request.from_element {
+        (x - f64::from(resolved.x), y - f64::from(resolved.y))
+    } else {
+        (x, y)
+    };
     let local_x = x.round() as i32;
     let local_y = y.round() as i32;
     if local_x < 0
@@ -1509,7 +1514,11 @@ pub(crate) fn click(request: &ClickRequest) -> Result<Value, DriverError> {
     if request.delivery_mode == DeliveryMode::Background {
         return click_background(&x11, &atoms, request, x, y);
     }
-    let (desktop_x, desktop_y) = desktop_point_for(&x11, &atoms, &request.target, x, y)?;
+    let (desktop_x, desktop_y) = if request.from_element {
+        (x.round() as i32, y.round() as i32)
+    } else {
+        desktop_point_for(&x11, &atoms, &request.target, x, y)?
+    };
     ensure_point_on_desktop(&x11, desktop_x, desktop_y)?;
     xtest_check(&x11)?;
     move_pointer(&x11, desktop_x, desktop_y)?;
