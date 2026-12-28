@@ -12,6 +12,7 @@ use serde_json::Value;
 use crate::DriverError;
 
 pub const MAX_TEXT_CHARS: usize = 4_000;
+pub const MAX_SET_VALUE_CHARS: usize = 20_000;
 pub const MAX_CLIPBOARD_WRITE_CHARS: usize = 100_000;
 pub const MAX_CLIPBOARD_READ_CHARS: usize = 64_000;
 pub const MAX_WAIT_MS: u64 = 10_000;
@@ -273,6 +274,10 @@ pub struct ClickRequest {
     pub count: u32,
     pub coordinate_space: Option<CoordinateSpace>,
     pub session: Option<String>,
+    /// Set by the action layer when the point came from a snapshot element
+    /// token, so a background click must use the element's Invoke pattern
+    /// rather than a raw window message.
+    pub from_element: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -305,6 +310,13 @@ pub struct ScrollRequest {
 pub struct TypeTextRequest {
     pub text: String,
     pub target: Target,
+    pub session: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetValueRequest {
+    pub element_token: String,
+    pub text: String,
     pub session: Option<String>,
 }
 
@@ -367,6 +379,7 @@ pub enum Action {
     Drag(DragRequest),
     Scroll(ScrollRequest),
     TypeText(TypeTextRequest),
+    SetValue(SetValueRequest),
     PressKey(PressKeyRequest),
     Hotkey(HotkeyRequest),
     FocusWindow(FocusWindowRequest),
@@ -397,6 +410,7 @@ impl Action {
             Self::Drag(request) => request.session.as_deref(),
             Self::Scroll(request) => request.session.as_deref(),
             Self::TypeText(request) => request.session.as_deref(),
+            Self::SetValue(request) => request.session.as_deref(),
             Self::PressKey(request) => request.session.as_deref(),
             Self::Hotkey(request) => request.session.as_deref(),
             Self::FocusWindow(request) => request.session.as_deref(),
@@ -822,6 +836,15 @@ struct TypeTextRaw {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SetValueRaw {
+    element_token: String,
+    text: String,
+    #[serde(default)]
+    session: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PressKeyRaw {
     key: String,
     #[serde(default)]
@@ -1079,15 +1102,13 @@ fn parse_click(rest: Value) -> Result<Action, DriverError> {
         return Err(invalid("click count must be between 1 and 3"));
     }
     let delivery_mode = raw.delivery_mode.unwrap_or(DeliveryMode::Foreground);
-    if matches!(target, Target::Desktop) && delivery_mode == DeliveryMode::Background {
+    if matches!(&position, ClickPosition::Point { .. })
+        && matches!(target, Target::Desktop)
+        && delivery_mode == DeliveryMode::Background
+    {
         return Err(background_unavailable(
             "desktop clicks require delivery_mode foreground",
         ));
-    }
-    if matches!(position, ClickPosition::ElementToken(_))
-        && delivery_mode == DeliveryMode::Background
-    {
-        return Err(invalid("element clicks require foreground delivery"));
     }
     Ok(Action::Click(ClickRequest {
         target,
@@ -1097,6 +1118,7 @@ fn parse_click(rest: Value) -> Result<Action, DriverError> {
         count,
         coordinate_space,
         session: raw.session,
+        from_element: false,
     }))
 }
 
@@ -1243,6 +1265,20 @@ fn parse_type_text(rest: Value) -> Result<Action, DriverError> {
     }))
 }
 
+fn parse_set_value(rest: Value) -> Result<Action, DriverError> {
+    let raw: SetValueRaw = parse_rest(rest)?;
+    if raw.element_token.is_empty() || raw.element_token.len() > 64 {
+        return Err(invalid("element_token is invalid"));
+    }
+    validate_text(&raw.text, MAX_SET_VALUE_CHARS, "text")?;
+    validate_session_label(&raw.session)?;
+    Ok(Action::SetValue(SetValueRequest {
+        element_token: raw.element_token,
+        text: raw.text,
+        session: raw.session,
+    }))
+}
+
 fn parse_press_key(rest: Value) -> Result<Action, DriverError> {
     let raw: PressKeyRaw = parse_rest(rest)?;
     if raw.key.is_empty() || raw.key.chars().count() > 20 || !is_valid_key_name(&raw.key) {
@@ -1372,6 +1408,7 @@ pub fn parse_action(op: &str, payload: &Value) -> Result<Action, DriverError> {
                 "drag" => parse_drag(rest),
                 "scroll" => parse_scroll(rest),
                 "type" | "type_text" => parse_type_text(rest),
+                "set_value" => parse_set_value(rest),
                 "press_key" => parse_press_key(rest),
                 "hotkey" => parse_hotkey(rest),
                 "keypress" => parse_keypress(rest),
@@ -1586,6 +1623,68 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn set_value_validation_and_background_element_click() {
+        let action = parse(
+            "control",
+            json!({"action": "set_value", "element_token": "s00000001:0", "text": "hello"}),
+        )
+        .unwrap();
+        match action {
+            Action::SetValue(request) => {
+                assert_eq!(request.element_token, "s00000001:0");
+                assert_eq!(request.text, "hello");
+                assert_eq!(request.session, None);
+            }
+            other => panic!("unexpected action: {other:?}"),
+        }
+        assert!(
+            parse(
+                "control",
+                json!({"action": "set_value", "element_token": "s00000001:0", "text": ""})
+            )
+            .is_ok()
+        );
+        assert!(
+            parse(
+                "control",
+                json!({"action": "set_value", "element_token": "", "text": "x"})
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                "control",
+                json!({"action": "set_value", "element_token": "s00000001:0"})
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                "control",
+                json!({"action": "set_value", "element_token": "s00000001:0", "text": "x", "extra": 1})
+            )
+            .is_err()
+        );
+        let long = "x".repeat(MAX_SET_VALUE_CHARS + 1);
+        assert!(
+            parse(
+                "control",
+                json!({"action": "set_value", "element_token": "s00000001:0", "text": long})
+            )
+            .is_err()
+        );
+        let background = parse(
+            "control",
+            json!({"action": "click", "element_token": "s00000001:0", "delivery_mode": "background"}),
+        )
+        .unwrap();
+        match background {
+            Action::Click(request) => assert_eq!(request.delivery_mode, DeliveryMode::Background),
+            other => panic!("unexpected action: {other:?}"),
+        }
     }
 
     #[test]

@@ -260,6 +260,31 @@ impl CuaInner {
             .map_err(cua_error_text)
     }
 
+    fn execute_action(
+        &self,
+        action: &ComputerAction,
+        frame: Option<&FrameInfo>,
+    ) -> Result<Option<String>, String> {
+        let request = action_request(action, frame)?;
+        let request = match frame {
+            Some(frame) if action.is_coordinate() => request.in_generation(frame.generation),
+            _ => request,
+        };
+        match self.adapter.execute(request) {
+            Ok(_) => Ok(None),
+            Err(error) => {
+                if let Some(fallback) = click_ref_fallback(action, &error) {
+                    return self
+                        .adapter
+                        .execute(fallback)
+                        .map(|_| None)
+                        .map_err(cua_error_text);
+                }
+                Err(cua_error_text(error))
+            }
+        }
+    }
+
     fn record_capture<'a>(
         &self,
         capture: &'a Value,
@@ -1721,15 +1746,6 @@ impl CuaInner {
                 "TOOL_DISABLED: verification and result capture need the See the screen permission.",
             );
         }
-        if args
-            .actions
-            .iter()
-            .any(|action| matches!(action, ComputerAction::SetValue { .. }))
-        {
-            return ToolOutcome::error(
-                "UNSUPPORTED: set_value is not supported by the wired CUA driver; use click_ref then type.",
-            );
-        }
         if args.capture_crop.is_some() {
             return ToolOutcome::error(
                 "UNSUPPORTED: captureCrop is not supported by the wired CUA driver.",
@@ -1781,18 +1797,7 @@ impl CuaInner {
                 ComputerAction::WriteClipboard { text } => self
                     .execute(Operation::ClipboardWrite, json!({"text": text}))
                     .map(|_| None),
-                other => action_request(other, frame.as_ref()).and_then(|request| {
-                    let request = match frame {
-                        Some(frame) if other.is_coordinate() => {
-                            request.in_generation(frame.generation)
-                        }
-                        _ => request,
-                    };
-                    self.adapter
-                        .execute(request)
-                        .map(|_| None)
-                        .map_err(cua_error_text)
-                }),
+                other => self.execute_action(other, frame.as_ref()),
             };
             match outcome {
                 Ok(clipboard) => {
@@ -2060,10 +2065,7 @@ fn action_request(
     frame: Option<&FrameInfo>,
 ) -> Result<GuiRequest, String> {
     match action {
-        ComputerAction::ClickRef { reference } => Ok(GuiRequest::new(
-            Operation::Control,
-            json!({"action": "click", "element_token": reference}),
-        )),
+        ComputerAction::ClickRef { reference } => Ok(click_ref_request(reference, "background")),
         ComputerAction::Click { x, y, button } => {
             let mut payload = json!({"action": "click", "x": x, "y": y});
             apply_button(&mut payload, *button);
@@ -2082,10 +2084,7 @@ fn action_request(
             Ok(GuiRequest::new(Operation::Control, payload))
         }
         ComputerAction::Drag { path, button } => {
-            let points: Vec<Value> = path
-                .iter()
-                .map(|(x, y)| json!({"x": x, "y": y}))
-                .collect();
+            let points: Vec<Value> = path.iter().map(|(x, y)| json!({"x": x, "y": y})).collect();
             let mut payload = json!({"action": "drag", "path": points});
             apply_button(&mut payload, *button);
             apply_frame(&mut payload, frame);
@@ -2119,15 +2118,43 @@ fn action_request(
             Operation::Control,
             json!({"action": "focus", "window": window}),
         )),
-        ComputerAction::SetValue { .. } => Err(
-            "UNSUPPORTED: set_value is not supported by the wired CUA driver; use click_ref then type."
-                .to_string(),
-        ),
+        ComputerAction::SetValue { reference, text } => Ok(GuiRequest::new(
+            Operation::Control,
+            json!({"action": "set_value", "element_token": reference, "text": text}),
+        )),
         ComputerAction::Wait { .. }
         | ComputerAction::ReadClipboard
         | ComputerAction::WriteClipboard { .. } => {
             Err("INTERNAL: local action reached the driver request builder".to_string())
         }
+    }
+}
+
+fn click_ref_request(reference: &str, delivery_mode: &str) -> GuiRequest {
+    GuiRequest::new(
+        Operation::Control,
+        json!({
+            "action": "click",
+            "element_token": reference,
+            "delivery_mode": delivery_mode,
+        }),
+    )
+}
+
+fn click_ref_fallback(action: &ComputerAction, error: &CuaError) -> Option<GuiRequest> {
+    let ComputerAction::ClickRef { reference } = action else {
+        return None;
+    };
+    match error {
+        CuaError::DriverRejected { code, .. }
+            if matches!(
+                code.as_str(),
+                "BACKGROUND_UNAVAILABLE" | "BACKGROUND_OCCLUDED"
+            ) =>
+        {
+            Some(click_ref_request(reference, "foreground"))
+        }
+        _ => None,
     }
 }
 
@@ -2470,7 +2497,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             request.payload,
-            json!({"action": "click", "element_token": "s00000001:0"})
+            json!({
+                "action": "click",
+                "element_token": "s00000001:0",
+                "delivery_mode": "background"
+            })
         );
 
         let request = action_request(
@@ -2514,15 +2545,70 @@ mod tests {
         let request = action_request(&ComputerAction::Focus { window: 9 }, None).unwrap();
         assert_eq!(request.payload, json!({"action": "focus", "window": 9}));
 
-        let error = action_request(
+        let request = action_request(
             &ComputerAction::SetValue {
                 reference: "s00000001:0".to_string(),
                 text: "x".to_string(),
             },
             None,
         )
-        .unwrap_err();
-        assert!(error.starts_with("UNSUPPORTED:"));
+        .unwrap();
+        assert_eq!(
+            request.payload,
+            json!({"action": "set_value", "element_token": "s00000001:0", "text": "x"})
+        );
+
+        let click_ref = ComputerAction::ClickRef {
+            reference: "s00000001:0".to_string(),
+        };
+        let fallback = click_ref_fallback(
+            &click_ref,
+            &CuaError::DriverRejected {
+                code: "BACKGROUND_UNAVAILABLE".to_string(),
+                message: "no invoke".to_string(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            fallback.payload,
+            json!({
+                "action": "click",
+                "element_token": "s00000001:0",
+                "delivery_mode": "foreground"
+            })
+        );
+        assert!(
+            click_ref_fallback(
+                &click_ref,
+                &CuaError::DriverRejected {
+                    code: "BACKGROUND_OCCLUDED".to_string(),
+                    message: "covered".to_string(),
+                },
+            )
+            .is_some()
+        );
+        assert!(
+            click_ref_fallback(
+                &click_ref,
+                &CuaError::DriverRejected {
+                    code: "STALE_ELEMENT_TOKEN".to_string(),
+                    message: "stale".to_string(),
+                },
+            )
+            .is_none()
+        );
+        assert!(
+            click_ref_fallback(
+                &ComputerAction::Type {
+                    text: "x".to_string(),
+                },
+                &CuaError::DriverRejected {
+                    code: "BACKGROUND_UNAVAILABLE".to_string(),
+                    message: "no".to_string(),
+                },
+            )
+            .is_none()
+        );
     }
 
     #[test]

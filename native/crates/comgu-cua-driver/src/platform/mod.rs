@@ -187,9 +187,21 @@ pub enum InputBatch {
     Drag(DragRequest),
     Scroll(ScrollRequest),
     TypeText(TypeTextRequest),
+    SetValue(SetValueTarget),
     PressKey(PressKeyRequest),
     Hotkey(HotkeyRequest),
     InvokeMenu(InvokeMenuRequest),
+}
+
+/// A snapshot element resolved to its window and center point, for a
+/// backend that can set the control's value through an accessibility pattern.
+#[derive(Clone, Debug)]
+pub struct SetValueTarget {
+    pub window_id: u64,
+    pub pid: Option<u32>,
+    pub x: f64,
+    pub y: f64,
+    pub text: String,
 }
 
 /// One of the six OS primitives: window frame changes and focus.
