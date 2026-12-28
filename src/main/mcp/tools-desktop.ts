@@ -43,9 +43,7 @@ const MAX_CLIPBOARD_OUTPUT_CHARS = 64_000;
 
 const deliveryArg = z
   .enum(['auto', 'background', 'foreground'])
-  .describe(
-    'How to deliver pointer input. auto (default) tries background first (UIA invoke, then window messages) and falls back to foreground SendInput; background refuses with BACKGROUND_OCCLUDED/BACKGROUND_UNAVAILABLE instead of stealing focus; foreground always activates the window and uses physical input.'
-  );
+  .describe('auto=background-first, background=refuse if occluded, foreground=activate');
 
 const computerActionArg = z.discriminatedUnion('type', [
   z.object({ type: z.literal('click_ref'), ref: z.string().min(1).max(64) }).strict().describe('Click a control by ref from observe.'),
@@ -355,7 +353,7 @@ export function registerDesktopTools(
         title: 'Control mouse and keyboard',
         description:
           'Run ordered desktop actions. Prefer refs from observe for app/sidebar navigation; refs do not require frameId. Pixel coordinate actions require frameId and target geometry is rechecked. ' +
-          'Pointer actions are background-first by default (delivery auto: UIA invoke, then window messages, then foreground SendInput); delivery background refuses instead of stealing focus, foreground activates the window. ' +
+          'Pointer actions are background-first by default; delivery background refuses instead of stealing focus, foreground activates the window. ' +
           'verify waits for a postcondition. Capture and clipboard steps stay in the batch.',
         inputSchema: z
           .object({

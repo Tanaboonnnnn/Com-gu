@@ -883,7 +883,7 @@ function Capture-Target($request, [Nullable[int64]]$forcedWindow) {
   }
 }
 
-function Assert-FrameGeometry($frame) {
+function Assert-BackgroundFrame($frame) {
   $region = $frame.region
   if ($frame.window) {
     $id = [int64]$frame.window
@@ -918,21 +918,44 @@ function Focus-FrameWindow($frame) {
   }
 }
 
-function Assert-CoordinateFrame($frame, [int64]$strictWindowId = 0, [string]$strictWindowIdentity = '', [bool]$focus = $true) {
+function Assert-CoordinateFrame($frame, [int64]$strictWindowId = 0, [string]$strictWindowIdentity = '') {
+  $region = $frame.region
   if ($strictWindowId -gt 0 -and ([int64]$frame.window -ne $strictWindowId -or
       $frame.captureMode -ne 'window' -or -not $frame.windowGeometry -or
       -not $strictWindowIdentity -or $frame.windowIdentity -cne $strictWindowIdentity)) {
     throw "WINDOW_SCOPE: restricted input frame does not belong to the authorized window"
   }
-  Assert-FrameGeometry $frame
-  if (-not $frame.window) { return }
-  # A background snapshot is safe to observe, but physical coordinates must land on that
-  # exact window rather than on an overlay. Focus only here, on the mutating path.
-  if ($strictWindowId -gt 0) {
-    [Clf]::AssertStrictForeground($strictWindowId, $strictWindowIdentity)
+  if ($frame.window) {
+    $id = [int64]$frame.window
+    $geometry = if ($frame.windowGeometry) { $frame.windowGeometry } else { $region }
+    $row = Get-WindowRow $id
+    if ($null -eq $row -or $row.state -eq 'minimized') {
+      throw "STALE_FRAME: target window $id is no longer drawable"
+    }
+    if ($row.x -ne [int]$geometry.x -or $row.y -ne [int]$geometry.y -or $row.width -ne [int]$geometry.width -or $row.height -ne [int]$geometry.height) {
+      throw "STALE_FRAME: target window $id moved or resized after frame $($frame.id)"
+    }
+    # A background snapshot is safe to observe, but physical coordinates must land on that
+    # exact window rather than on an overlay. Focus only here, on the mutating path.
+    if ($strictWindowId -gt 0) {
+      [Clf]::AssertStrictForeground($strictWindowId, $strictWindowIdentity)
+      return
+    }
+    Assert-Focused $id
+    $after = Get-WindowRow $id
+    if ($null -eq $after -or $after.x -ne [int]$geometry.x -or $after.y -ne [int]$geometry.y -or $after.width -ne [int]$geometry.width -or $after.height -ne [int]$geometry.height) {
+      throw "STALE_FRAME: target window $id changed geometry while it was activated"
+    }
     return
   }
-  if ($focus) { Focus-FrameWindow $frame }
+  $screen = Get-ScreenRect
+  $right = [int]$region.x + [int]$region.width
+  $bottom = [int]$region.y + [int]$region.height
+  if ([int]$region.x -lt [int]$screen.virtual.x -or [int]$region.y -lt [int]$screen.virtual.y -or
+      $right -gt ([int]$screen.virtual.x + [int]$screen.virtual.width) -or
+      $bottom -gt ([int]$screen.virtual.y + [int]$screen.virtual.height)) {
+    throw "STALE_FRAME: desktop geometry changed after frame $($frame.id)"
+  }
 }
 
 function Handle-Request($request) {
@@ -1025,7 +1048,7 @@ function Handle-Request($request) {
           $delivery = if ($p.delivery) { [string]$p.delivery } else { 'auto' }
           if ($p.type -eq 'move' -or $delivery -eq 'foreground' -or -not $request.frame.window) { $needsForeground = $true }
         }
-        Assert-CoordinateFrame $request.frame 0 '' $needsForeground
+        if ($needsForeground) { Assert-CoordinateFrame $request.frame } else { Assert-BackgroundFrame $request.frame }
       }
       $routes = @()
       $completed = 0

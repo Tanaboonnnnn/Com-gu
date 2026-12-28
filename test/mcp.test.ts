@@ -1205,12 +1205,14 @@ describe('surface boundaries', () => {
     // discriminated action variants, each spelling out its own arguments, is what keeps
     // its validation errors small and its action set explicit. `exec_command` earns a narrow
     // exception for the `cmds` contract that removes whole connector round trips, including
-    // the one-shell and per-command-exit semantics.
+    // the one-shell and per-command-exit semantics. The 4.3.2 `delivery` field on the four
+    // pointer variants is part of that explicit action set, so the ceiling sits just above
+    // the schema it produces.
     for (const tool of [...coreTools, ...desktopTools]) {
       const bytes = Buffer.byteLength(JSON.stringify(tool), 'utf8');
       const budget =
         tool.name === 'computer'
-          ? 6_000
+          ? 6_800
           : tool.name === 'apply_patch'
             ? 5_000
             : tool.name === 'exec_command'
