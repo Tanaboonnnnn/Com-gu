@@ -145,13 +145,13 @@ export function createX11DesktopDriver(options: { commands: Set<string>; run: X1
       const info = await windowInfo(window, window === activeId);
       try {
         const screenshot = request.includeScreenshot === false ? null : await capture({ window, maxWidth: request.maxWidth });
-        return { kind: 'state', window: info, snapshotId: null, screenshot, elements: [] };
+        return { kind: 'state', window: info, snapshotId: null, screenshot, elements: [], delta: null };
       } catch (error) {
         if (window === activeId || !(error instanceof DesktopError) || error.message !== 'X11 command failed: import') throw error;
         // X11 cannot reliably capture a covered window. Return only its metadata:
         // a screen fallback could include unrelated windows and mint unsafe coordinates.
         return {
-          kind: 'state', window: info, snapshotId: null, screenshot: null, elements: [],
+          kind: 'state', window: info, snapshotId: null, screenshot: null, elements: [], delta: null,
           screenshotUnavailable: 'X11 could not capture this background window. If permitted, bring the target window into view and observe it again. No coordinate frame was issued.'
         };
       }
@@ -197,6 +197,9 @@ export function createX11DesktopDriver(options: { commands: Set<string>; run: X1
       case 'type': await runOk('xdotool', ['type', '--delay', '1', '--', action.text]); return 'sendinput';
       case 'keypress': await runOk('xdotool', ['key', action.keys.join('+')]); return 'sendinput';
       case 'focus': await runOk('xdotool', ['windowactivate', '--sync', String(action.window)]); return 'focus';
+      case 'launch_app': unsupported('X11 app launch is unsupported; start the program from a shell instead.');
+      case 'set_window_frame': unsupported('X11 window frame changes are unsupported; use xdotool from a shell instead.');
+      case 'invoke_menu': unsupported('X11 menu invocation is unsupported; use screenshots and coordinates.');
       case 'wait': await new Promise((resolve) => setTimeout(resolve, action.ms ?? 100)); return 'local';
       case 'read_clipboard': if (!has('xclip')) unsupported('X11 clipboard access requires xclip.'); clipboard.push((await runOk('xclip', ['-selection', 'clipboard', '-o'])).toString('utf8')); return 'local';
       case 'write_clipboard': if (!has('xclip')) unsupported('X11 clipboard access requires xclip.'); await runOk('xclip', ['-selection', 'clipboard'], action.text); return 'local';

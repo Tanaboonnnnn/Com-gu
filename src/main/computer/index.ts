@@ -101,11 +101,18 @@ export interface Screenshot {
   windowId: number | null;
 }
 
+export interface UiDelta {
+  added: string[];
+  changed: string[];
+  removed: string[];
+  unchanged: number;
+}
+
 export interface ActionResult {
   cursor: PointerResult | null;
   clipboard: string[];
   completedCount: number;
-  routes: Array<'uia' | 'post_message' | 'sendinput' | 'focus' | 'local'>;
+  routes: Array<'uia' | 'post_message' | 'sendinput' | 'focus' | 'window' | 'process' | 'local'>;
 }
 
 export interface ComputerClipboardProvider {
@@ -144,9 +151,12 @@ export type Action =
   | { type: 'double_click'; x: number; y: number; button?: string; delivery?: Delivery }
   | { type: 'scroll'; x: number; y: number; scroll_x?: number; scroll_y?: number; delivery?: Delivery }
   | { type: 'drag'; path: Array<{ x: number; y: number }>; button?: string; delivery?: Delivery }
-  | { type: 'type'; text: string }
-  | { type: 'keypress'; keys: string[] }
+  | { type: 'type'; text: string; window?: number; delivery?: Delivery }
+  | { type: 'keypress'; keys: string[]; window?: number; delivery?: Delivery }
   | { type: 'focus'; window: number }
+  | { type: 'launch_app'; path: string; args?: string[]; cwd?: string }
+  | { type: 'set_window_frame'; window: number; x?: number; y?: number; width?: number; height?: number }
+  | { type: 'invoke_menu'; window: number; path: string[] }
   | { type: 'wait'; ms?: number }
   // The clipboard is part of driving a desktop — it is how text gets into an app that has
   // no accessible text field. These two are done in Electron rather than by the helper, but
@@ -584,7 +594,8 @@ export async function findUi(opts: {
   query?: string;
   role?: string;
   maxResults?: number;
-}): Promise<{ window: number; snapshotId: number; elements: UiElementInfo[] }> {
+  since?: number;
+}): Promise<{ window: number; snapshotId: number; elements: UiElementInfo[]; delta: UiDelta | null }> {
   return exclusive(() => findUiLocked(opts, lastFrame));
 }
 
@@ -598,16 +609,18 @@ async function findUiLocked(
     query?: string;
     role?: string;
     maxResults?: number;
+    since?: number;
   },
   frame: Frame | null,
   suppliedReply?: Record<string, any>
-): Promise<{ window: number; snapshotId: number; elements: UiElementInfo[] }> {
+): Promise<{ window: number; snapshotId: number; elements: UiElementInfo[]; delta: UiDelta | null }> {
   const request = {
     op: 'find_ui',
     ...(opts.window === undefined ? {} : { id: opts.window }),
     query: opts.query ?? '',
     role: opts.role ?? '',
-    maxResults: Math.min(100, Math.max(1, Math.floor(opts.maxResults ?? 30)))
+    maxResults: Math.min(100, Math.max(1, Math.floor(opts.maxResults ?? 30))),
+    ...(opts.since === undefined ? {} : { since: opts.since })
   };
   const reply = suppliedReply ?? (await runHelper(request));
   const raw = Array.isArray(reply['elements']) ? (reply['elements'] as Array<Record<string, any>>) : [];
@@ -656,7 +669,17 @@ async function findUiLocked(
       imageCenter
     };
   });
-  return { window: windowId, snapshotId, elements };
+  const rawDelta = reply['delta'];
+  const delta: UiDelta | null =
+    rawDelta && typeof rawDelta === 'object'
+      ? {
+          added: Array.isArray(rawDelta.added) ? rawDelta.added.map(String) : [],
+          changed: Array.isArray(rawDelta.changed) ? rawDelta.changed.map(String) : [],
+          removed: Array.isArray(rawDelta.removed) ? rawDelta.removed.map(String) : [],
+          unchanged: Number(rawDelta.unchanged) || 0
+        }
+      : null;
+  return { window: windowId, snapshotId, elements, delta };
 }
 
 export async function getWindowState(opts: {
@@ -666,7 +689,8 @@ export async function getWindowState(opts: {
   includeScreenshot?: boolean;
   includeUi?: boolean;
   withIdentity?: boolean;
-}): Promise<{ window: WindowInfo; snapshotId: number | null; screenshot: Screenshot | null; elements: UiElementInfo[] }> {
+  since?: number;
+}): Promise<{ window: WindowInfo; snapshotId: number | null; screenshot: Screenshot | null; elements: UiElementInfo[]; delta: UiDelta | null }> {
   return exclusive(async () => {
     const includeScreenshot = opts.includeScreenshot !== false;
     const includeUi = opts.includeUi !== false;
@@ -685,6 +709,7 @@ export async function getWindowState(opts: {
         includeUi,
         maxWidth: limit,
         maxResults: Math.min(100, Math.max(1, Math.floor(opts.maxElements ?? 60))),
+        ...(opts.since === undefined ? {} : { since: opts.since }),
         ...(file ? { file } : {})
       });
       const value = reply['window'];
@@ -693,13 +718,18 @@ export async function getWindowState(opts: {
       const shot = file ? await screenshotFromReply(reply, file, window.id, undefined, window.identity) : null;
       const frame = shot ? frameById(shot.frameId) : null;
       const found = includeUi
-        ? await findUiLocked({ window: window.id, maxResults: opts.maxElements ?? 60 }, frame, reply)
-        : { window: window.id, snapshotId: null, elements: [] as UiElementInfo[] };
+        ? await findUiLocked(
+            { window: window.id, maxResults: opts.maxElements ?? 60, ...(opts.since === undefined ? {} : { since: opts.since }) },
+            frame,
+            reply
+          )
+        : { window: window.id, snapshotId: null, elements: [] as UiElementInfo[], delta: null };
       return {
         window,
         snapshotId: found.snapshotId,
         screenshot: shot,
-        elements: found.elements
+        elements: found.elements,
+        delta: found.delta
       };
     } finally {
       if (dir) await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
@@ -1107,6 +1137,17 @@ async function actLocked(
       throw new ComputerError('WINDOW_SCOPE: restricted input requires foreground delivery.');
     }
   }
+  for (const action of actions) {
+    if (
+      action.type === 'set_window_frame' &&
+      action.x === undefined &&
+      action.y === undefined &&
+      action.width === undefined &&
+      action.height === undefined
+    ) {
+      throw new ComputerError('INVALID_ARGUMENT: set_window_frame needs at least one of x, y, width or height.');
+    }
+  }
   const pointing = new Set(['move', 'click', 'double_click', 'scroll', 'drag']);
   const needsFrame = actions.some((a) => pointing.has(a.type));
   if (needsFrame && frames.size === 0) {
@@ -1232,11 +1273,43 @@ async function actLocked(
           delivery: action.delivery ?? 'auto'
         };
       case 'type':
-        return { type: 'type', text: action.text };
+        return {
+          type: 'type',
+          text: action.text,
+          ...(action.window === undefined ? {} : { window: action.window }),
+          delivery: action.delivery ?? 'auto'
+        };
       case 'keypress':
-        return { type: 'keypress', keys: action.keys };
+        return {
+          type: 'keypress',
+          keys: action.keys,
+          ...(action.window === undefined ? {} : { window: action.window }),
+          delivery: action.delivery ?? 'auto'
+        };
       case 'focus':
         return { type: 'focus', window: action.window };
+      case 'launch_app':
+        return {
+          type: 'launch_app',
+          path: action.path,
+          args: action.args ?? [],
+          cwd: action.cwd ?? ''
+        };
+      case 'set_window_frame':
+        return {
+          type: 'set_window_frame',
+          window: action.window,
+          x: action.x ?? 0,
+          y: action.y ?? 0,
+          width: action.width ?? 0,
+          height: action.height ?? 0,
+          hasX: action.x !== undefined,
+          hasY: action.y !== undefined,
+          hasW: action.width !== undefined,
+          hasH: action.height !== undefined
+        };
+      case 'invoke_menu':
+        return { type: 'invoke_menu', window: action.window, path: action.path };
       default:
         throw new ComputerError(`Unsupported action`);
     }
@@ -1281,7 +1354,7 @@ async function actLocked(
       const helperRoutes = Array.isArray(reply['routes']) ? reply['routes'].map(String) : [];
       for (let index = 0; index < sending.length; index++) {
         const route = helperRoutes[index];
-        routes.push(route === 'uia' || route === 'focus' || route === 'post_message' ? route : 'sendinput');
+        routes.push(route === 'uia' || route === 'focus' || route === 'post_message' || route === 'window' || route === 'process' ? route : 'sendinput');
       }
       completedCount += sending.length;
     } catch (err) {

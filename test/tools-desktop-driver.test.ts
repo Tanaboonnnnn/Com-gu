@@ -92,6 +92,13 @@ describe('Desktop MCP driver seam', () => {
     expect(schema.safeParse({ actions: [{ type: 'drag', path: [{ x: 1, y: 2 }, { x: 3, y: 4 }], delivery: 'auto' }] }).success).toBe(true);
     expect(schema.safeParse({ actions: [{ type: 'click', x: 10, y: 20, delivery: 'teleport' }] }).success).toBe(false);
     expect(schema.safeParse({ actions: [{ type: 'move', x: 10, y: 20, delivery: 'background' }] }).success).toBe(false);
+    expect(schema.safeParse({ actions: [{ type: 'type', text: 'hi', window: 70, delivery: 'background' }] }).success).toBe(true);
+    expect(schema.safeParse({ actions: [{ type: 'keypress', keys: ['enter'], window: 70, delivery: 'foreground' }] }).success).toBe(true);
+    expect(schema.safeParse({ actions: [{ type: 'launch_app', path: 'C:\\Windows\\notepad.exe', args: ['a.txt'] }] }).success).toBe(true);
+    expect(schema.safeParse({ actions: [{ type: 'set_window_frame', window: 70, x: 10, width: 800 }] }).success).toBe(true);
+    expect(schema.safeParse({ actions: [{ type: 'invoke_menu', window: 70, path: ['File', 'Save'] }] }).success).toBe(true);
+    expect(schema.safeParse({ actions: [{ type: 'invoke_menu', window: 70, path: [] }] }).success).toBe(false);
+    expect(schema.safeParse({ actions: [{ type: 'launch_app', path: '' }] }).success).toBe(false);
 
     const missingFrame = await handlers.get('computer')!({ actions: [{ type: 'click', x: 10, y: 20 }] });
     expect(missingFrame.isError).toBe(true);
@@ -110,6 +117,24 @@ describe('Desktop MCP driver seam', () => {
     expect(calls.at(-1)).toMatchObject({
       frameId: 7,
       actions: [{ type: 'click', x: 10, y: 20, delivery: 'background' }]
+    });
+
+    const management = await handlers.get('computer')!({
+      actions: [
+        { type: 'launch_app', path: 'C:\\Windows\\notepad.exe', args: ['a.txt'] },
+        { type: 'set_window_frame', window: 70, x: 10, width: 800 },
+        { type: 'invoke_menu', window: 70, path: ['File', 'Save'] },
+        { type: 'type', text: 'hi', window: 70, delivery: 'background' }
+      ]
+    });
+    expect(management.isError).not.toBe(true);
+    expect(calls.at(-1)).toMatchObject({
+      actions: [
+        { type: 'launch_app', path: 'C:\\Windows\\notepad.exe', args: ['a.txt'] },
+        { type: 'set_window_frame', window: 70, x: 10, width: 800 },
+        { type: 'invoke_menu', window: 70, path: ['File', 'Save'] },
+        { type: 'type', text: 'hi', window: 70, delivery: 'background' }
+      ]
     });
   });
 });

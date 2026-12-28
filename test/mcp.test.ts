@@ -1198,21 +1198,22 @@ describe('surface boundaries', () => {
     const coreBytes = Buffer.byteLength(JSON.stringify(coreTools), 'utf8');
     const desktopBytes = Buffer.byteLength(JSON.stringify(desktopTools), 'utf8');
     expect(coreBytes, `core tools/list is ${coreBytes} bytes`).toBeLessThan(36_000);
-    expect(desktopBytes, `desktop tools/list is ${desktopBytes} bytes`).toBeLessThan(8_500);
+    expect(desktopBytes, `desktop tools/list is ${desktopBytes} bytes`).toBeLessThan(10_400);
 
     // Per tool as well as per surface, so one schema cannot quietly eat the whole budget
     // while the total stays under it. `computer` is the largest by design: fourteen
     // discriminated action variants, each spelling out its own arguments, is what keeps
     // its validation errors small and its action set explicit. `exec_command` earns a narrow
     // exception for the `cmds` contract that removes whole connector round trips, including
-    // the one-shell and per-command-exit semantics. The 4.3.2 `delivery` field on the four
-    // pointer variants is part of that explicit action set, so the ceiling sits just above
-    // the schema it produces.
+    // the one-shell and per-command-exit semantics. The 4.3.2 `delivery` field and the
+    // 4.4.0 background typing, launch_app, set_window_frame and invoke_menu actions are
+    // part of that explicit action set, so the ceiling sits just above the schema they
+    // produce.
     for (const tool of [...coreTools, ...desktopTools]) {
       const bytes = Buffer.byteLength(JSON.stringify(tool), 'utf8');
       const budget =
         tool.name === 'computer'
-          ? 6_800
+          ? 8_600
           : tool.name === 'apply_patch'
             ? 5_000
             : tool.name === 'exec_command'

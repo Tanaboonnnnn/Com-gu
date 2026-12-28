@@ -63,12 +63,19 @@ public static class Clf {
   const uint WM_MBUTTONDOWN = 0x0207, WM_MBUTTONUP = 0x0208, WM_MBUTTONDBLCLK = 0x0209;
   const uint WM_MOUSEWHEEL = 0x020A, WM_MOUSEHWHEEL = 0x020E;
   const uint MK_LBUTTON = 0x0001, MK_RBUTTON = 0x0002, MK_MBUTTON = 0x0010;
+  const uint WM_KEYDOWN = 0x0100, WM_KEYUP = 0x0101, WM_CHAR = 0x0102;
 
   [DllImport("user32.dll", SetLastError = true)]
   static extern uint SendInput(uint n, INPUT[] inputs, int size);
   [DllImport("user32.dll", SetLastError = true)]
   static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
   [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr hWnd, ref POINT p);
+  [DllImport("user32.dll", SetLastError = true)]
+  static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
+  [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern bool CreateProcess(string lpApplicationName, StringBuilder lpCommandLine, IntPtr lpProcessAttributes, IntPtr lpThreadAttributes, bool bInheritHandles, uint dwCreationFlags, IntPtr lpEnvironment, string lpCurrentDirectory, ref STARTUPINFO lpStartupInfo, out PROCESS_INFORMATION lpProcessInformation);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
   [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
@@ -93,6 +100,23 @@ public static class Clf {
 
   public struct POINT { public int X, Y; }
   public struct RECT { public int Left, Top, Right, Bottom; }
+  [StructLayout(LayoutKind.Sequential)]
+  struct GUITHREADINFO {
+    public int cbSize;
+    public uint flags;
+    public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
+    public RECT rcCaret;
+  }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  struct STARTUPINFO {
+    public int cb;
+    public string lpReserved, lpDesktop, lpTitle;
+    public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+    public short wShowWindow, cbReserved2;
+    public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  struct PROCESS_INFORMATION { public IntPtr hProcess, hThread; public int dwProcessId, dwThreadId; }
   delegate bool EnumProc(IntPtr h, IntPtr lp);
 
   static int VX { get { return GetSystemMetrics(76); } }
@@ -308,6 +332,95 @@ public static class Clf {
     return PostMessage(h, up, IntPtr.Zero, MouseLParam(cx, cy));
   }
 
+  /** Focused child HWND of the target window's thread, or 0 when focus is elsewhere. */
+  public static long FocusedChild(long handle) {
+    IntPtr h = new IntPtr(handle);
+    uint pid;
+    uint thread = GetWindowThreadProcessId(h, out pid);
+    if (thread == 0) return 0;
+    GUITHREADINFO info = new GUITHREADINFO();
+    info.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+    if (!GetGUIThreadInfo(thread, ref info)) return 0;
+    IntPtr focus = info.hwndFocus;
+    if (focus == IntPtr.Zero) return 0;
+    if (focus != h && GetAncestor(focus, 2) != GetAncestor(h, 2)) return 0;
+    return focus.ToInt64();
+  }
+
+  /** Posts WM_CHAR to a control without changing focus. */
+  public static bool PostText(long handle, string text) {
+    IntPtr h = new IntPtr(handle);
+    foreach (char c in text) {
+      if (c == '\r') continue;
+      char ch = c == '\n' ? '\r' : c;
+      if (!PostMessage(h, WM_CHAR, new IntPtr((int)ch), new IntPtr(1))) return false;
+    }
+    return true;
+  }
+
+  /** Posts a key down/up pair to a control without changing focus. */
+  public static bool PostKeys(long handle, ushort[] vks) {
+    IntPtr h = new IntPtr(handle);
+    for (int i = 0; i < vks.Length; i++) {
+      if (!PostMessage(h, WM_KEYDOWN, new IntPtr((int)vks[i]), new IntPtr(1))) return false;
+    }
+    for (int i = vks.Length - 1; i >= 0; i--) {
+      if (!PostMessage(h, WM_KEYUP, new IntPtr((int)vks[i]), new IntPtr(unchecked((int)0xC0000001)))) return false;
+    }
+    return true;
+  }
+
+  /** Moves or resizes a window without activating it. */
+  public static string SetFrame(long handle, int x, int y, int w, int h, bool hasX, bool hasY, bool hasW, bool hasH) {
+    IntPtr hwnd = new IntPtr(handle);
+    RECT r;
+    if (!IsWindow(hwnd) || !GetWindowRect(hwnd, out r)) throw new Exception("WINDOW_NOT_FOUND: no window with that id is open.");
+    int nx = hasX ? x : r.Left;
+    int ny = hasY ? y : r.Top;
+    int nw = hasW ? w : r.Right - r.Left;
+    int nh = hasH ? h : r.Bottom - r.Top;
+    if (nw <= 0 || nh <= 0) throw new Exception("INVALID_ARGUMENT: window width and height must be positive.");
+    const uint SWP_NOZORDER = 0x0004, SWP_NOACTIVATE = 0x0010;
+    if (!SetWindowPos(hwnd, IntPtr.Zero, nx, ny, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE))
+      throw new Exception("WINDOW_FRAME_FAILED: Windows refused to move or resize the window.");
+    RECT after;
+    if (!GetWindowRect(hwnd, out after)) throw new Exception("WINDOW_FRAME_FAILED: the window disappeared after moving.");
+    return after.Left + "," + after.Top + "," + (after.Right - after.Left) + "," + (after.Bottom - after.Top);
+  }
+
+  static string QuoteArg(string a) {
+    if (a.Length > 0 && a.IndexOfAny(new char[] { ' ', '\t', '"' }) < 0) return a;
+    StringBuilder sb = new StringBuilder("\"");
+    int backslashes = 0;
+    foreach (char c in a) {
+      if (c == '\\') { backslashes++; continue; }
+      if (c == '"') { sb.Append('\\', backslashes * 2 + 1); sb.Append('"'); backslashes = 0; continue; }
+      if (backslashes > 0) { sb.Append('\\', backslashes); backslashes = 0; }
+      sb.Append(c);
+    }
+    if (backslashes > 0) sb.Append('\\', backslashes * 2);
+    sb.Append('"');
+    return sb.ToString();
+  }
+
+  /** Starts an executable without taking the foreground (SW_SHOWNOACTIVATE). */
+  public static string Launch(string path, string[] args, string cwd) {
+    if (String.IsNullOrWhiteSpace(path) || !System.IO.File.Exists(path))
+      throw new Exception("APP_NOT_FOUND: no executable exists at that path.");
+    StringBuilder cmd = new StringBuilder(QuoteArg(path));
+    if (args != null) foreach (string a in args) { cmd.Append(' '); cmd.Append(QuoteArg(a ?? "")); }
+    STARTUPINFO si = new STARTUPINFO();
+    si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
+    si.dwFlags = 1;
+    si.wShowWindow = 4;
+    PROCESS_INFORMATION pi;
+    if (!CreateProcess(path, cmd, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, String.IsNullOrEmpty(cwd) ? null : cwd, ref si, out pi))
+      throw new Exception("LAUNCH_FAILED: Windows could not start the process (error " + Marshal.GetLastWin32Error() + ").");
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return pi.dwProcessId.ToString();
+  }
+
   static INPUT Key(ushort vk, bool up) {
     INPUT i = new INPUT();
     i.type = INPUT_KEYBOARD;
@@ -521,16 +634,20 @@ public static class Clf {
     if (!IsWindow(h) || IsIconic(h) || !GetWindowRect(h, out r)) return "";
     int w = r.Right - r.Left, height = r.Bottom - r.Top;
     if (w <= 0 || height <= 0) return "";
-    using (Bitmap shot = new Bitmap(w, height))
-    using (Graphics g = Graphics.FromImage(shot)) {
-      IntPtr dc = g.GetHdc();
-      bool ok;
-      try { ok = PrintWindow(h, dc, 2); }
-      finally { g.ReleaseHdc(dc); }
-      if (!ok) return "";
-      if (IsBlank(shot)) return "";
-      return SavePng(shot, maxW, file);
+    // PW_RENDERFULLCONTENT first; some providers return black for it but paint with the
+    // plain flag, so try that once before the caller falls back to screen pixels.
+    foreach (uint flags in new uint[] { 2, 0 }) {
+      using (Bitmap shot = new Bitmap(w, height))
+      using (Graphics g = Graphics.FromImage(shot)) {
+        IntPtr dc = g.GetHdc();
+        bool ok;
+        try { ok = PrintWindow(h, dc, flags); }
+        finally { g.ReleaseHdc(dc); }
+        if (!ok || IsBlank(shot)) continue;
+        return SavePng(shot, maxW, file);
+      }
     }
+    return "";
   }
 }
 '@ -ReferencedAssemblies System.Drawing
@@ -626,7 +743,7 @@ $script:UiSnapshots = [ordered]@{}
 $script:NextUiSnapshotId = 1
 $script:MaxUiSnapshots = 16
 
-function Remember-UiSnapshot([int64]$id, $root, $elements) {
+function Remember-UiSnapshot([int64]$id, $root, $elements, $rows) {
   $snapshotId = $script:NextUiSnapshotId
   $script:NextUiSnapshotId += 1
   $byRuntimeKey = @{}
@@ -634,11 +751,20 @@ function Remember-UiSnapshot([int64]$id, $root, $elements) {
     $key = Ui-RuntimeKey $element
     if ($key -and -not $byRuntimeKey.ContainsKey($key)) { $byRuntimeKey[$key] = $element }
   }
+  $fingerprints = @{}
+  foreach ($row in $rows) {
+    $key = [string]$row.runtimeKey
+    if ($key -and -not $fingerprints.ContainsKey($key)) {
+      $b = $row.bounds
+      $fingerprints[$key] = "$($row.name)|$($row.role)|$($row.enabled)|$($row.offscreen)|$($b.x),$($b.y),$($b.width),$($b.height)"
+    }
+  }
   $snapshotKey = "s$snapshotId"
   $script:UiSnapshots[$snapshotKey] = @{
     window = $id
     rootRuntimeKey = (Ui-RuntimeKey $root)
     elements = $byRuntimeKey
+    fingerprints = $fingerprints
   }
   while ($script:UiSnapshots.Count -gt $script:MaxUiSnapshots) {
     $oldest = @($script:UiSnapshots.Keys)[0]
@@ -650,11 +776,11 @@ function Remember-UiSnapshot([int64]$id, $root, $elements) {
 function Resolve-UiElement([int64]$id, [int]$snapshotId, [string]$runtimeKey) {
   $snapshot = $script:UiSnapshots["s$snapshotId"]
   if ($null -eq $snapshot -or [int64]$snapshot.window -ne $id) {
-    throw "STALE_UI_SNAPSHOT: UI snapshot $snapshotId is no longer active for window $id"
+    throw "STALE_UI_SNAPSHOT: UI snapshot $snapshotId is no longer active for window $id. hint: call observe again for fresh refs."
   }
   $element = $snapshot.elements[$runtimeKey]
   if ($null -eq $element) {
-    throw "UI_ELEMENT_GONE: the referenced UI element is not part of snapshot $snapshotId"
+    throw "UI_ELEMENT_GONE: the referenced UI element is not part of snapshot $snapshotId. hint: call observe again for fresh refs."
   }
   try {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$id)
@@ -664,7 +790,7 @@ function Resolve-UiElement([int64]$id, [int]$snapshotId, [string]$runtimeKey) {
   if ($null -eq $root) { throw "UIA_FAILED: no accessible window with id $id" }
   try {
     if ((Ui-RuntimeKey $root) -ne [string]$snapshot.rootRuntimeKey) {
-      throw "STALE_UI_SNAPSHOT: window $id no longer has the UIA root from snapshot $snapshotId"
+      throw "STALE_UI_SNAPSHOT: window $id no longer has the UIA root from snapshot $snapshotId. hint: call observe again for fresh refs."
     }
     # Reading Current is the liveness check. The element object itself is the cached handle;
     # never rescan by RuntimeId, because Microsoft permits RuntimeId reuse over time.
@@ -676,7 +802,7 @@ function Resolve-UiElement([int64]$id, [int]$snapshotId, [string]$runtimeKey) {
   } catch {
     $message = $_.Exception.Message
     if ($message -match '^[A-Z0-9_]+:') { throw $message }
-    throw "UI_ELEMENT_GONE: the referenced UI element is no longer present"
+    throw "UI_ELEMENT_GONE: the referenced UI element is no longer present. hint: call observe again for fresh refs."
   }
 }
 
@@ -686,16 +812,16 @@ function Act-UiElement($request) {
   $identity = [string]$request.strictWindowIdentity
   if ($strict -gt 0 -and $id -ne $strict) { throw "WINDOW_SCOPE: semantic ref belongs to another window" }
   $element = Resolve-UiElement $id ([int]$request.snapshotId) ([string]$request.runtimeKey)
-  if (-not $element.Current.IsEnabled) { throw "UI_ELEMENT_DISABLED: the referenced element is disabled" }
+  if (-not $element.Current.IsEnabled) { throw "UI_ELEMENT_DISABLED: the referenced element is disabled. hint: wait until the control is enabled or use another control." }
   if ($strict -gt 0 -and $element.Current.IsOffscreen) { throw "UI_ELEMENT_OFFSCREEN: the referenced element is no longer visible" }
   $action = [string]$request.action
   if ($action -eq 'set_value') {
     $pattern = $null
     if (-not $element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
-      throw "UI_VALUE_UNSUPPORTED: the referenced element does not expose ValuePattern"
+      throw "UI_VALUE_UNSUPPORTED: the referenced element does not expose ValuePattern. hint: use click_ref and type instead."
     }
     $value = [System.Windows.Automation.ValuePattern]$pattern
-    if ($value.Current.IsReadOnly) { throw "UI_VALUE_READONLY: the referenced element is read-only" }
+    if ($value.Current.IsReadOnly) { throw "UI_VALUE_READONLY: the referenced element is read-only. hint: use click_ref and type instead." }
     if ($strict -gt 0) { [Clf]::AssertStrictForeground($strict, $identity) }
     $value.SetValue([string]$request.value)
     $route = 'uia'
@@ -745,6 +871,85 @@ function Invoke-UiAtPoint([int64]$id, [int]$x, [int]$y) {
   } catch {
     return $false
   }
+}
+
+function Invoke-MenuPath([int64]$id, [string[]]$path) {
+  try {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$id)
+  } catch {
+    throw "UIA_FAILED: no accessible window with id $id"
+  }
+  if ($null -eq $root) { throw "UIA_FAILED: no accessible window with id $id" }
+  $scope = $root
+  $matched = $null
+  for ($i = 0; $i -lt $path.Count; $i++) {
+    $want = ([string]$path[$i]).Trim().Replace('&', '').ToLowerInvariant()
+    if (-not $want) { throw "INVALID_ARGUMENT: menu path contains an empty segment." }
+    $found = $null
+    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+    $stack = New-Object System.Collections.Stack
+    $first = $null
+    try { $first = $walker.GetFirstChild($scope) } catch { $first = $null }
+    if ($null -ne $first) { $stack.Push($first) }
+    $visited = 0
+    while ($stack.Count -gt 0 -and $visited -lt 4000) {
+      $el = $stack.Pop()
+      $visited += 1
+      $name = ''
+      try { $name = ([string]$el.Current.Name).Trim().Replace('&', '').ToLowerInvariant() } catch { $name = '' }
+      $isMenu = $false
+      try {
+        $type = $el.Current.ControlType
+        $isMenu = ($type -eq [System.Windows.Automation.ControlType]::MenuItem) -or ($type -eq [System.Windows.Automation.ControlType]::MenuBar) -or ($type -eq [System.Windows.Automation.ControlType]::Menu)
+      } catch { $isMenu = $false }
+      if ($isMenu -and $name -eq $want) { $found = $el; break }
+      $sibling = $null
+      try { $sibling = $walker.GetNextSibling($el) } catch { $sibling = $null }
+      if ($null -ne $sibling) { $stack.Push($sibling) }
+      $child = $null
+      try { $child = $walker.GetFirstChild($el) } catch { $child = $null }
+      if ($null -ne $child) { $stack.Push($child) }
+    }
+    if ($null -eq $found) {
+      throw "MENU_NOT_FOUND: no menu item named '$($path[$i])' is exposed by window $id. hint: open the menu first or use click_ref on the item."
+    }
+    $matched = $found
+    if ($i -lt $path.Count - 1) {
+      $expanded = $false
+      $pattern = $null
+      if ($found.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) {
+        try { ([System.Windows.Automation.ExpandCollapsePattern]$pattern).Expand(); $expanded = $true } catch { $expanded = $false }
+      }
+      if (-not $expanded) {
+        $invoke = $null
+        if ($found.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
+          try { ([System.Windows.Automation.InvokePattern]$invoke).Invoke(); $expanded = $true } catch { $expanded = $false }
+        }
+      }
+      if (-not $expanded) {
+        throw "MENU_UNAVAILABLE: menu item '$($path[$i])' cannot be expanded. hint: use click_ref or a coordinate click with delivery='foreground'."
+      }
+      $timer = [Diagnostics.Stopwatch]::StartNew()
+      while ($timer.ElapsedMilliseconds -lt 400) {
+        $probe = $null
+        try { $probe = $walker.GetFirstChild($found) } catch { $probe = $null }
+        if ($null -ne $probe) { break }
+        Start-Sleep -Milliseconds 10
+      }
+      $scope = $found
+    }
+  }
+  $pattern = $null
+  if ($matched.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+    ([System.Windows.Automation.InvokePattern]$pattern).Invoke()
+    return 'uia'
+  }
+  $expand = $null
+  if ($matched.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) {
+    ([System.Windows.Automation.ExpandCollapsePattern]$expand).Expand()
+    return 'uia'
+  }
+  throw "MENU_UNAVAILABLE: menu item '$($path[-1])' exposes no Invoke or Expand pattern. hint: use click_ref or a coordinate click with delivery='foreground'."
 }
 
 function Find-UiElements($request) {
@@ -825,13 +1030,35 @@ function Find-UiElements($request) {
   } catch {
     throw "UIA_FAILED: $($_.Exception.Message)"
   }
-  $snapshotId = Remember-UiSnapshot $id $root $handles
+  $snapshotId = Remember-UiSnapshot $id $root $handles $found
+  $delta = $null
+  if ($request.since) {
+    $previous = $script:UiSnapshots["s$([int]$request.since)"]
+    if ($null -eq $previous -or [int64]$previous.window -ne $id) {
+      throw "STALE_UI_SNAPSHOT: UI snapshot $($request.since) is no longer active for window $id. hint: call observe without since for a fresh snapshot."
+    }
+    $current = $script:UiSnapshots["s$snapshotId"].fingerprints
+    $added = @(); $changed = @(); $removed = @(); $unchanged = 0
+    foreach ($key in $current.Keys) {
+      if (-not $previous.fingerprints.ContainsKey($key)) { $added += $key }
+      elseif ($previous.fingerprints[$key] -ne $current[$key]) { $changed += $key }
+      else { $unchanged += 1 }
+    }
+    foreach ($key in $previous.fingerprints.Keys) {
+      if (-not $current.ContainsKey($key)) { $removed += $key }
+    }
+    $delta = @{ added = @($added); changed = @($changed); removed = @($removed); unchanged = $unchanged }
+    $changedKeys = @{}
+    foreach ($key in @($added) + @($changed)) { $changedKeys[$key] = $true }
+    $found = @($found | Where-Object { $changedKeys.ContainsKey([string]$_.runtimeKey) })
+  }
   return @{
     window = $id
     snapshotId = $snapshotId
     elements = @($found)
     visited = $visited
     truncated = ($visited -ge $visitLimit -and $found.Count -lt $limit)
+    delta = $delta
   }
 }
 
@@ -890,10 +1117,10 @@ function Assert-BackgroundFrame($frame) {
     $geometry = if ($frame.windowGeometry) { $frame.windowGeometry } else { $region }
     $row = Get-WindowRow $id
     if ($null -eq $row -or $row.state -eq 'minimized') {
-      throw "STALE_FRAME: target window $id is no longer drawable"
+      throw "STALE_FRAME: target window $id is no longer drawable. hint: take a fresh screenshot and use its frameId."
     }
     if ($row.x -ne [int]$geometry.x -or $row.y -ne [int]$geometry.y -or $row.width -ne [int]$geometry.width -or $row.height -ne [int]$geometry.height) {
-      throw "STALE_FRAME: target window $id moved or resized after frame $($frame.id)"
+      throw "STALE_FRAME: target window $id moved or resized after frame $($frame.id). hint: take a fresh screenshot and use its frameId."
     }
     return
   }
@@ -903,7 +1130,7 @@ function Assert-BackgroundFrame($frame) {
   if ([int]$region.x -lt [int]$screen.virtual.x -or [int]$region.y -lt [int]$screen.virtual.y -or
       $right -gt ([int]$screen.virtual.x + [int]$screen.virtual.width) -or
       $bottom -gt ([int]$screen.virtual.y + [int]$screen.virtual.height)) {
-    throw "STALE_FRAME: desktop geometry changed after frame $($frame.id)"
+    throw "STALE_FRAME: desktop geometry changed after frame $($frame.id). hint: take a fresh screenshot and use its frameId."
   }
 }
 
@@ -914,7 +1141,7 @@ function Focus-FrameWindow($frame) {
   Assert-Focused $id
   $after = Get-WindowRow $id
   if ($null -eq $after -or $after.x -ne [int]$geometry.x -or $after.y -ne [int]$geometry.y -or $after.width -ne [int]$geometry.width -or $after.height -ne [int]$geometry.height) {
-    throw "STALE_FRAME: target window $id changed geometry while it was activated"
+    throw "STALE_FRAME: target window $id changed geometry while it was activated. hint: take a fresh screenshot and use its frameId."
   }
 }
 
@@ -930,10 +1157,10 @@ function Assert-CoordinateFrame($frame, [int64]$strictWindowId = 0, [string]$str
     $geometry = if ($frame.windowGeometry) { $frame.windowGeometry } else { $region }
     $row = Get-WindowRow $id
     if ($null -eq $row -or $row.state -eq 'minimized') {
-      throw "STALE_FRAME: target window $id is no longer drawable"
+      throw "STALE_FRAME: target window $id is no longer drawable. hint: take a fresh screenshot and use its frameId."
     }
     if ($row.x -ne [int]$geometry.x -or $row.y -ne [int]$geometry.y -or $row.width -ne [int]$geometry.width -or $row.height -ne [int]$geometry.height) {
-      throw "STALE_FRAME: target window $id moved or resized after frame $($frame.id)"
+      throw "STALE_FRAME: target window $id moved or resized after frame $($frame.id). hint: take a fresh screenshot and use its frameId."
     }
     # A background snapshot is safe to observe, but physical coordinates must land on that
     # exact window rather than on an overlay. Focus only here, on the mutating path.
@@ -944,7 +1171,7 @@ function Assert-CoordinateFrame($frame, [int64]$strictWindowId = 0, [string]$str
     Assert-Focused $id
     $after = Get-WindowRow $id
     if ($null -eq $after -or $after.x -ne [int]$geometry.x -or $after.y -ne [int]$geometry.y -or $after.width -ne [int]$geometry.width -or $after.height -ne [int]$geometry.height) {
-      throw "STALE_FRAME: target window $id changed geometry while it was activated"
+      throw "STALE_FRAME: target window $id changed geometry while it was activated. hint: take a fresh screenshot and use its frameId."
     }
     return
   }
@@ -954,7 +1181,7 @@ function Assert-CoordinateFrame($frame, [int64]$strictWindowId = 0, [string]$str
   if ([int]$region.x -lt [int]$screen.virtual.x -or [int]$region.y -lt [int]$screen.virtual.y -or
       $right -gt ([int]$screen.virtual.x + [int]$screen.virtual.width) -or
       $bottom -gt ([int]$screen.virtual.y + [int]$screen.virtual.height)) {
-    throw "STALE_FRAME: desktop geometry changed after frame $($frame.id)"
+    throw "STALE_FRAME: desktop geometry changed after frame $($frame.id). hint: take a fresh screenshot and use its frameId."
   }
 }
 
@@ -991,6 +1218,7 @@ function Handle-Request($request) {
       $result.elements = @($ui.elements)
       $result.visited = $ui.visited
       $result.truncated = $ui.truncated
+      if ($null -ne $ui.delta) { $result.delta = $ui.delta }
     }
     'act_ui' {
       $ui = Act-UiElement $request
@@ -1018,12 +1246,14 @@ function Handle-Request($request) {
           role = if ($request.role) { $request.role } else { '' }
           maxResults = $request.maxResults
           maxVisited = $request.maxVisited
+          since = $request.since
         }
         $ui = Find-UiElements $uiRequest
         $result.snapshotId = $ui.snapshotId
         $result.elements = @($ui.elements)
         $result.visited = $ui.visited
         $result.truncated = $ui.truncated
+        if ($null -ne $ui.delta) { $result.delta = $ui.delta }
       }
     }
     'focus' {
@@ -1126,19 +1356,63 @@ function Handle-Request($request) {
               $routes += $route
             }
             'type' {
-              # Background pointer delivery leaves the target unfocused. Typing still uses
-              # physical input, so when the caller named the frame's window, make sure that
-              # window is foreground first instead of typing into whatever else has focus.
-              if ($request.frame -and $request.frame.window -and [Clf]::ForegroundId() -ne [int64]$request.frame.window) {
-                Assert-Focused ([int64]$request.frame.window)
+              $delivery = if ($a.delivery) { [string]$a.delivery } else { 'auto' }
+              $targetId = if ($a.window) { [int64]$a.window } elseif ($request.frame -and $request.frame.window) { [int64]$request.frame.window } else { 0 }
+              $route = $null
+              if ($delivery -ne 'foreground' -and $targetId -gt 0) {
+                $focus = [Clf]::FocusedChild($targetId)
+                if ($focus -ne 0 -and [Clf]::PostText($focus, [string]$a.text)) { $route = 'post_message' }
+                elseif ($delivery -eq 'background') {
+                  throw "BACKGROUND_UNAVAILABLE: the target window has no focused control that accepts posted text; no input was sent. hint: focus the window and retry with delivery='foreground'."
+                }
               }
-              [Clf]::Type([string]$a.text); $routes += 'sendinput'
+              if ($null -eq $route) {
+                if ($delivery -eq 'background') {
+                  throw "BACKGROUND_UNAVAILABLE: background typing needs a target window; no input was sent. hint: pass window or frameId, or use delivery='foreground'."
+                }
+                if ($targetId -gt 0 -and [Clf]::ForegroundId() -ne $targetId) { Assert-Focused $targetId }
+                [Clf]::Type([string]$a.text); $route = 'sendinput'
+              }
+              $routes += $route
             }
             'keypress' {
-              if ($request.frame -and $request.frame.window -and [Clf]::ForegroundId() -ne [int64]$request.frame.window) {
-                Assert-Focused ([int64]$request.frame.window)
+              $delivery = if ($a.delivery) { [string]$a.delivery } else { 'auto' }
+              $targetId = if ($a.window) { [int64]$a.window } elseif ($request.frame -and $request.frame.window) { [int64]$request.frame.window } else { 0 }
+              $keys = @($a.keys | ForEach-Object { Vk $_ })
+              $modifier = $false
+              foreach ($k in $keys) { if ($k -in @(0x10,0x11,0x12,0x5B)) { $modifier = $true } }
+              $route = $null
+              if ($delivery -ne 'foreground' -and $targetId -gt 0) {
+                if ($keys.Count -eq 1 -and -not $modifier) {
+                  $focus = [Clf]::FocusedChild($targetId)
+                  if ($focus -ne 0 -and [Clf]::PostKeys($focus, [uint16[]]$keys)) { $route = 'post_message' }
+                }
+                if ($null -eq $route -and $delivery -eq 'background') {
+                  throw "BACKGROUND_UNAVAILABLE: background keypress supports a single non-modifier key on a focused control; no input was sent. hint: retry with delivery='foreground'."
+                }
               }
-              [Clf]::Press([uint16[]]@($a.keys | ForEach-Object { Vk $_ })); $routes += 'sendinput'
+              if ($null -eq $route) {
+                if ($delivery -eq 'background') {
+                  throw "BACKGROUND_UNAVAILABLE: background keypress needs a target window; no input was sent. hint: pass window or frameId, or use delivery='foreground'."
+                }
+                if ($targetId -gt 0 -and [Clf]::ForegroundId() -ne $targetId) { Assert-Focused $targetId }
+                [Clf]::Press([uint16[]]$keys); $route = 'sendinput'
+              }
+              $routes += $route
+            }
+            'set_window_frame' {
+              $null = [Clf]::SetFrame([int64]$a.window, [int]$a.x, [int]$a.y, [int]$a.width, [int]$a.height, [bool]$a.hasX, [bool]$a.hasY, [bool]$a.hasW, [bool]$a.hasH)
+              $routes += 'window'
+            }
+            'launch_app' {
+              $launchArgs = @()
+              if ($a.args) { $launchArgs = @($a.args) }
+              $null = [Clf]::Launch([string]$a.path, [string[]]$launchArgs, [string]$a.cwd)
+              $routes += 'process'
+            }
+            'invoke_menu' {
+              $route = Invoke-MenuPath ([int64]$a.window) ([string[]]@($a.path))
+              $routes += $route
             }
             'focus'        { Assert-Focused ([int64]$a.window); $routes += 'focus' }
             default        { throw "BAD_ACTION: Unknown action: $($a.type)" }

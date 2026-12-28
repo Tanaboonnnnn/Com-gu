@@ -15,7 +15,7 @@
  */
 
 import { z } from 'zod';
-import type { Action, VerificationSpec } from '../computer/index.js';
+import type { Action, UiDelta, VerificationSpec } from '../computer/index.js';
 import {
   DEFAULT_SCREENSHOT_WIDTH,
   MAX_SCREENSHOT_WIDTH,
@@ -92,12 +92,53 @@ const computerActionArg = z.discriminatedUnion('type', [
     })
     .strict()
     .describe('Scroll at a point.'),
-  z.object({ type: z.literal('type'), text: z.string().max(4000) }).strict().describe('Type text into whatever has focus.'),
   z
-    .object({ type: z.literal('keypress'), keys: z.array(z.string().max(20)).min(1).max(6) })
+    .object({
+      type: z.literal('type'),
+      text: z.string().max(4000),
+      window: windowIdArg.optional(),
+      delivery: deliveryArg.optional()
+    })
+    .strict()
+    .describe('Type text into the focused control; window targets a background window.'),
+  z
+    .object({
+      type: z.literal('keypress'),
+      keys: z.array(z.string().max(20)).min(1).max(6),
+      window: windowIdArg.optional(),
+      delivery: deliveryArg.optional()
+    })
     .strict()
     .describe('Press keys together, e.g. ["ctrl","s"].'),
   z.object({ type: z.literal('focus'), window: windowIdArg }).strict().describe('Bring a window to the front.'),
+  z
+    .object({
+      type: z.literal('launch_app'),
+      path: z.string().min(1).max(4096),
+      args: z.array(z.string().max(2000)).max(64).optional(),
+      cwd: z.string().max(4096).optional()
+    })
+    .strict()
+    .describe('Start an executable without taking focus.'),
+  z
+    .object({
+      type: z.literal('set_window_frame'),
+      window: windowIdArg,
+      x: z.number().int().min(-100_000).max(100_000).optional(),
+      y: z.number().int().min(-100_000).max(100_000).optional(),
+      width: z.number().int().min(1).max(100_000).optional(),
+      height: z.number().int().min(1).max(100_000).optional()
+    })
+    .strict()
+    .describe('Move or resize a window without activating it.'),
+  z
+    .object({
+      type: z.literal('invoke_menu'),
+      window: windowIdArg,
+      path: z.array(z.string().min(1).max(200)).min(1).max(8)
+    })
+    .strict()
+    .describe('Invoke a menu item by its path.'),
   z.object({ type: z.literal('wait'), ms: z.number().int().min(0).max(10_000).optional() }).strict().describe('Pause.'),
   z.object({ type: z.literal('read_clipboard') }).strict().describe('Return the clipboard text.'),
   z
@@ -160,7 +201,13 @@ export function registerDesktopTools(
               .min(1)
               .max(MAX_WINDOW_RESULTS)
               .optional()
-              .describe('Maximum controls or windows returned. Default 60.')
+              .describe('Maximum controls or windows returned. Default 60.'),
+            since: z
+              .number()
+              .int()
+              .min(1)
+              .optional()
+              .describe('UI snapshot id: return only controls added or changed since it.')
           })
           .superRefine((input, ctx) => {
             const what = input.wait_for ? (input.what ?? 'window') : (input.what ?? 'active');
@@ -181,6 +228,9 @@ export function registerDesktopTools(
             const capturesImage = what !== 'windows' && what !== 'ui' && input.screenshot !== false;
             if (input.max_width !== undefined && !capturesImage) {
               ctx.addIssue({ code: 'custom', path: ['max_width'], message: 'max_width requires a screenshot-producing observation' });
+            }
+            if (input.since !== undefined && what === 'windows') {
+              ctx.addIssue({ code: 'custom', path: ['since'], message: 'since is not used with what=windows' });
             }
           })
           .strict(),
@@ -239,11 +289,18 @@ export function registerDesktopTools(
               kind: 'ui',
               window: target,
               query: input.match,
-              maxResults: input.max_elements
+              maxResults: input.max_elements,
+              since: input.since
             });
             noteCount(result.elements.length);
+            const deltaLine = describeDelta(result.delta);
             if (result.elements.length === 0) {
-              return ok(prefix(waited, `No controls in window ${result.window} match "${input.match}".`));
+              return ok(
+                prefix(
+                  waited,
+                  `No controls in window ${result.window} match "${input.match}".${deltaLine ? `\n${deltaLine}` : ''}`
+                )
+              );
             }
             const lines = result.elements.map((element, index) => {
               const desktop = `${element.bounds.x},${element.bounds.y} ${element.bounds.width}x${element.bounds.height}`;
@@ -252,7 +309,8 @@ export function registerDesktopTools(
               const flags = `${element.enabled ? '' : ' disabled'}${element.offscreen ? ' offscreen' : ''}`;
               return `${index + 1}. ${element.ref} ${element.role} ${JSON.stringify(element.name)}${id} desktop=${desktop}${image}${flags}`;
             });
-            return ok(prefix(waited, `window: ${result.window}\nsnapshot: ${result.snapshotId}\n${lines.join('\n')}`));
+            const header = `window: ${result.window}\nsnapshot: ${result.snapshotId}${deltaLine ? `\n${deltaLine}` : ''}`;
+            return ok(prefix(waited, `${header}\n${lines.join('\n')}`));
           }
 
           // A bare "what is on screen right now" with no window at all: cheapest possible
@@ -272,7 +330,8 @@ export function registerDesktopTools(
               maxWidth: input.max_width,
               maxElements: input.max_elements,
               includeScreenshot: wantsShot,
-              includeUi: true
+              includeUi: true,
+              since: input.since
             });
           } catch (err) {
             // "There is no foreground window" is a real state of a Windows desktop — a
@@ -307,6 +366,8 @@ export function registerDesktopTools(
             `bounds: ${state.window.x},${state.window.y} ${state.window.width}x${state.window.height}`
           ];
           if (state.snapshotId !== null) lines.push(`snapshot: ${state.snapshotId}`);
+          const stateDelta = describeDelta(state.delta);
+          if (stateDelta) lines.push(stateDelta);
           if (state.screenshotUnavailable) lines.push(state.screenshotUnavailable);
           if (state.screenshot) {
             lines.push(
@@ -476,13 +537,32 @@ export function registerDesktopTools(
                 parsed.push({ type: 'drag', path: a.path, button: a.button, delivery: a.delivery });
                 break;
               case 'type':
-                parsed.push({ type: 'type', text: a.text });
+                parsed.push({
+                  type: 'type',
+                  text: a.text,
+                  ...(a.window === undefined ? {} : { window: a.window }),
+                  ...(a.delivery === undefined ? {} : { delivery: a.delivery })
+                });
                 break;
               case 'keypress':
-                parsed.push({ type: 'keypress', keys: a.keys });
+                parsed.push({
+                  type: 'keypress',
+                  keys: a.keys,
+                  ...(a.window === undefined ? {} : { window: a.window }),
+                  ...(a.delivery === undefined ? {} : { delivery: a.delivery })
+                });
                 break;
               case 'focus':
                 parsed.push({ type: 'focus', window: a.window });
+                break;
+              case 'launch_app':
+                parsed.push({ type: 'launch_app', path: a.path, args: a.args, cwd: a.cwd });
+                break;
+              case 'set_window_frame':
+                parsed.push({ type: 'set_window_frame', window: a.window, x: a.x, y: a.y, width: a.width, height: a.height });
+                break;
+              case 'invoke_menu':
+                parsed.push({ type: 'invoke_menu', window: a.window, path: a.path });
                 break;
               case 'wait':
                 parsed.push({ type: 'wait', ms: a.ms });
@@ -589,6 +669,11 @@ export function registerDesktopTools(
         })
     );
   }
+}
+
+function describeDelta(delta: UiDelta | null | undefined): string | null {
+  if (!delta) return null;
+  return `ui delta: +${delta.added.length} added, ~${delta.changed.length} changed, -${delta.removed.length} removed, ${delta.unchanged} unchanged`;
 }
 
 function prefix(note: string | null, body: string): string {

@@ -3,6 +3,7 @@ import type {
   ActionResult,
   Rect,
   Screenshot,
+  UiDelta,
   UiElementInfo,
   VerificationResult,
   VerificationSpec,
@@ -38,7 +39,7 @@ export interface DesktopCapabilities {
 export type DesktopObserveRequest =
   | { kind: 'active'; withIdentity?: boolean }
   | { kind: 'windows' }
-  | { kind: 'ui'; window?: number; query?: string; role?: string; maxResults?: number }
+  | { kind: 'ui'; window?: number; query?: string; role?: string; maxResults?: number; since?: number }
   | {
       kind: 'state';
       window?: number;
@@ -47,6 +48,7 @@ export type DesktopObserveRequest =
       includeScreenshot?: boolean;
       includeUi?: boolean;
       withIdentity?: boolean;
+      since?: number;
     }
   | { kind: 'wait-window'; title?: string; process?: string; foreground?: boolean; timeoutMs?: number }
   | { kind: 'screenshot'; window?: number; full?: boolean; maxWidth?: number; crop?: Rect };
@@ -54,13 +56,14 @@ export type DesktopObserveRequest =
 export type DesktopObserveResult =
   | ({ kind: 'active' } & { window: WindowInfo | null; screen: Rect })
   | ({ kind: 'windows' } & { windows: WindowInfo[]; screen: Rect })
-  | ({ kind: 'ui' } & { window: number; snapshotId: number; elements: UiElementInfo[] })
+  | ({ kind: 'ui' } & { window: number; snapshotId: number; elements: UiElementInfo[]; delta: UiDelta | null })
   | ({ kind: 'state' } & {
       window: WindowInfo;
       snapshotId: number | null;
       screenshot: Screenshot | null;
       screenshotUnavailable?: string;
       elements: UiElementInfo[];
+      delta: UiDelta | null;
     })
   | ({ kind: 'wait-window' } & { window: WindowInfo })
   | ({ kind: 'screenshot' } & { screenshot: Screenshot });

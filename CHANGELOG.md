@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.4.0]
+
+- Background typing: `type` and `keypress` accept `window` and `delivery` (`auto` by default). With a target window they post `WM_CHAR` / `WM_KEYDOWN` to the window's focused control without stealing focus, and fall back to foreground `SendInput` when no focused control accepts posted input; `delivery: 'background'` refuses with `BACKGROUND_UNAVAILABLE` and a hint instead. Background keypress covers a single non-modifier key; chords use foreground delivery.
+- New `computer` actions: `launch_app` starts an executable with `SW_SHOWNOACTIVATE` (no focus steal), `set_window_frame` moves or resizes a window without activating it, and `invoke_menu` invokes a menu item by its path through UI Automation. Results report the `process`, `window` and `uia` routes.
+- UIA deltas: `observe` accepts `since` (a previous `snapshot` id) and returns only controls added or changed since that snapshot, plus a `ui delta` summary of added, changed, removed and unchanged counts.
+- Structured refusals now carry hints for stale frames, stale UI snapshots, missing or disabled controls, read-only values and unavailable background input.
+- Window capture retries `PrintWindow` with the plain flag when `PW_RENDERFULLCONTENT` returns an all-black image before falling back to `screen_fallback`.
+
 ## [4.3.2]
 
 - Computer use is now background-first for pointer input. A coordinate `click`, `double_click`, `scroll` or `drag` on a window frame first tries a UI Automation hit-test and `InvokePattern` at the point, then posts the mouse messages directly to the window when the point is not covered by another window, and only falls back to foreground `SendInput` when neither works. Background delivery leaves the foreground window alone, so an agent can work with a window that is partly covered without stealing focus.

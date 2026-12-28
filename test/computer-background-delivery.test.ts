@@ -3,6 +3,16 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 const fake = vi.hoisted(() => ({
   requests: [] as Array<Record<string, unknown>>,
   actReply: { ok: true, routes: ['post_message'], cursor: { x: 10, y: 10 }, completed_count: 1 } as Record<string, unknown>,
+  findUiReply: {
+    ok: true,
+    window: 70,
+    snapshotId: 5,
+    elements: [],
+    visited: 1,
+    truncated: false,
+    delta: { added: ['1.2'], changed: [], removed: ['1.3'], unchanged: 4 }
+  } as Record<string, unknown>,
+  snapshotDelta: null as Record<string, unknown> | null,
   child: undefined as undefined | { exitCode: number | null; emit(event: string): void }
 }));
 
@@ -23,7 +33,7 @@ vi.mock('node:child_process', async () => {
             callback(null);
             void (async () => {
               if (request.op === 'capture' || request.op === 'snapshot') {
-                await writeFile(String(request.file), 'mock pixel data');
+                if (request.file) await writeFile(String(request.file), 'mock pixel data');
                 return {
                   ok: true,
                   region: { x: 10, y: 10, width: 60, height: 40 },
@@ -42,9 +52,11 @@ vi.mock('node:child_process', async () => {
                     height: 40
                   },
                   snapshotId: 4,
-                  elements: []
+                  elements: [],
+                  ...(fake.snapshotDelta ? { delta: fake.snapshotDelta } : {})
                 };
               }
+              if (request.op === 'find_ui') return fake.findUiReply;
               if (request.op === 'act') return fake.actReply;
               return { ok: true, cursor: { x: 10, y: 10 } };
             })().then((reply) => child.stdout.emit('data', Buffer.from(JSON.stringify(reply) + '\n')));
@@ -77,7 +89,7 @@ vi.mock('../src/main/exec.js', () => ({
 }));
 vi.mock('../src/main/logger.js', () => ({ logInfo: vi.fn(), logWarn: vi.fn() }));
 
-import { act, screenshot, stopComputerHelper } from '../src/main/computer/index.js';
+import { act, findUi, getWindowState, screenshot, stopComputerHelper } from '../src/main/computer/index.js';
 import { HELPER_SCRIPT } from '../src/main/computer/helper.js';
 import { createWindowsDesktopDriver } from '../src/main/desktop/windows.js';
 
@@ -95,6 +107,22 @@ describe('background-first pointer delivery contract', () => {
     expect(HELPER_SCRIPT).toContain('delivery');
     expect(HELPER_SCRIPT).toContain('CAPTURE_UNAVAILABLE');
     expect(HELPER_SCRIPT).toContain('IsBlank');
+  });
+
+  it('ships background typing, window management, menu invocation and UIA deltas in the helper', () => {
+    expect(HELPER_SCRIPT).toContain('FocusedChild');
+    expect(HELPER_SCRIPT).toContain('PostText');
+    expect(HELPER_SCRIPT).toContain('PostKeys');
+    expect(HELPER_SCRIPT).toContain('WM_CHAR');
+    expect(HELPER_SCRIPT).toContain('WM_KEYDOWN');
+    expect(HELPER_SCRIPT).toContain('SetFrame');
+    expect(HELPER_SCRIPT).toContain('WINDOW_FRAME_FAILED');
+    expect(HELPER_SCRIPT).toContain('Launch');
+    expect(HELPER_SCRIPT).toContain('APP_NOT_FOUND');
+    expect(HELPER_SCRIPT).toContain('Invoke-MenuPath');
+    expect(HELPER_SCRIPT).toContain('MENU_NOT_FOUND');
+    expect(HELPER_SCRIPT).toContain('fingerprints');
+    expect(HELPER_SCRIPT).toContain('STALE_UI_SNAPSHOT');
   });
 });
 
@@ -153,6 +181,60 @@ describe('background-first pointer delivery protocol', () => {
     ).rejects.toThrow(
       /BACKGROUND_OCCLUDED: another window covers the requested point.*hint: retry with delivery='foreground'/
     );
+  });
+
+  it('passes window and delivery for background typing and maps post_message', async () => {
+    fake.actReply = { ok: true, routes: ['post_message', 'post_message'], cursor: { x: 10, y: 10 }, completed_count: 2 };
+    const result = await act([
+      { type: 'type', text: 'hi', window: 70, delivery: 'background' },
+      { type: 'keypress', keys: ['enter'], window: 70 }
+    ]);
+    expect(result.routes).toEqual(['post_message', 'post_message']);
+    expect(fake.requests.at(-1)).toMatchObject({
+      op: 'act',
+      actions: [
+        { type: 'type', text: 'hi', window: 70, delivery: 'background' },
+        { type: 'keypress', keys: ['enter'], window: 70, delivery: 'auto' }
+      ]
+    });
+  });
+
+  it('maps launch_app, set_window_frame and invoke_menu with their routes', async () => {
+    fake.actReply = { ok: true, routes: ['process', 'window', 'uia'], cursor: { x: 10, y: 10 }, completed_count: 3 };
+    const result = await act([
+      { type: 'launch_app', path: 'C:\\Windows\\notepad.exe', args: ['a.txt'] },
+      { type: 'set_window_frame', window: 70, x: 10, y: 20, width: 800, height: 600 },
+      { type: 'invoke_menu', window: 70, path: ['File', 'Save'] }
+    ]);
+    expect(result.routes).toEqual(['process', 'window', 'uia']);
+    expect(fake.requests.at(-1)).toMatchObject({
+      op: 'act',
+      actions: [
+        { type: 'launch_app', path: 'C:\\Windows\\notepad.exe', args: ['a.txt'], cwd: '' },
+        { type: 'set_window_frame', window: 70, x: 10, y: 20, width: 800, height: 600, hasX: true, hasY: true, hasW: true, hasH: true },
+        { type: 'invoke_menu', window: 70, path: ['File', 'Save'] }
+      ]
+    });
+  });
+
+  it('rejects set_window_frame without any geometry before calling the helper', async () => {
+    const before = fake.requests.length;
+    await expect(act([{ type: 'set_window_frame', window: 70 }])).rejects.toThrow(/INVALID_ARGUMENT: set_window_frame/);
+    expect(fake.requests).toHaveLength(before);
+  });
+
+  it('passes since to find_ui and returns the delta', async () => {
+    const result = await findUi({ window: 70, since: 4 });
+    expect(fake.requests.at(-1)).toMatchObject({ op: 'find_ui', id: 70, since: 4 });
+    expect(result.delta).toEqual({ added: ['1.2'], changed: [], removed: ['1.3'], unchanged: 4 });
+  });
+
+  it('passes since to get_window_state and returns the delta', async () => {
+    fake.snapshotDelta = { added: ['1.2'], changed: ['1.4'], removed: [], unchanged: 2 };
+    const state = await getWindowState({ window: 70, includeScreenshot: false, since: 4 });
+    expect(fake.requests.at(-1)).toMatchObject({ op: 'snapshot', id: 70, since: 4 });
+    expect(state.delta).toEqual({ added: ['1.2'], changed: ['1.4'], removed: [], unchanged: 2 });
+    fake.snapshotDelta = null;
   });
 
   it('refuses background delivery for restricted window input before calling the helper', async () => {

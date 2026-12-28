@@ -108,6 +108,9 @@ export function createWaylandDesktopDriver(portal: WaylandPortalSession): Deskto
     switch (action.type) {
       case 'click_ref': case 'set_value': return fail('Wayland semantic UI control is unsupported by the granted portal interface.');
       case 'focus': return fail('Wayland window focus is unsupported by the granted portal interface.');
+      case 'launch_app': return fail('Wayland app launch is unsupported by the granted portal interface.');
+      case 'set_window_frame': return fail('Wayland window frame changes are unsupported by the granted portal interface.');
+      case 'invoke_menu': return fail('Wayland menu invocation is unsupported by the granted portal interface.');
       case 'move': if (!g.pointer) fail('Wayland pointer permission was not granted by the portal.'); { const p = point(action.x, action.y); await portal.move(p.x, p.y); } return 'sendinput';
       case 'click': case 'double_click': {
         if (!g.pointer) fail('Wayland pointer permission was not granted by the portal.');
