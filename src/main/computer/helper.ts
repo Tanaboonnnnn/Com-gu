@@ -29,6 +29,7 @@ $ProgressPreference = 'SilentlyContinue'
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName WindowsBase
 
 Add-Type -TypeDefinition @'
 using System;
@@ -57,9 +58,17 @@ public static class Clf {
   const uint MOUSEEVENTF_MIDDLEDOWN = 0x0020, MOUSEEVENTF_MIDDLEUP = 0x0040;
   const uint MOUSEEVENTF_WHEEL = 0x0800, MOUSEEVENTF_HWHEEL = 0x1000;
   const uint KEYEVENTF_KEYUP = 0x0002, KEYEVENTF_UNICODE = 0x0004;
+  const uint WM_MOUSEMOVE = 0x0200, WM_LBUTTONDOWN = 0x0201, WM_LBUTTONUP = 0x0202, WM_LBUTTONDBLCLK = 0x0203;
+  const uint WM_RBUTTONDOWN = 0x0204, WM_RBUTTONUP = 0x0205, WM_RBUTTONDBLCLK = 0x0206;
+  const uint WM_MBUTTONDOWN = 0x0207, WM_MBUTTONUP = 0x0208, WM_MBUTTONDBLCLK = 0x0209;
+  const uint WM_MOUSEWHEEL = 0x020A, WM_MOUSEHWHEEL = 0x020E;
+  const uint MK_LBUTTON = 0x0001, MK_RBUTTON = 0x0002, MK_MBUTTON = 0x0010;
 
   [DllImport("user32.dll", SetLastError = true)]
   static extern uint SendInput(uint n, INPUT[] inputs, int size);
+  [DllImport("user32.dll", SetLastError = true)]
+  static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr hWnd, ref POINT p);
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
   [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
@@ -194,6 +203,109 @@ public static class Clf {
     Send(new INPUT[] { Mouse(down, 0, 0, 0) });
     for (int i = 1; i < xs.Length; i++) { Move(xs[i], ys[i]); System.Threading.Thread.Sleep(12); }
     Send(new INPUT[] { Mouse(up, 0, 0, 0) });
+  }
+
+  /** Top-level window that owns a screen pixel, or 0 when nothing is there. */
+  public static long RootAt(int x, int y) {
+    POINT p = new POINT { X = x, Y = y };
+    IntPtr hit = WindowFromPoint(p);
+    if (hit == IntPtr.Zero) return 0;
+    IntPtr root = GetAncestor(hit, 2);
+    return (root == IntPtr.Zero ? hit : root).ToInt64();
+  }
+
+  public static int WindowProcessId(long handle) {
+    uint pid;
+    GetWindowThreadProcessId(new IntPtr(handle), out pid);
+    return (int)pid;
+  }
+
+  static IntPtr MouseLParam(int x, int y) {
+    return new IntPtr((int)((((uint)(y & 0xFFFF)) << 16) | ((uint)(x & 0xFFFF))));
+  }
+
+  static void ButtonMessages(string button, out uint down, out uint up, out uint dbl, out uint keys) {
+    switch (button) {
+      case "right": down = WM_RBUTTONDOWN; up = WM_RBUTTONUP; dbl = WM_RBUTTONDBLCLK; keys = MK_RBUTTON; break;
+      case "middle": case "wheel": down = WM_MBUTTONDOWN; up = WM_MBUTTONUP; dbl = WM_MBUTTONDBLCLK; keys = MK_MBUTTON; break;
+      default: down = WM_LBUTTONDOWN; up = WM_LBUTTONUP; dbl = WM_LBUTTONDBLCLK; keys = MK_LBUTTON; break;
+    }
+  }
+
+  // Background input is posted to the deepest window at the point when it belongs to the
+  // target, the way real mouse input is routed, and to the target itself otherwise.
+  static IntPtr PointTarget(IntPtr target, int x, int y) {
+    POINT p = new POINT { X = x, Y = y };
+    IntPtr hit = WindowFromPoint(p);
+    if (hit != IntPtr.Zero && GetAncestor(hit, 2) == target) return hit;
+    return target;
+  }
+
+  static bool ToClient(IntPtr h, int x, int y, out int cx, out int cy) {
+    POINT p = new POINT { X = x, Y = y };
+    if (!ScreenToClient(h, ref p)) { cx = 0; cy = 0; return false; }
+    cx = p.X; cy = p.Y;
+    return true;
+  }
+
+  /** Posts a click to the window's message queue without moving the pointer or changing focus. */
+  public static bool PostClick(long handle, int x, int y, string button, int times) {
+    IntPtr target = new IntPtr(handle);
+    IntPtr h = PointTarget(target, x, y);
+    int cx, cy;
+    if (!ToClient(h, x, y, out cx, out cy)) return false;
+    uint down, up, dbl, keys;
+    ButtonMessages(button, out down, out up, out dbl, out keys);
+    IntPtr lp = MouseLParam(cx, cy);
+    if (!PostMessage(h, WM_MOUSEMOVE, IntPtr.Zero, lp)) return false;
+    for (int n = 0; n < times; n++) {
+      if (n > 0) {
+        if (!PostMessage(h, dbl, new IntPtr((int)keys), lp)) return false;
+        if (!PostMessage(h, up, IntPtr.Zero, lp)) return false;
+        continue;
+      }
+      if (!PostMessage(h, down, new IntPtr((int)keys), lp)) return false;
+      if (!PostMessage(h, up, IntPtr.Zero, lp)) return false;
+    }
+    return true;
+  }
+
+  /** Posts wheel messages to the window; wheel messages carry screen coordinates. */
+  public static bool PostScroll(long handle, int x, int y, int dx, int dy) {
+    IntPtr h = PointTarget(new IntPtr(handle), x, y);
+    IntPtr lp = MouseLParam(x, y);
+    if (dy != 0) {
+      int delta = -dy * 120;
+      if (delta > 32767) delta = 32767;
+      if (delta < -32768) delta = -32768;
+      IntPtr wp = new IntPtr((int)((uint)(delta & 0xFFFF) << 16));
+      if (!PostMessage(h, WM_MOUSEWHEEL, wp, lp)) return false;
+    }
+    if (dx != 0) {
+      int delta = dx * 120;
+      if (delta > 32767) delta = 32767;
+      if (delta < -32768) delta = -32768;
+      IntPtr wp = new IntPtr((int)((uint)(delta & 0xFFFF) << 16));
+      if (!PostMessage(h, WM_MOUSEHWHEEL, wp, lp)) return false;
+    }
+    return true;
+  }
+
+  /** Posts a drag along the path to the window's message queue. */
+  public static bool PostDrag(long handle, int[] xs, int[] ys, string button) {
+    IntPtr h = PointTarget(new IntPtr(handle), xs[0], ys[0]);
+    uint down, up, dbl, keys;
+    ButtonMessages(button, out down, out up, out dbl, out keys);
+    int cx, cy;
+    if (!ToClient(h, xs[0], ys[0], out cx, out cy)) return false;
+    if (!PostMessage(h, WM_MOUSEMOVE, IntPtr.Zero, MouseLParam(cx, cy))) return false;
+    if (!PostMessage(h, down, new IntPtr((int)keys), MouseLParam(cx, cy))) return false;
+    for (int i = 1; i < xs.Length; i++) {
+      if (!ToClient(h, xs[i], ys[i], out cx, out cy)) return false;
+      if (!PostMessage(h, WM_MOUSEMOVE, new IntPtr((int)keys), MouseLParam(cx, cy))) return false;
+      System.Threading.Thread.Sleep(12);
+    }
+    return PostMessage(h, up, IntPtr.Zero, MouseLParam(cx, cy));
   }
 
   static INPUT Key(ushort vk, bool up) {
@@ -383,6 +495,25 @@ public static class Clf {
     }
   }
 
+  // PrintWindow returns an all-black bitmap for some GPU/DirectComposition windows. Treat
+  // that as a failed window capture so the caller falls back to screen pixels explicitly
+  // marked as potentially occluded instead of returning a black picture as the window.
+  static bool IsBlank(Bitmap shot) {
+    System.Drawing.Imaging.BitmapData data = shot.LockBits(new Rectangle(0, 0, shot.Width, shot.Height),
+      System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+    try {
+      int bytes = Math.Abs(data.Stride) * shot.Height;
+      byte[] buffer = new byte[bytes];
+      Marshal.Copy(data.Scan0, buffer, 0, bytes);
+      for (int i = 0; i < bytes; i += 4) {
+        if (buffer[i] != 0 || buffer[i + 1] != 0 || buffer[i + 2] != 0) return false;
+      }
+      return true;
+    } finally {
+      shot.UnlockBits(data);
+    }
+  }
+
   /** Captures a classic top-level window without changing the foreground. */
   public static string CaptureWindow(long handle, int maxW, string file) {
     IntPtr h = new IntPtr(handle);
@@ -397,6 +528,7 @@ public static class Clf {
       try { ok = PrintWindow(h, dc, 2); }
       finally { g.ReleaseHdc(dc); }
       if (!ok) return "";
+      if (IsBlank(shot)) return "";
       return SavePng(shot, maxW, file);
     }
   }
@@ -590,6 +722,31 @@ function Act-UiElement($request) {
   return @{ runtimeKey = (Ui-RuntimeKey $element); name = [string]$element.Current.Name; route = $route }
 }
 
+function Assert-BackgroundPoint([int64]$id, [int]$x, [int]$y) {
+  $root = [Clf]::RootAt($x, $y)
+  if ($root -eq 0) {
+    throw "BACKGROUND_UNAVAILABLE: no window is visible at the requested point; no input was sent. hint: bring the window on screen or retry with delivery='foreground'."
+  }
+  if ($root -ne $id) {
+    throw "BACKGROUND_OCCLUDED: another window covers the requested point; no input was sent. hint: retry with delivery='foreground' to activate the window first, or capture a fresh frame."
+  }
+}
+
+function Invoke-UiAtPoint([int64]$id, [int]$x, [int]$y) {
+  try {
+    $element = [System.Windows.Automation.AutomationElement]::FromPoint([System.Windows.Point]::new([double]$x, [double]$y))
+    if ($null -eq $element) { return $false }
+    if ([int]$element.Current.ProcessId -ne [Clf]::WindowProcessId($id)) { return $false }
+    if ($element.Current.IsOffscreen) { return $false }
+    $pattern = $null
+    if (-not $element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { return $false }
+    ([System.Windows.Automation.InvokePattern]$pattern).Invoke()
+    return $true
+  } catch {
+    return $false
+  }
+}
+
 function Find-UiElements($request) {
   $id = if ($request.id) { [int64]$request.id } else { [Clf]::ForegroundId() }
   try {
@@ -711,7 +868,11 @@ function Capture-Target($request, [Nullable[int64]]$forcedWindow) {
     }
   }
   if ($null -eq $out) {
-    $out = [Clf]::Capture($x, $y, $w, $h, $maxW, [string]$request.file) -split ','
+    try {
+      $out = [Clf]::Capture($x, $y, $w, $h, $maxW, [string]$request.file) -split ','
+    } catch {
+      throw "CAPTURE_UNAVAILABLE: screen capture failed: $($_.Exception.Message)"
+    }
   }
   return @{
     region = @{ x = $x; y = $y; width = $w; height = $h }
@@ -722,13 +883,8 @@ function Capture-Target($request, [Nullable[int64]]$forcedWindow) {
   }
 }
 
-function Assert-CoordinateFrame($frame, [int64]$strictWindowId = 0, [string]$strictWindowIdentity = '') {
+function Assert-FrameGeometry($frame) {
   $region = $frame.region
-  if ($strictWindowId -gt 0 -and ([int64]$frame.window -ne $strictWindowId -or
-      $frame.captureMode -ne 'window' -or -not $frame.windowGeometry -or
-      -not $strictWindowIdentity -or $frame.windowIdentity -cne $strictWindowIdentity)) {
-    throw "WINDOW_SCOPE: restricted input frame does not belong to the authorized window"
-  }
   if ($frame.window) {
     $id = [int64]$frame.window
     $geometry = if ($frame.windowGeometry) { $frame.windowGeometry } else { $region }
@@ -738,17 +894,6 @@ function Assert-CoordinateFrame($frame, [int64]$strictWindowId = 0, [string]$str
     }
     if ($row.x -ne [int]$geometry.x -or $row.y -ne [int]$geometry.y -or $row.width -ne [int]$geometry.width -or $row.height -ne [int]$geometry.height) {
       throw "STALE_FRAME: target window $id moved or resized after frame $($frame.id)"
-    }
-    # A background snapshot is safe to observe, but physical coordinates must land on that
-    # exact window rather than on an overlay. Focus only here, on the mutating path.
-    if ($strictWindowId -gt 0) {
-      [Clf]::AssertStrictForeground($strictWindowId, $strictWindowIdentity)
-      return
-    }
-    Assert-Focused $id
-    $after = Get-WindowRow $id
-    if ($null -eq $after -or $after.x -ne [int]$geometry.x -or $after.y -ne [int]$geometry.y -or $after.width -ne [int]$geometry.width -or $after.height -ne [int]$geometry.height) {
-      throw "STALE_FRAME: target window $id changed geometry while it was activated"
     }
     return
   }
@@ -760,6 +905,34 @@ function Assert-CoordinateFrame($frame, [int64]$strictWindowId = 0, [string]$str
       $bottom -gt ([int]$screen.virtual.y + [int]$screen.virtual.height)) {
     throw "STALE_FRAME: desktop geometry changed after frame $($frame.id)"
   }
+}
+
+function Focus-FrameWindow($frame) {
+  if ($null -eq $frame -or -not $frame.window) { return }
+  $id = [int64]$frame.window
+  $geometry = if ($frame.windowGeometry) { $frame.windowGeometry } else { $frame.region }
+  Assert-Focused $id
+  $after = Get-WindowRow $id
+  if ($null -eq $after -or $after.x -ne [int]$geometry.x -or $after.y -ne [int]$geometry.y -or $after.width -ne [int]$geometry.width -or $after.height -ne [int]$geometry.height) {
+    throw "STALE_FRAME: target window $id changed geometry while it was activated"
+  }
+}
+
+function Assert-CoordinateFrame($frame, [int64]$strictWindowId = 0, [string]$strictWindowIdentity = '', [bool]$focus = $true) {
+  if ($strictWindowId -gt 0 -and ([int64]$frame.window -ne $strictWindowId -or
+      $frame.captureMode -ne 'window' -or -not $frame.windowGeometry -or
+      -not $strictWindowIdentity -or $frame.windowIdentity -cne $strictWindowIdentity)) {
+    throw "WINDOW_SCOPE: restricted input frame does not belong to the authorized window"
+  }
+  Assert-FrameGeometry $frame
+  if (-not $frame.window) { return }
+  # A background snapshot is safe to observe, but physical coordinates must land on that
+  # exact window rather than on an overlay. Focus only here, on the mutating path.
+  if ($strictWindowId -gt 0) {
+    [Clf]::AssertStrictForeground($strictWindowId, $strictWindowIdentity)
+    return
+  }
+  if ($focus) { Focus-FrameWindow $frame }
 }
 
 function Handle-Request($request) {
@@ -846,7 +1019,14 @@ function Handle-Request($request) {
         Assert-CoordinateFrame $request.frame $strict $identity
       }
       $pointing = @($request.actions | Where-Object { $_.type -in @('move','click','double_click','scroll','drag') })
-      if ($strict -eq 0 -and $pointing.Count -gt 0 -and $request.frame) { Assert-CoordinateFrame $request.frame }
+      if ($strict -eq 0 -and $pointing.Count -gt 0 -and $request.frame) {
+        $needsForeground = $false
+        foreach ($p in $pointing) {
+          $delivery = if ($p.delivery) { [string]$p.delivery } else { 'auto' }
+          if ($p.type -eq 'move' -or $delivery -eq 'foreground' -or -not $request.frame.window) { $needsForeground = $true }
+        }
+        Assert-CoordinateFrame $request.frame 0 '' $needsForeground
+      }
       $routes = @()
       $completed = 0
       for ($index = 0; $index -lt $request.actions.Count; $index++) {
@@ -867,16 +1047,76 @@ function Handle-Request($request) {
               if ($strict -gt 0) {
                 $g = $request.frame.windowGeometry
                 [Clf]::PointStrict($strict, $identity, [int]$g.x, [int]$g.y, [int]$g.width, [int]$g.height, [int]$a.x, [int]$a.y, $clicks, [int]$a.scroll_x, [int]$a.scroll_y)
-              } elseif ($clicks -gt 0) {
-                [Clf]::Click([int]$a.x, [int]$a.y, $a.button, $clicks)
+                $routes += 'sendinput'
               } else {
-                [Clf]::Scroll([int]$a.x, [int]$a.y, [int]$a.scroll_x, [int]$a.scroll_y)
+                $delivery = if ($a.delivery) { [string]$a.delivery } else { 'auto' }
+                $button = if ($a.button) { [string]$a.button } else { 'left' }
+                $targetId = if ($request.frame -and $request.frame.window) { [int64]$request.frame.window } else { 0 }
+                $route = $null
+                if ($delivery -ne 'foreground' -and $targetId -gt 0) {
+                  $blocked = $null
+                  try { Assert-BackgroundPoint $targetId ([int]$a.x) ([int]$a.y) } catch { $blocked = $_.Exception.Message }
+                  if ($blocked) {
+                    if ($delivery -eq 'background') { throw $blocked }
+                  } elseif ($clicks -eq 1 -and $button -eq 'left' -and (Invoke-UiAtPoint $targetId ([int]$a.x) ([int]$a.y))) {
+                    $route = 'uia'
+                  } elseif ($clicks -gt 0 -and [Clf]::PostClick($targetId, [int]$a.x, [int]$a.y, $button, $clicks)) {
+                    $route = 'post_message'
+                  } elseif ($clicks -eq 0 -and [Clf]::PostScroll($targetId, [int]$a.x, [int]$a.y, [int]$a.scroll_x, [int]$a.scroll_y)) {
+                    $route = 'post_message'
+                  }
+                }
+                if ($null -eq $route) {
+                  if ($delivery -eq 'background') {
+                    throw "BACKGROUND_UNAVAILABLE: background delivery is not available for this action; no input was sent. hint: retry with delivery='foreground'."
+                  }
+                  Focus-FrameWindow $request.frame
+                  if ($clicks -gt 0) { [Clf]::Click([int]$a.x, [int]$a.y, $button, $clicks) }
+                  else { [Clf]::Scroll([int]$a.x, [int]$a.y, [int]$a.scroll_x, [int]$a.scroll_y) }
+                  $route = 'sendinput'
+                }
+                $routes += $route
               }
-              $routes += 'sendinput'
             }
-            'drag'         { [Clf]::Drag([int[]]$a.xs, [int[]]$a.ys, $a.button); $routes += 'sendinput' }
-            'type'         { [Clf]::Type([string]$a.text); $routes += 'sendinput' }
-            'keypress'     { [Clf]::Press([uint16[]]@($a.keys | ForEach-Object { Vk $_ })); $routes += 'sendinput' }
+            'drag' {
+              $delivery = if ($a.delivery) { [string]$a.delivery } else { 'auto' }
+              $button = if ($a.button) { [string]$a.button } else { 'left' }
+              $targetId = if ($request.frame -and $request.frame.window) { [int64]$request.frame.window } else { 0 }
+              $route = $null
+              if ($delivery -ne 'foreground' -and $targetId -gt 0) {
+                $blocked = $null
+                try { Assert-BackgroundPoint $targetId ([int]$a.xs[0]) ([int]$a.ys[0]) } catch { $blocked = $_.Exception.Message }
+                if ($blocked) {
+                  if ($delivery -eq 'background') { throw $blocked }
+                } elseif ([Clf]::PostDrag($targetId, [int[]]$a.xs, [int[]]$a.ys, $button)) {
+                  $route = 'post_message'
+                }
+              }
+              if ($null -eq $route) {
+                if ($delivery -eq 'background') {
+                  throw "BACKGROUND_UNAVAILABLE: background delivery is not available for this action; no input was sent. hint: retry with delivery='foreground'."
+                }
+                Focus-FrameWindow $request.frame
+                [Clf]::Drag([int[]]$a.xs, [int[]]$a.ys, $button)
+                $route = 'sendinput'
+              }
+              $routes += $route
+            }
+            'type' {
+              # Background pointer delivery leaves the target unfocused. Typing still uses
+              # physical input, so when the caller named the frame's window, make sure that
+              # window is foreground first instead of typing into whatever else has focus.
+              if ($request.frame -and $request.frame.window -and [Clf]::ForegroundId() -ne [int64]$request.frame.window) {
+                Assert-Focused ([int64]$request.frame.window)
+              }
+              [Clf]::Type([string]$a.text); $routes += 'sendinput'
+            }
+            'keypress' {
+              if ($request.frame -and $request.frame.window -and [Clf]::ForegroundId() -ne [int64]$request.frame.window) {
+                Assert-Focused ([int64]$request.frame.window)
+              }
+              [Clf]::Press([uint16[]]@($a.keys | ForEach-Object { Vk $_ })); $routes += 'sendinput'
+            }
             'focus'        { Assert-Focused ([int64]$a.window); $routes += 'focus' }
             default        { throw "BAD_ACTION: Unknown action: $($a.type)" }
           }

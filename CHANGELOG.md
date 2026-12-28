@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.3.2]
+
+- Computer use is now background-first for pointer input. A coordinate `click`, `double_click`, `scroll` or `drag` on a window frame first tries a UI Automation hit-test and `InvokePattern` at the point, then posts the mouse messages directly to the window when the point is not covered by another window, and only falls back to foreground `SendInput` when neither works. Background delivery leaves the foreground window alone, so an agent can work with a window that is partly covered without stealing focus.
+- `computer` actions accept `delivery: 'auto' | 'background' | 'foreground'` on `click`, `double_click`, `scroll` and `drag` (default `auto`). `background` refuses with `BACKGROUND_OCCLUDED` or `BACKGROUND_UNAVAILABLE` and a hint instead of activating the window; `foreground` always activates the window and uses physical input. Results report the route actually used (`uia`, `post_message`, `sendinput`).
+- `type` and `keypress` focus the frame's window first when the caller passes a window-bound `frameId`, so a background click followed by typing still lands in the intended window.
+- Window capture treats an all-black `PrintWindow` result as a failed window capture and falls back to screen pixels marked `screen_fallback`; a failed screen capture now returns `CAPTURE_UNAVAILABLE` instead of a generic helper error.
+
 ## [4.3.1]
 
 - Gemini `exec_command` now prints the private `Terminal handle` in the text result beside the session ID, so Gemini Chat mode (which does not read `structuredContent`) can continue a running command with `write_stdin`. The handle is redacted from recorded history and logs.

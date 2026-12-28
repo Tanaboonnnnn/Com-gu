@@ -105,7 +105,7 @@ export interface ActionResult {
   cursor: PointerResult | null;
   clipboard: string[];
   completedCount: number;
-  routes: Array<'uia' | 'sendinput' | 'focus' | 'local'>;
+  routes: Array<'uia' | 'post_message' | 'sendinput' | 'focus' | 'local'>;
 }
 
 export interface ComputerClipboardProvider {
@@ -134,14 +134,16 @@ export interface VerificationResult {
   snapshotId: number | null;
 }
 
+export type Delivery = 'auto' | 'background' | 'foreground';
+
 export type Action =
   | { type: 'click_ref'; ref: string }
   | { type: 'set_value'; ref: string; text: string }
   | { type: 'move'; x: number; y: number }
-  | { type: 'click'; x: number; y: number; button?: string }
-  | { type: 'double_click'; x: number; y: number; button?: string }
-  | { type: 'scroll'; x: number; y: number; scroll_x?: number; scroll_y?: number }
-  | { type: 'drag'; path: Array<{ x: number; y: number }>; button?: string }
+  | { type: 'click'; x: number; y: number; button?: string; delivery?: Delivery }
+  | { type: 'double_click'; x: number; y: number; button?: string; delivery?: Delivery }
+  | { type: 'scroll'; x: number; y: number; scroll_x?: number; scroll_y?: number; delivery?: Delivery }
+  | { type: 'drag'; path: Array<{ x: number; y: number }>; button?: string; delivery?: Delivery }
   | { type: 'type'; text: string }
   | { type: 'keypress'; keys: string[] }
   | { type: 'focus'; window: number }
@@ -1101,6 +1103,9 @@ async function actLocked(
         !requestedFrame.windowGeometry) {
       throw new ComputerError('WINDOW_SCOPE: restricted input requires a direct frame of the exact window.');
     }
+    if (actions.some((a) => (a.type === 'click' || a.type === 'double_click' || a.type === 'scroll') && a.delivery === 'background')) {
+      throw new ComputerError('WINDOW_SCOPE: restricted input requires foreground delivery.');
+    }
   }
   const pointing = new Set(['move', 'click', 'double_click', 'scroll', 'drag']);
   const needsFrame = actions.some((a) => pointing.has(a.type));
@@ -1206,7 +1211,8 @@ async function actLocked(
           type: action.type,
           x: toScreenX(action.x),
           y: toScreenY(action.y),
-          button: 'button' in action ? (action.button ?? 'left') : 'left'
+          button: 'button' in action ? (action.button ?? 'left') : 'left',
+          ...(action.type === 'move' ? {} : { delivery: action.delivery ?? 'auto' })
         };
       case 'scroll':
         return {
@@ -1214,14 +1220,16 @@ async function actLocked(
           x: toScreenX(action.x),
           y: toScreenY(action.y),
           scroll_x: action.scroll_x ?? 0,
-          scroll_y: action.scroll_y ?? 0
+          scroll_y: action.scroll_y ?? 0,
+          delivery: action.delivery ?? 'auto'
         };
       case 'drag':
         return {
           type: 'drag',
           xs: action.path.map((p) => toScreenX(p.x)),
           ys: action.path.map((p) => toScreenY(p.y)),
-          button: action.button ?? 'left'
+          button: action.button ?? 'left',
+          delivery: action.delivery ?? 'auto'
         };
       case 'type':
         return { type: 'type', text: action.text };
@@ -1256,7 +1264,7 @@ async function actLocked(
         op: 'act',
         actions: sending,
         ...(strictWindowId === undefined ? {} : { strictWindowId, strictWindowIdentity }),
-        ...(needsFrame || strictWindowId !== undefined
+        ...(needsFrame || strictWindowId !== undefined || requestedFrame !== undefined
           ? {
               frame: {
                 id: frame.id,
@@ -1273,7 +1281,7 @@ async function actLocked(
       const helperRoutes = Array.isArray(reply['routes']) ? reply['routes'].map(String) : [];
       for (let index = 0; index < sending.length; index++) {
         const route = helperRoutes[index];
-        routes.push(route === 'uia' || route === 'focus' ? route : 'sendinput');
+        routes.push(route === 'uia' || route === 'focus' || route === 'post_message' ? route : 'sendinput');
       }
       completedCount += sending.length;
     } catch (err) {

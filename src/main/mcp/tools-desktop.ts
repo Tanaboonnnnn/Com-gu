@@ -41,6 +41,12 @@ const MAX_WINDOW_RESULTS = 100;
 const MAX_CLIPBOARD_LINE_CHARS = 16_000;
 const MAX_CLIPBOARD_OUTPUT_CHARS = 64_000;
 
+const deliveryArg = z
+  .enum(['auto', 'background', 'foreground'])
+  .describe(
+    'How to deliver pointer input. auto (default) tries background first (UIA invoke, then window messages) and falls back to foreground SendInput; background refuses with BACKGROUND_OCCLUDED/BACKGROUND_UNAVAILABLE instead of stealing focus; foreground always activates the window and uses physical input.'
+  );
+
 const computerActionArg = z.discriminatedUnion('type', [
   z.object({ type: z.literal('click_ref'), ref: z.string().min(1).max(64) }).strict().describe('Click a control by ref from observe.'),
   z
@@ -48,7 +54,13 @@ const computerActionArg = z.discriminatedUnion('type', [
     .strict()
     .describe('Set a text control’s value directly by ref.'),
   z
-    .object({ type: z.literal('click'), x: imageCoordinateArg, y: imageCoordinateArg, button: mouseButtonArg.optional() })
+    .object({
+      type: z.literal('click'),
+      x: imageCoordinateArg,
+      y: imageCoordinateArg,
+      button: mouseButtonArg.optional(),
+      delivery: deliveryArg.optional()
+    })
     .strict()
     .describe('Click at image coordinates.'),
   z
@@ -56,13 +68,19 @@ const computerActionArg = z.discriminatedUnion('type', [
       type: z.literal('double_click'),
       x: imageCoordinateArg,
       y: imageCoordinateArg,
-      button: mouseButtonArg.optional()
+      button: mouseButtonArg.optional(),
+      delivery: deliveryArg.optional()
     })
     .strict()
     .describe('Double-click at image coordinates.'),
   z.object({ type: z.literal('move'), x: imageCoordinateArg, y: imageCoordinateArg }).strict().describe('Move the pointer.'),
   z
-    .object({ type: z.literal('drag'), path: z.array(pointArg).min(2).max(64), button: mouseButtonArg.optional() })
+    .object({
+      type: z.literal('drag'),
+      path: z.array(pointArg).min(2).max(64),
+      button: mouseButtonArg.optional(),
+      delivery: deliveryArg.optional()
+    })
     .strict()
     .describe('Press, follow the path, release.'),
   z
@@ -71,7 +89,8 @@ const computerActionArg = z.discriminatedUnion('type', [
       x: imageCoordinateArg,
       y: imageCoordinateArg,
       scroll_x: z.number().int().min(-10_000).max(10_000).optional(),
-      scroll_y: z.number().int().min(-10_000).max(10_000).optional()
+      scroll_y: z.number().int().min(-10_000).max(10_000).optional(),
+      delivery: deliveryArg.optional()
     })
     .strict()
     .describe('Scroll at a point.'),
@@ -336,6 +355,7 @@ export function registerDesktopTools(
         title: 'Control mouse and keyboard',
         description:
           'Run ordered desktop actions. Prefer refs from observe for app/sidebar navigation; refs do not require frameId. Pixel coordinate actions require frameId and target geometry is rechecked. ' +
+          'Pointer actions are background-first by default (delivery auto: UIA invoke, then window messages, then foreground SendInput); delivery background refuses instead of stealing focus, foreground activates the window. ' +
           'verify waits for a postcondition. Capture and clipboard steps stay in the batch.',
         inputSchema: z
           .object({
@@ -446,16 +466,16 @@ export function registerDesktopTools(
                 break;
               case 'click':
               case 'double_click':
-                parsed.push({ type: a.type, x: a.x, y: a.y, button: a.button });
+                parsed.push({ type: a.type, x: a.x, y: a.y, button: a.button, delivery: a.delivery });
                 break;
               case 'move':
                 parsed.push({ type: 'move', x: a.x, y: a.y });
                 break;
               case 'scroll':
-                parsed.push({ type: 'scroll', x: a.x, y: a.y, scroll_x: a.scroll_x, scroll_y: a.scroll_y });
+                parsed.push({ type: 'scroll', x: a.x, y: a.y, scroll_x: a.scroll_x, scroll_y: a.scroll_y, delivery: a.delivery });
                 break;
               case 'drag':
-                parsed.push({ type: 'drag', path: a.path, button: a.button });
+                parsed.push({ type: 'drag', path: a.path, button: a.button, delivery: a.delivery });
                 break;
               case 'type':
                 parsed.push({ type: 'type', text: a.text });

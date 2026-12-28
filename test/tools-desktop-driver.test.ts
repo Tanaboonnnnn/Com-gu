@@ -87,6 +87,11 @@ describe('Desktop MCP driver seam', () => {
     expect(schema.safeParse({ actions: [{ type: 'move', x: 10, y: 20 }], frameId: 7 }).success).toBe(true);
     expect(schema.safeParse({ actions: [{ type: 'click_ref', ref: 'snapshot:button:1' }] }).success).toBe(true);
     expect(schema.safeParse({ actions: [{ type: 'keypress', keys: ['ctrl', 'l'] }] }).success).toBe(true);
+    expect(schema.safeParse({ actions: [{ type: 'click', x: 10, y: 20, delivery: 'background' }] }).success).toBe(true);
+    expect(schema.safeParse({ actions: [{ type: 'scroll', x: 10, y: 20, delivery: 'foreground' }] }).success).toBe(true);
+    expect(schema.safeParse({ actions: [{ type: 'drag', path: [{ x: 1, y: 2 }, { x: 3, y: 4 }], delivery: 'auto' }] }).success).toBe(true);
+    expect(schema.safeParse({ actions: [{ type: 'click', x: 10, y: 20, delivery: 'teleport' }] }).success).toBe(false);
+    expect(schema.safeParse({ actions: [{ type: 'move', x: 10, y: 20, delivery: 'background' }] }).success).toBe(false);
 
     const missingFrame = await handlers.get('computer')!({ actions: [{ type: 'click', x: 10, y: 20 }] });
     expect(missingFrame.isError).toBe(true);
@@ -96,5 +101,15 @@ describe('Desktop MCP driver seam', () => {
     const refNavigation = await handlers.get('computer')!({ actions: [{ type: 'click_ref', ref: 'snapshot:button:1' }] });
     expect(refNavigation.isError).not.toBe(true);
     expect(calls).toHaveLength(1);
+
+    const backgroundClick = await handlers.get('computer')!({
+      frameId: 7,
+      actions: [{ type: 'click', x: 10, y: 20, delivery: 'background' }]
+    });
+    expect(backgroundClick.isError).not.toBe(true);
+    expect(calls.at(-1)).toMatchObject({
+      frameId: 7,
+      actions: [{ type: 'click', x: 10, y: 20, delivery: 'background' }]
+    });
   });
 });
