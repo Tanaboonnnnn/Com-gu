@@ -1,0 +1,36 @@
+name: diag-helper
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: 22
+      - name: Extract helper
+        shell: pwsh
+        run: |
+          node -e "const fs=require('fs');const s=fs.readFileSync('src/main/computer/helper.ts','utf8');const a=s.indexOf('String.raw'+String.fromCharCode(96))+11;const b=s.lastIndexOf(String.fromCharCode(96)+';');fs.writeFileSync('helper.ps1', s.slice(a,b));"
+      - name: Run helper under Windows PowerShell
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $psi = New-Object System.Diagnostics.ProcessStartInfo
+          $psi.FileName = 'powershell.exe'
+          $psi.Arguments = '-NoProfile -ExecutionPolicy Bypass -File helper.ps1'
+          $psi.RedirectStandardInput = $true
+          $psi.RedirectStandardOutput = $true
+          $psi.RedirectStandardError = $true
+          $psi.UseShellExecute = $false
+          $p = [System.Diagnostics.Process]::Start($psi)
+          $p.StandardInput.WriteLine('{"op":"windows"}')
+          $p.StandardInput.Close()
+          $stdout = $p.StandardOutput.ReadToEnd()
+          $stderr = $p.StandardError.ReadToEnd()
+          $p.WaitForExit(20000) | Out-Null
+          Write-Host "EXIT: $($p.ExitCode)"
+          Write-Host "STDOUT: $stdout"
+          Write-Host "STDERR: $stderr"
