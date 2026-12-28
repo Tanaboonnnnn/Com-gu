@@ -14,6 +14,7 @@
  * every screenshot states the size it was returned at.
  */
 
+import { gzipSync } from 'node:zlib';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -261,13 +262,22 @@ async function startHelper(): Promise<HelperRuntime> {
   if (helperStarting) return helperStarting;
 
   helperStarting = new Promise<HelperRuntime>((resolve, reject) => {
-    const bootstrap = Buffer.from('Invoke-Expression $env:CLF_HELPER', 'utf16le').toString('base64');
+    // The script is gzip+base64 in the environment: Windows drops environment values
+    // above roughly 64 KiB, and the uncompressed helper script has grown past that.
+    const bootstrap = Buffer.from(
+      '$b=[Convert]::FromBase64String($env:CLF_HELPER);' +
+        '$m=New-Object System.IO.MemoryStream(,$b);' +
+        '$g=New-Object System.IO.Compression.GZipStream($m,[System.IO.Compression.CompressionMode]::Decompress);' +
+        '$r=New-Object System.IO.StreamReader($g,[System.Text.Encoding]::UTF8);' +
+        'Invoke-Expression $r.ReadToEnd()',
+      'utf16le'
+    ).toString('base64');
     // `powershell.exe` is found through the environment handed to the child, so that
     // environment has to be sound before the spawn rather than after it: a bare
     // `{ ...process.env }` is what turned a missing System32 entry into an unexplained
     // `spawn powershell.exe ENOENT` with no helper and no diagnosis.
     const env = normalizeEnvironment(process.env);
-    setEnvValue(env, 'CLF_HELPER', HELPER_SCRIPT);
+    setEnvValue(env, 'CLF_HELPER', gzipSync(Buffer.from(HELPER_SCRIPT, 'utf8')).toString('base64'));
     ensureUsablePath(env);
     // By absolute path, so starting the helper does not depend on the very thing it is
     // often asked to diagnose. The repaired environment above is the second line of
