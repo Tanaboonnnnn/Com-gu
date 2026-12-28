@@ -12,27 +12,7 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
         with:
           node-version: 22
-      - name: Extract helper
+      - name: Run helper via EncodedCommand and env like the app
         shell: pwsh
         run: |
-          node -e "const fs=require('fs');const s=fs.readFileSync('src/main/computer/helper.ts','utf8');const a=s.indexOf('String.raw'+String.fromCharCode(96))+11;const b=s.lastIndexOf(String.fromCharCode(96)+';');fs.writeFileSync('helper.ps1', s.slice(a,b));"
-      - name: Run helper under Windows PowerShell
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
-          $psi = New-Object System.Diagnostics.ProcessStartInfo
-          $psi.FileName = 'powershell.exe'
-          $psi.Arguments = '-NoProfile -ExecutionPolicy Bypass -File helper.ps1'
-          $psi.RedirectStandardInput = $true
-          $psi.RedirectStandardOutput = $true
-          $psi.RedirectStandardError = $true
-          $psi.UseShellExecute = $false
-          $p = [System.Diagnostics.Process]::Start($psi)
-          $p.StandardInput.WriteLine('{"op":"windows"}')
-          $p.StandardInput.Close()
-          $stdout = $p.StandardOutput.ReadToEnd()
-          $stderr = $p.StandardError.ReadToEnd()
-          $p.WaitForExit(20000) | Out-Null
-          Write-Host "EXIT: $($p.ExitCode)"
-          Write-Host "STDOUT: $stdout"
-          Write-Host "STDERR: $stderr"
+          node -e "const fs=require('fs');const cp=require('child_process');const s=fs.readFileSync('src/main/computer/helper.ts','utf8');const a=s.indexOf('String.raw'+String.fromCharCode(96))+11;const b=s.lastIndexOf(String.fromCharCode(96)+';');const script=s.slice(a,b);console.log('script chars',script.length);const bootstrap=Buffer.from('Invoke-Expression $env:CLF_HELPER','utf16le').toString('base64');const env={...process.env,CLF_HELPER:script};const child=cp.spawn('powershell.exe',['-NoProfile','-NonInteractive','-NoLogo','-EncodedCommand',bootstrap],{windowsHide:true,stdio:['pipe','pipe','pipe'],env});let out='';let err='';child.stdout.on('data',d=>{out+=d.toString('utf8');});child.stderr.on('data',d=>{err+=d.toString('utf8');});child.on('exit',(code,sig)=>{console.log('EXIT',code,sig);console.log('STDOUT',out.slice(0,2000));console.log('STDERR',err.slice(0,4000));});child.stdin.write(JSON.stringify({op:'windows'})+'\n');setTimeout(()=>{child.stdin.end();},8000);setTimeout(()=>{try{child.kill();}catch(e){}process.exit(0);},12000);"
