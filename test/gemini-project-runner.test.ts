@@ -188,7 +188,7 @@ describe('Gemini authorized workspace project runner',()=>{
   });
 });
 
-describe('Gemini authorized workspace project runner on Linux',()=>{
+describe.skipIf(process.platform === 'win32')('Gemini authorized workspace project runner on Linux',()=>{
   it('runs a fixed npm task with a minimal environment and withholds output',async()=>{
     const i=input();
     await fs.writeFile(path.join(root,'package.json'),JSON.stringify({name:'local-fixture',version:'1.0.0',scripts:{test:'node fixture.cjs'}}));
