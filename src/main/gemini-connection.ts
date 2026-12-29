@@ -15,7 +15,8 @@ import { createPairing } from '../../extras/gemini-preview/pairing.mjs';
 import { logInfo } from './logger.js';
 import { buildServer } from './mcp/tools.js';
 import { createGeminiUnifiedTools } from './gemini-unified-tools.js';
-import { windowsDesktopDriver } from './desktop/windows.js';
+import { DesktopError, type DesktopCapabilities, type DesktopDriver } from './desktop/driver.js';
+import { geminiSupported } from './platform.js';
 import { runGeminiProjectTask } from './gemini-project-runner.js';
 // @ts-expect-error Standalone JavaScript runtime shared with the loopback fixture.
 import { approveWorkspace } from '../../extras/gemini-preview/workspace-grant.mjs';
@@ -350,10 +351,41 @@ export async function revokeStoredGeminiPairing(options: Omit<Options, 'port'>) 
   } finally { pins.forEach(pin => pin.grant.invalidate()); }
 }
 
+function unavailableDesktopDriver(reason: string): DesktopDriver {
+  const capabilities = async (): Promise<DesktopCapabilities> => ({
+    available: false, capture: false, pointer: false, keyboard: false,
+    clipboardRead: false, clipboardWrite: false, windows: false, uiElements: false, focus: false, reason
+  });
+  return {
+    capabilities,
+    observe: (async () => { throw new DesktopError(reason); }) as DesktopDriver['observe'],
+    act: async () => { throw new DesktopError(reason); },
+    dispose: async () => undefined
+  };
+}
+
+let linuxDesktopDriver: Promise<DesktopDriver> | undefined;
+
+async function geminiDesktopDriver(): Promise<DesktopDriver> {
+  if (process.platform === 'win32') {
+    const { windowsDesktopDriver } = await import('./desktop/windows.js');
+    return windowsDesktopDriver();
+  }
+  if (process.platform === 'linux') {
+    linuxDesktopDriver ??= (async () => {
+      const { probeLinuxDesktop } = await import('./desktop/linux/index.js');
+      const probe = await probeLinuxDesktop();
+      return probe.driver ?? unavailableDesktopDriver(probe.reason);
+    })();
+    return linuxDesktopDriver;
+  }
+  return unavailableDesktopDriver('Desktop control is unavailable on this platform.');
+}
+
 // Local main-process entry point only. Selection must come from explicit local UI
 // approval. Every file call gets exactly one pinned workspace.
 export async function startGeminiConnection(options: Options) {
-  if (process.platform !== 'win32' || !Number.isInteger(options.port) ||
+  if (!geminiSupported() || !Number.isInteger(options.port) ||
       options.port < 1 || options.port > 65535 || !path.isAbsolute(options.profileDirectory) ||
       options.profileDirectory !== mcpCredentialDirectory()) {
     throw new Error('Invalid Gemini connection configuration');
@@ -380,7 +412,7 @@ export async function startGeminiConnection(options: Options) {
     return activeScope;
   }
   const extensions = createGeminiUnifiedTools({
-    driver: windowsDesktopDriver,
+    driver: geminiDesktopDriver,
     workspaceNames: () => workspace.workspaceNames,
     workspaceKey,
     workspace: workspace.requireExtensionWorkspace,
@@ -394,8 +426,8 @@ export async function startGeminiConnection(options: Options) {
       const { dialog } = await import('electron');
       const answer=await dialog.showMessageBox({
         type:'warning', title:'ComGu • Gemini', buttons:['Deny','Allow this task'], defaultId:0,cancelId:0,
-        message:'Allow Gemini to run a sandboxed project task?',
-        detail:`${request.root}: ${request.task}\nThis runs the project’s existing script only inside the approved Windows sandbox.`,
+        message:'Allow Gemini to run a project task?',
+        detail:`${request.root}: ${request.task}\nThis runs the project’s existing script only inside the approved ${process.platform === 'win32' ? 'Windows sandbox' : 'project folder'}.`,
         ...(signal ? {signal} : {})
       });
       return answer.response===1;

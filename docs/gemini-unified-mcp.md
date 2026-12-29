@@ -1,8 +1,14 @@
-# Gemini unified MCP (Windows Desktop)
+# Gemini unified MCP (Windows and Linux Desktop)
 
 The existing Gemini custom app continues to use the same OAuth URL/client and
 workspace pairing. ChatGPT Core/Desktop routing and its live permissions are
 unchanged. A Gemini-side schema refresh may be needed after upgrade.
+
+On Linux the same connector runs through the installed Tailscale CLI and the
+daemon Unix socket LocalAPI (`/run/tailscale/tailscaled.sock`,
+`/var/run/tailscale/tailscaled.sock`, `$XDG_RUNTIME_DIR/tailscale/tailscaled.sock`,
+or `COMGU_TAILSCALE_SOCKET`); no Windows helper is used. Project tasks run with
+system-installed Node/npm in the approved folder.
 
 | Tool | Behavior |
 | --- | --- |

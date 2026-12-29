@@ -4,6 +4,10 @@ export function desktopAutomationSupported(platform: NodeJS.Platform = process.p
   return platform === 'win32' || platform === 'linux';
 }
 
+export function geminiSupported(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'win32' || platform === 'linux';
+}
+
 export function hostPlatformInfo(platform: NodeJS.Platform = process.platform): PlatformInfo {
   if (platform === 'win32') return { family: 'windows', name: 'Windows', desktopAutomation: true };
   if (platform === 'darwin') return { family: 'macos', name: 'macOS', desktopAutomation: false };

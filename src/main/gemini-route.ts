@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process';
+import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import type { GeminiRouteCheck } from '../shared/types.js';
 import { inheritedChildEnvironment } from './child-env-policy.js';
-import { envValue, normalizeEnvironment } from './env.js';
+import { envValue, normalizeEnvironment, pathEntries } from './env.js';
 import { classifyPathMapping } from './gemini-path.js';
 
 // Bare :443 remains a legacy local-only profile. A path is not an arbitrary
@@ -37,11 +38,38 @@ const checkSchema = routeSchema.extend({
 const run = promisify(execFile);
 type Inspect = (which: 'self' | 'serve' | 'ports') => Promise<string>;
 
-// The two call sites use fixed argument lists. No PATH search or shell, and
-// don't pass provider credentials, Tailscale overrides or inspect output on.
+// The two call sites use fixed argument lists. No shell, and don't pass
+// provider credentials, Tailscale overrides or inspect output on.
+function executableFile(candidate: string): boolean {
+  try {
+    if (!existsSync(candidate) || !statSync(candidate).isFile()) return false;
+    accessSync(candidate, constants.X_OK);
+    return true;
+  } catch { return false; }
+}
+
+// Linux has no fixed Program Files equivalent. Prefer distribution paths and
+// fall back to PATH, always requiring an executable regular file.
+function locateTailscale(): string {
+  for (const candidate of ['/usr/bin/tailscale', '/usr/sbin/tailscale', '/usr/local/bin/tailscale', '/snap/bin/tailscale', '/opt/tailscale/tailscale']) {
+    if (executableFile(candidate)) return candidate;
+  }
+  for (const dir of pathEntries()) {
+    if (!dir) continue;
+    const candidate = path.join(dir.replace(/^"|"$/g, ''), 'tailscale');
+    if (executableFile(candidate)) return candidate;
+  }
+  throw Object.assign(new Error('Unavailable'), { code: 'ENOENT' });
+}
+
 export function localExecutable(program: 'netstat' | 'tailscale') {
-  if (process.platform !== 'win32') throw new Error('Unsupported');
   const env = normalizeEnvironment(inheritedChildEnvironment());
+  if (process.platform === 'linux') {
+    if (program !== 'tailscale') throw new Error('Unsupported');
+    const exe = locateTailscale();
+    return { exe, options: { env, cwd: path.dirname(exe), windowsHide: true, shell: false as const } };
+  }
+  if (process.platform !== 'win32') throw new Error('Unsupported');
   const base = program === 'netstat' ? envValue(env, 'SystemRoot') :
     envValue(env, 'ProgramW6432') ?? envValue(env, 'ProgramFiles');
   if (!base || !/^[A-Za-z]:\\/.test(base)) throw new Error('Unavailable');
@@ -50,8 +78,35 @@ export function localExecutable(program: 'netstat' | 'tailscale') {
   return { exe, options: { env, cwd: path.dirname(exe), windowsHide: true, shell: false as const } };
 }
 
+// Linux exposes listening sockets in /proc; emit the same fixed row shape the
+// Windows netstat parser expects, with a zero peer only for LISTEN sockets.
+async function linuxPorts(): Promise<string> {
+  const { readFile } = await import('node:fs/promises');
+  const rows: string[] = [];
+  for (const file of ['/proc/net/tcp', '/proc/net/tcp6']) {
+    let text: string;
+    try { text = await readFile(file, 'utf8'); } catch { continue; }
+    for (const line of text.split('\n').slice(1)) {
+      const cols = line.trim().split(/\s+/);
+      if (cols.length < 4) continue;
+      const local = cols[1]?.split(':');
+      const remote = cols[2]?.split(':');
+      if (local?.length !== 2 || remote?.length !== 2) continue;
+      const port = parseInt(local[1]!, 16);
+      const peerPort = parseInt(remote[1]!, 16);
+      if (!Number.isInteger(port) || !Number.isInteger(peerPort)) continue;
+      const listening = cols[3] === '0A';
+      const host = local[0]!.length === 8 ? '127.0.0.1' : '[::]';
+      const peerHost = listening ? '0.0.0.0' : remote[0]!.length === 8 ? '127.0.0.1' : '[::]';
+      rows.push('TCP ' + host + ':' + port + ' ' + peerHost + ':' + (listening ? 0 : peerPort) + (listening ? ' LISTEN' : ' ESTABLISHED'));
+    }
+  }
+  return rows.join('\n');
+}
+
 // Fixed, read-only local commands. No external probes or route mutation.
 const inspect: Inspect = async which => {
+  if (process.platform === 'linux' && which === 'ports') return linuxPorts();
   const { exe, options } = localExecutable(which === 'ports' ? 'netstat' : 'tailscale');
   const args = which === 'ports' ? ['-an'] :
     which === 'self' ? ['status', '--json', '--peers=false'] : ['serve', 'status', '--json'];

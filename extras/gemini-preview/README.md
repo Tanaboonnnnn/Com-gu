@@ -1,12 +1,12 @@
-# Gemini on Windows
+# Gemini on Windows and Linux
 
-## Connect Gemini to an approved Windows workspace
+## Connect Gemini to an approved Windows or Linux workspace
 
-These instructions are for the **Windows desktop build with Check Tailscale**
+These instructions are for the **Windows or Linux desktop build with Check Tailscale**
 in Setup. They do not require a ChatGPT tunnel, Chrome extension, API key,
 Node.js or the legacy preview scripts. The desktop app and the **Gemini
 Custom app** are different: configure the former locally and link the latter
-on the web. Use your own Windows profile, Google account and dedicated route.
+on the web. Use your own profile, Google account and dedicated route.
 
 ### Optional: use an existing hosted zrok v2 Reserved Name
 
@@ -20,7 +20,7 @@ hostname family are not supported here.
 
 In Setup, expand **Use an existing zrok v2 address**, choose an already
 approved Gemini folder, paste the HTTPS address without a path, and select
-**Verify public link and connect**. Approve the Windows prompt only for a
+**Verify public link and connect**. Approve the ComGu prompt only for a
 name you control and a provider you trust with HTTPS traffic. ComGu sends
 one credential-free HTTPS check as an ordinary HTTP client to verify that
 the exact address reaches this ComGu listener. It does not verify browser
@@ -79,7 +79,7 @@ The zrok setup does not modify the existing Tailscale route or pairing.
    profile's route settings, not a public mapping. An **available** route
    is **not** mapped. A matching mapping is **not** proof of external access.
    If Tailscale is missing, stopped or reports a conflict, resolve that first.
-5. Choose **Connect Gemini**. In the Windows prompt review **all** proposed
+5. Choose **Connect Gemini**. In the ComGu prompt review **all** proposed
    folders, their permissions and the exact HTTPS destination. Cancel if
    anything differs or you do not want this endpoint reachable from the
    internet. **Allow Gemini** starts the scoped local listener first,
@@ -106,8 +106,8 @@ For an explicitly enabled folder, the standard URL uses public HTTPS port
 443 and three exact mounts: `/comgu`, `/.well-known/oauth-protected-resource/comgu/mcp`
 and `/.well-known/oauth-authorization-server/comgu`. Only approve if you trust
 the other apps on this origin. Tailscale must permit Funnel and HTTPS on 443.
-After confirmation and local bind, ComGu uses the Tailscale Windows service
-to add the three mounts in one conditional update to a free or already-public
+After confirmation and local bind, ComGu uses the Tailscale service (the Windows
+helper or, on Linux, the daemon Unix socket LocalAPI) to add the three mounts in one conditional update to a free or already-public
 port. Private Serve, foreground 443, overlapping routes and an unavailable
 protected service are not replaced or bypassed. An existing public app
 mounted at `/` can coexist only if it points to plain local IPv4 HTTP, the
@@ -220,7 +220,7 @@ another profile, computer or route.
 Keep the existing authorized connector; refresh the tool list if it still
 shows `apply_patch`. This old Gemini entry point no longer writes anything.
 Reconnect only if the client requires it. ChatGPT Core keeps its own
-`apply_patch` and shell unchanged. On the Windows Desktop runtime, Gemini can also queue a fixed project task or observe and operate the explicitly approved foreground window on the same MCP endpoint. It cannot issue a generic shell command. Existing fixtures remain file-only.
+`apply_patch` and shell unchanged. On the Windows and Linux Desktop runtime, Gemini can also queue a fixed project task or observe and operate the explicitly approved foreground window on the same MCP endpoint. It cannot issue a generic shell command. Existing fixtures remain file-only.
 
 - `read` accepts relative or approved virtual paths. The header's `sha256`,
   when present, covers **all raw file bytes**, including a BOM or CRLF, even
@@ -271,7 +271,7 @@ processes. A disconnected client should also read back the file before retrying.
 
 ComGu 3.3.9 includes an **opt-in** Gemini gateway. ComGu and the existing OpenAI Tunnel work as before. The preview exposes only `read_fixture`, a synthetic test read via an already approved ComGu Core root. There is no shell, file-writing or desktop tool here.
 
-Requirements: Windows, ComGu running, Node.js 22+, an approved workspace and a Tailscale DNS name with HTTPS. The package does not install Tailscale, change tailnet policy, start a public service or move a previous runtime.
+Requirements: Windows or Linux, ComGu running, Node.js 22+, an approved workspace and a Tailscale DNS name with HTTPS. The package does not install Tailscale, change tailnet policy, start a public service or move a previous runtime.
 
 ### Start
 

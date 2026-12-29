@@ -6,7 +6,7 @@
   <p>
     <a href="../../releases/latest"><strong>Download</strong></a>
     · <a href="#quick-start">Quick start</a>
-    · <a href="#gemini-windows">Gemini (Windows)</a>
+    · <a href="#gemini-windows-linux">Gemini (Windows, Linux)</a>
     · <a href="#security-model">Security</a>
     · <a href="#build-from-source">Build</a>
   </p>
@@ -82,7 +82,7 @@ macOS builds ต้องใช้ **macOS 12 Monterey or newer**. สำหร�
 
 ## Quick start
 
-ถ้าจะเชื่อม **Gemini** ให้เริ่มที่ [Gemini (Windows)](#gemini-windows) ได้เลย ไม่ต้องสร้าง OpenAI Tunnel หรือกรอกคีย์ของ ChatGPT ก่อน
+ถ้าจะเชื่อม **Gemini** ให้เริ่มที่ [Gemini (Windows, Linux)](#gemini-windows-linux) ได้เลย ไม่ต้องสร้าง OpenAI Tunnel หรือกรอกคีย์ของ ChatGPT ก่อน
 
 ### ChatGPT
 
@@ -92,14 +92,14 @@ macOS builds ต้องใช้ **macOS 12 Monterey or newer**. สำหร�
 4. ใน ChatGPT เปิด Developer mode แล้วเพิ่ม **ComGu Core**; เพิ่ม **ComGu Desktop** เมื่อ host/runtime รายงาน Desktop capability ที่ใช้งานได้
 5. ลองอ่านไฟล์ในโฟลเดอร์ที่เปิดสิทธิ์ไว้ แล้วตรวจในหน้า Setup ว่า connector ได้รับคำขอแล้ว
 
-### Gemini (Windows)
+### Gemini (Windows, Linux)
 
-เริ่มที่ **หน้าหลัก → โฟลเดอร์** แล้วไปที่ **ตั้งค่า → เชื่อม Gemini** ใน ComGu บน Windows ถ้ารุ่นที่ติดตั้งไม่มีแบบฟอร์มตรวจ Tailscale ให้ดู[คู่มือโปรไฟล์เก่าและวิธีเชื่อม](extras/gemini-preview/README.md#connect-gemini-to-an-approved-windows-workspace) ไม่ต้องคัดลอกข้อมูลจากเครื่องอื่น
+เริ่มที่ **หน้าหลัก → โฟลเดอร์** แล้วไปที่ **ตั้งค่า → เชื่อม Gemini** ใน ComGu บน Windows หรือ Linux (Ubuntu) บน Linux ต้องมี Tailscale CLI (`tailscale`) และเปิด daemon ไว้ — ComGu ใช้ LocalAPI ผ่าน Unix socket ของ daemon โดยตรง ถ้ารุ่นที่ติดตั้งไม่มีแบบฟอร์มตรวจ Tailscale ให้ดู[คู่มือโปรไฟล์เก่าและวิธีเชื่อม](extras/gemini-preview/README.md#connect-gemini-to-an-approved-windows-workspace) ไม่ต้องคัดลอกข้อมูลจากเครื่องอื่น
 
 1. สร้างโฟลเดอร์ทดลองเล็ก ๆ ใส่ไฟล์ `hello.txt` หนึ่งบรรทัดที่ไม่เป็นความลับ กด **+ Gemini** เพื่อเพิ่มโฟลเดอร์นี้แบบอ่าน/ค้น หรือกด **ใช้ทั้งคู่** ในแถวโฟลเดอร์ GPT ที่มีอยู่แล้ว อย่าเพิ่งเปิด **ให้ Gemini แก้ไฟล์** — สิทธิ์ Shell/แก้ไฟล์/หน้าจอเป็นสิทธิ์ระดับเครื่องที่ใช้ร่วมกับ ChatGPT (Gemini ใช้เครื่องมือชุดเดียวกับ Core + Desktop)
 2. **ถ้าเคยใช้ :8443 หรือ :10000** และต้องการ URL มาตรฐาน ให้กด **ใช้ URL มาตรฐาน (443)** ใน Setup ถ้าเชื่อมอยู่ให้เลือก Quit จากไอคอน ComGu แล้วเปิดใหม่ ไม่ต้องกด Disconnect หรือยกเลิกคู่เดิม ถ้าเพิ่งติดตั้ง ให้เลือกโฟลเดอร์ เว้นช่อง HTTPS ว่าง กด **ตรวจ Tailscale** แล้ว **บันทึกในเครื่อง** การบันทึกยังไม่เปิดเส้นทางสาธารณะ
    - หาก 443 มีแอปสาธารณะที่ `/` อยู่แล้วและตรวจผ่าน ให้กด **เชื่อม Gemini** เพื่อพิจารณาสงวนพาธแทนการบันทึกก่อน ยืนยันเฉพาะเมื่อคุณดูแลและเชื่อถือทุกแอปบน HTTPS เดียวกัน และพาธใหม่ยังไม่ถูกใช้งาน เมื่อยกเลิก ค่าที่บันทึกไว้และคู่เดิมไม่เปลี่ยน
-3. กด **เชื่อม Gemini** ตรวจโฟลเดอร์ สิทธิ์ และปลายทางใน Windows ถ้ายินยอมให้เปิด [Funnel สาธารณะ](https://tailscale.com/docs/features/tailscale-funnel) จึงกด **Allow Gemini** URL มาตรฐานลงท้ายด้วย `/comgu/mcp` ไม่มีเลขพอร์ต ไม่ต้องเปิดเทอร์มินัล ไม่ทับเส้นทางของแอปอื่น เปิด ComGu ไว้ตลอดการใช้งาน เมื่อเปลี่ยนจาก URL เดิม ให้ใช้ข้อมูลจับคู่ชุดใหม่ทั้งชุด
+3. กด **เชื่อม Gemini** ตรวจโฟลเดอร์ สิทธิ์ และปลายทางในหน้าต่างยืนยันของ ComGu ถ้ายินยอมให้เปิด [Funnel สาธารณะ](https://tailscale.com/docs/features/tailscale-funnel) จึงกด **Allow Gemini** URL มาตรฐานลงท้ายด้วย `/comgu/mcp` ไม่มีเลขพอร์ต ไม่ต้องเปิดเทอร์มินัล ไม่ทับเส้นทางของแอปอื่น เปิด ComGu ไว้ตลอดการใช้งาน เมื่อเปลี่ยนจาก URL เดิม ให้ใช้ข้อมูลจับคู่ชุดใหม่ทั้งชุด
 4. ใน [Gemini บนเว็บ](https://gemini.google.com/apps) เลือก **Connected Apps → Custom apps** ใส่ **MCP URL** ของ ComGu แล้วเปิด **Advanced features → Show more** เพื่อใส่ **Client ID** กับ **Client Secret** ส่วน **Pairing code** ใช้ครั้งเดียวภายใน 5 นาทีที่หน้าอนุญาตของ ComGu เท่านั้น ห้ามใส่ค่าเหล่านี้ในแชต ถ้าใช้คู่เดิมได้ ไม่ต้องลงทะเบียนใหม่ เส้นทางหนึ่งเชื่อมได้สูงสุด **8 บัญชี Gemini** พร้อมกัน — กด **เพิ่มบัญชี Gemini** เพื่อสร้าง Client ID, Client Secret และ Pairing code ชุดใหม่สำหรับบัญชีถัดไป โดยบัญชีเดิมไม่ถูกตัดออก
 5. พิมพ์ `@` เลือกแอป ComGu แล้วขอให้อ่าน `hello.txt` โดยไม่เฉลยเนื้อหา เทียบคำตอบกับไฟล์จริงและดู **Activity** ว่าคำขอ `read` สำเร็จ การมี URL หรือเห็นแค่รายการเครื่องมือยังไม่พอ
 6. เมื่ออ่านไฟล์แรกผ่านแล้ว ค่อยเปิดโฟลเดอร์เพิ่มเติมทีละอันและยืนยันขอบเขตใหม่ ระบุชื่อโฟลเดอร์ทุกครั้งเมื่อมีหลายโฟลเดอร์ การแก้ไฟล์ต้องอนุญาตเพิ่ม หยุดใช้ด้วย **Disconnect Gemini** (ตัดทุกบัญชีของเส้นทางนั้น) และยกเลิกการเชื่อมใน Gemini ด้วย ไม่ใช่แค่ซ่อนข้อมูลจับคู่
@@ -112,7 +112,9 @@ macOS builds ต้องใช้ **macOS 12 Monterey or newer**. สำหร�
 | --- | --- | --- |
 | **ComGu Core** | files, search, patch, terminal, project jobs | `read`, `view_image`, `find`, `apply_patch`, `files_patch_v1`, `exec_command`, `write_stdin`, `run_project_task`, `job_status`, `job_logs`, `cancel_job` (+ `session`, `agents` เมื่อเปิดใช้) |
 | **ComGu Desktop** | capability-gated desktop observation/control | `observe`, `computer` |
-| **Gemini (Windows)** | MCP เดียว ใช้ชุดเครื่องมือเดียวกับ Core + Desktop | `read`, `view_image`, `find`, `apply_patch`, `files_patch_v1`, `exec_command`, `write_stdin`, `run_project_task`, `job_status`, `job_logs`, `cancel_job`, `observe`, `computer` |
+| **Gemini (Windows, Linux)** | MCP เดียว ใช้ชุดเครื่องมือเดียวกับ Core + Desktop | `read`, `view_image`, `find`, `apply_patch`, `files_patch_v1`, `exec_command`, `write_stdin`, `run_project_task`, `job_status`, `job_logs`, `cancel_job`, `observe`, `computer` |
+
+บน Linux (Ubuntu) Gemini ใช้ connector เดียวกับ Windows: ตรวจเส้นทางด้วย `tailscale` CLI, จองพาธ `/comgu` ผ่าน Tailscale LocalAPI บน Unix socket (`/run/tailscale/tailscaled.sock` หรือกำหนดเองด้วย `COMGU_TAILSCALE_SOCKET`), รองรับ zrok v2 และรันงานโปรเจกต์ด้วย Node/npm ของระบบ; `observe`/`computer` ใช้สิทธิ์ Desktop ของ Linux (X11/Wayland) ที่เปิดใน Settings
 
 `ComGu Desktop` พร้อมใช้งานบน Windows และบน Linux graphical sessions ที่ adapter พิสูจน์ capability ได้จริง. Wayland จะยอมให้ coordinate pointer action เฉพาะเมื่อมี authoritative frame เดียวกับ input stream; ถ้าพิสูจน์ไม่ได้จะ fail closed. macOS ใช้ Core เท่านั้นในรุ่นนี้
 

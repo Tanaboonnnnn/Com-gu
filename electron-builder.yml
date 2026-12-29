@@ -148,6 +148,9 @@ linux:
       to: runtime-icon.png
     - from: resources/packaging/native/linux/${arch}/node_modules/@img/sharp-libvips-linux-${arch}/README.md
       to: THIRD-PARTY-NOTICES-sharp-libvips-linux-${arch}.md
+    - from: extras/gemini-preview
+      to: gemini-preview
+      filter: ['boundary.mjs', 'gateway.mjs', 'pairing.mjs', 'run-gateway.mjs', 'pair-local.mjs', 'README.md', 'zrok-ingress.mjs']
     - from: resources/packaging/tunnel/linux/${arch}
       to: tunnel
       filter: ['**/*']

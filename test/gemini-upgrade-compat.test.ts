@@ -21,7 +21,7 @@ import { seedUpgradeProfile } from '../scripts/gemini-upgrade-fixture.mjs';
 // Same platform split as gemini-flow: no platform spoofing, real scoped
 // workspace and protected loopback gateway on every OS.
 const start: typeof startGeminiConnection = async options => {
-  if (process.platform === 'win32') return startGeminiConnection(options);
+  if (process.platform === 'win32' || process.platform === 'linux') return startGeminiConnection(options);
   const workspace = await createGeminiWorkspaceCore(options.selectedRoot);
   try {
     const gateway = await startDesktopCandidate({

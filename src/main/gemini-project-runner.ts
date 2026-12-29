@@ -1,8 +1,9 @@
 /** Fixed project tasks only. Shares the native OS-confining ComGu executor, not
  * the numeric and interactive terminal session API. No raw child handle or
  * output is ever returned to a remote caller. */
-import type { ChildProcess } from 'node:child_process';
-import { promises as fs } from 'node:fs';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { accessSync, constants, existsSync, promises as fs, statSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { requireCommandSandbox, spawnSandboxedCommand } from './run/command-sandbox.js';
 import { terminateProcessTree } from './exec.js';
@@ -36,7 +37,28 @@ function systemPath(value:string|undefined) {
   }
   return value as string;
 }
-function fixedCommand(task:GeminiProjectTask) {
+function linuxExecutable(name:string) {
+  const dirs=['/usr/local/bin','/usr/bin','/bin','/snap/bin',...(process.env.PATH??'').split(':').filter(Boolean)];
+  for(const dir of dirs){
+    const candidate=path.join(dir,name);
+    try{
+      if(existsSync(candidate)&&statSync(candidate).isFile()){accessSync(candidate,constants.X_OK);return candidate;}
+    }catch{/* keep looking */}
+  }
+  throw new Error('PROJECT_TASK_LINUX_BOOTSTRAP_UNAVAILABLE');
+}
+function fixedCommand(task:GeminiProjectTask,platform:NodeJS.Platform=process.platform) {
+  if(platform!=='win32'){
+    // System-installed Node/npm only; the project and request never choose the runtime.
+    const npm=linuxExecutable('npm'),node=linuxExecutable('node');
+    const dirs=[path.dirname(node),path.dirname(npm),'/usr/bin','/bin'].filter((value,index,all)=>all.indexOf(value)===index);
+    const env:NodeJS.ProcessEnv={
+      PATH:dirs.join(':'),HOME:os.homedir(),CI:'1',
+      NPM_CONFIG_USERCONFIG:'/dev/null',NPM_CONFIG_UPDATE_NOTIFIER:'false',
+      NPM_CONFIG_CACHE:path.join(os.tmpdir(),'comgu-npm-cache')
+    };
+    return {command:[npm,'--offline','--no-audit','--no-fund','--ignore-scripts','--logs-max=0','--prefix','.','run',task],env};
+  }
   // Only administrator-installed Windows PowerShell/Node are eligible. Their
   // locations and env come from the service process, never from the project or
   // request. No shell startup/profile, execution policy override, or host PATH.
@@ -69,7 +91,7 @@ function fixedCommand(task:GeminiProjectTask) {
   return {nodeRuntimeDirectory:runtimeSource,command:[powershell,'-NoLogo','-NoProfile','-NonInteractive','-Command',script],env};
 }
 
-export async function runGeminiProjectTask(input:GeminiProjectTaskInput):Promise<Result> {
+export async function runGeminiProjectTask(input:GeminiProjectTaskInput,platform:NodeJS.Platform=process.platform):Promise<Result> {
   const {root,task,signal,authorize,onOutput}=input;
   if(!tasks.has(task)||!checkScope(input.scope)||typeof authorize!=='function'||!signal)deny();
   const scope=Object.freeze({principal:input.scope.principal,grantId:input.scope.grantId});
@@ -82,20 +104,28 @@ export async function runGeminiProjectTask(input:GeminiProjectTaskInput):Promise
   await requireGrant();
   await checkProject(root);
   const roots=Object.freeze([root]);
-  requireCommandSandbox({roots,cwd:root}); // No environment preparation or local spawn on unsupported hosts.
-  const fixed=fixedCommand(task);
+  if(platform==='win32') requireCommandSandbox({roots,cwd:root}); // No environment preparation or local spawn on unsupported hosts.
+  const fixed=fixedCommand(task,platform);
   async function revalidate(){
     await checkProject(root);
     await requireGrant();
   }
   await revalidate();
-  const launch=await spawnSandboxedCommand({...fixed,roots,cwd:root,tty:false,revalidate});
-  if(launch.kind!=='child'){
-    // A PTY violates the noninteractive contract. Retire the unexpected private handle.
-    try{launch.process.kill();}catch{ /* no success evidence */ }
-    throw new Error('PROJECT_TASK_INVALID_NATIVE_HANDLE');
+  let child:ChildProcess;
+  if(platform==='win32'){
+    const launch=await spawnSandboxedCommand({...fixed,roots,cwd:root,tty:false,revalidate});
+    if(launch.kind!=='child'){
+      // A PTY violates the noninteractive contract. Retire the unexpected private handle.
+      try{launch.process.kill();}catch{ /* no success evidence */ }
+      throw new Error('PROJECT_TASK_INVALID_NATIVE_HANDLE');
+    }
+    child=launch.process;
+  }else{
+    await revalidate();
+    child=spawn(fixed.command[0]!,fixed.command.slice(1),{
+      cwd:root,env:fixed.env,stdio:['pipe','pipe','pipe'],shell:false,detached:true,windowsHide:true
+    });
   }
-  const child:ChildProcess=launch.process;
   return await new Promise<Result>((resolve,reject)=>{
     let stopped=false,terminating=false,finished=false,checking=false,reported=false;
     let watch:ReturnType<typeof setInterval>|undefined;

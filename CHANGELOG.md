@@ -1,5 +1,14 @@
 # Changelog
 
+## [4.5.0]
+
+- Gemini now runs on Linux (Ubuntu and other distributions) with the same connector as Windows: Setup → Connect Gemini, per-folder Gemini toggles, **+ Gemini** folder approval, pairing, **Add Gemini account**, **Disconnect Gemini**, **Create new OAuth pairing** and **Stop this zrok connection**.
+- Linux route checks use the installed `tailscale` CLI (`status --json`, `serve status --json`) from fixed paths or `PATH`, and the local port check reads `/proc/net/tcp` and `/proc/net/tcp6`. The `/comgu` path reservation and dedicated `:8443` / `:10000` Funnel routes use the same If-Match ServeConfig transaction through the daemon Unix socket LocalAPI (`/run/tailscale/tailscaled.sock`, `/var/run/tailscale/tailscaled.sock`, `$XDG_RUNTIME_DIR/tailscale/tailscaled.sock`, or `COMGU_TAILSCALE_SOCKET`). No Windows helper is shipped on Linux.
+- zrok v2 hosted routes work on Linux the same way as Windows: Reserved Name, public-link proof, auto-resume and up to 8 paired accounts.
+- Gemini unified tools are available on Linux: `read`, `view_image`, `find`, `apply_patch`, `files_patch_v1`, `exec_command`, `write_stdin`, `run_project_task`, `job_status`, `job_logs`, `cancel_job`, `observe` and `computer`. Desktop tools follow the existing Linux Desktop permissions (X11/Wayland driver). Project tasks run the existing `test`, `build` or `typecheck` script with system-installed Node/npm and a minimal environment, with the same local approval, grant revalidation and withheld output; Linux has no MXC AppContainer, so the task runs as the current user in the approved folder.
+- Linux AppImage and .deb packages now include the Gemini gateway runtime files (`extras/gemini-preview`), which were previously bundled only in the Windows installer.
+- Gemini setup wording is platform-neutral, and the confirmation prompt names the platform sandbox or project folder.
+
 ## [4.4.0]
 
 - Background typing: `type` and `keypress` accept `window` and `delivery` (`auto` by default). With a target window they post `WM_CHAR` / `WM_KEYDOWN` to the window's focused control without stealing focus, and fall back to foreground `SendInput` when no focused control accepts posted input; `delivery: 'background'` refuses with `BACKGROUND_UNAVAILABLE` and a hint instead. Background keypress covers a single non-modifier key; chords use foreground delivery.

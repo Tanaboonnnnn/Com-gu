@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { promises as fs } from 'node:fs';
+import { existsSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, type ChildProcess } from 'node:child_process';
@@ -12,6 +12,7 @@ const native = vi.hoisted(()=>({spawn: vi.fn(), stop: vi.fn(), preflight: vi.fn(
 vi.mock('../src/main/run/command-sandbox.js',()=>({spawnSandboxedCommand:native.spawn,requireCommandSandbox:native.preflight}));
 vi.mock('../src/main/exec.js',()=>({terminateProcessTree:native.stop}));
 import { runGeminiProjectTask } from '../src/main/gemini-project-runner.js';
+const run = (i: Parameters<typeof runGeminiProjectTask>[0]) => runGeminiProjectTask(i, 'win32');
 
 function child() {
   return Object.assign(new EventEmitter(), {pid:4781, exitCode:null, signalCode:null, stdout:new PassThrough(),stderr:new PassThrough(),stdin:Object.assign(new EventEmitter(),{end:vi.fn()})}) as unknown as ChildProcess;
@@ -35,7 +36,7 @@ function deferred<T>() { let resolve!:(v:T)=>void; const promise=new Promise<T>(
 describe('Gemini authorized workspace project runner',()=>{
   it('uses only the bounded MXC backend with one canonical root, fixed task and no inherited secrets',async()=>{
     const i=input(), p=child();native.spawn.mockResolvedValue({kind:'child',process:p});
-    const done=runGeminiProjectTask(i);
+    const done=run(i);
     await vi.waitFor(()=>expect(p.listenerCount('exit')).toBe(1));
     const req=native.spawn.mock.calls[0]![0];
     expect(req).toMatchObject({roots:[root],cwd:root,tty:false});expect(req.command.join(' ')).not.toContain(root);
@@ -48,28 +49,28 @@ describe('Gemini authorized workspace project runner',()=>{
     expect(await done).toEqual({exitCode:17});expect(JSON.stringify(i.onOutput.mock.calls)).not.toContain('private-project-secret');
   });
   it('rejects unsupported names, missing/live-denied permission and symlinked project before spawn',async()=>{
-    await expect(runGeminiProjectTask({...input(),task:'custom task' as 'build'})).rejects.toThrow();
-    await expect(runGeminiProjectTask({...input(),authorize:async()=>false})).rejects.toThrow();
+    await expect(run({...input(),task:'custom task' as 'build'})).rejects.toThrow();
+    await expect(run({...input(),authorize:async()=>false})).rejects.toThrow();
     await fs.unlink(path.join(root,'package.json'));
     const other=path.join(root,'elsewhere');await fs.mkdir(other);
     await fs.symlink(other,path.join(root,'package.json'),process.platform==='win32'?'junction':'dir');
-    await expect(runGeminiProjectTask(input())).rejects.toThrow();expect(native.spawn).not.toHaveBeenCalled();
+    await expect(run(input())).rejects.toThrow();expect(native.spawn).not.toHaveBeenCalled();
   });
   it('fails closed if the required Windows AppContainer bootstrap path is missing or malformed',async()=>{
     for(const setting of [undefined,'relative\\profile','\\\\server\\share']){
       vi.stubEnv('LOCALAPPDATA',setting);
-      await expect(runGeminiProjectTask(input())).rejects.toThrow('PROJECT_TASK_WINDOWS_BOOTSTRAP_UNAVAILABLE');
+      await expect(run(input())).rejects.toThrow('PROJECT_TASK_WINDOWS_BOOTSTRAP_UNAVAILABLE');
       expect(native.spawn).not.toHaveBeenCalled();
     }
   });
   it('does not launch an unrestricted fallback after backend unavailability',async()=>{
     native.spawn.mockRejectedValue(new Error('no supported sandbox'));
-    await expect(runGeminiProjectTask(input())).rejects.toThrow();expect(native.spawn).toHaveBeenCalledTimes(1);
+    await expect(run(input())).rejects.toThrow();expect(native.spawn).toHaveBeenCalledTimes(1);
   });
   it('handles revocation while the original native handle is pending and waits for real exit',async()=>{
     const i=input(),ctrl=new AbortController(),p=child(),opening=deferred<unknown>();
     native.spawn.mockReturnValue(opening.promise); let settled=false;
-    const done=runGeminiProjectTask({...i,signal:ctrl.signal}).finally(()=>{settled=true;});
+    const done=run({...i,signal:ctrl.signal}).finally(()=>{settled=true;});
     await vi.waitFor(()=>expect(native.spawn).toHaveBeenCalledTimes(1));ctrl.abort();
     opening.resolve({kind:'child',process:p});
     await vi.waitFor(()=>expect(native.stop).toHaveBeenCalledWith(p.pid,true));
@@ -77,10 +78,10 @@ describe('Gemini authorized workspace project runner',()=>{
   });
   it('revalidates inside the native launch boundary after async setup; no launch on revoked grant',async()=>{
     const i=input();native.spawn.mockImplementation(async req=>{i.authorize.mockResolvedValue(false);await req.revalidate();throw new Error('unexpected launch');});
-    await expect(runGeminiProjectTask(i)).rejects.toThrow('DENIED');expect(native.stop).not.toHaveBeenCalled();
+    await expect(run(i)).rejects.toThrow('DENIED');expect(native.stop).not.toHaveBeenCalled();
   });
   it('detects a revoked live grant without another client message and withholds output',async()=>{
-    const i=input(),p=child();native.spawn.mockResolvedValue({kind:'child',process:p});const done=runGeminiProjectTask(i);
+    const i=input(),p=child();native.spawn.mockResolvedValue({kind:'child',process:p});const done=run(i);
     await vi.waitFor(()=>expect(p.listenerCount('exit')).toBe(1));
     i.authorize.mockResolvedValue(false);await vi.waitFor(()=>expect(native.stop).toHaveBeenCalledWith(p.pid,true),{timeout:2500});
     p.emit('exit',null,'SIGTERM');expect((await done).exitCode).toBeNull();
@@ -88,7 +89,7 @@ describe('Gemini authorized workspace project runner',()=>{
   it('preserves a numeric nonzero native exit after a stop request without cancellation evidence',async()=>{
     const i=input(),ctrl=new AbortController(),p=child();
     native.spawn.mockResolvedValue({kind:'child',process:p});
-    const done=runGeminiProjectTask({...i,signal:ctrl.signal});
+    const done=run({...i,signal:ctrl.signal});
     await vi.waitFor(()=>expect(p.listenerCount('exit')).toBe(1));
     ctrl.abort();await vi.waitFor(()=>expect(native.stop).toHaveBeenCalledWith(p.pid,true));
     p.emit('exit',7,null);expect(await done).toEqual({exitCode:7});
@@ -96,13 +97,13 @@ describe('Gemini authorized workspace project runner',()=>{
   it('does not claim cancelled when a completed native process wins a pending stop',async()=>{
     const i=input(),ctrl=new AbortController(),p=child(),opening=deferred<unknown>();
     native.spawn.mockReturnValue(opening.promise);
-    const done=runGeminiProjectTask({...i,signal:ctrl.signal});
+    const done=run({...i,signal:ctrl.signal});
     await vi.waitFor(()=>expect(native.spawn).toHaveBeenCalledTimes(1));ctrl.abort();
     Object.defineProperty(p,'exitCode',{value:0});opening.resolve({kind:'child',process:p});
     expect(await done).toEqual({exitCode:0});expect(native.stop).not.toHaveBeenCalled();
   });
   it('cannot infer successful completion or cancellation from an unknown native close',async()=>{
-    const i=input(),p=child();native.spawn.mockResolvedValue({kind:'child',process:p});const done=runGeminiProjectTask(i);
+    const i=input(),p=child();native.spawn.mockResolvedValue({kind:'child',process:p});const done=run(i);
     await vi.waitFor(()=>expect(p.listenerCount('close')).toBe(1));
     p.emit('close',null,null);expect(await done).toEqual({exitCode:null});
   });
@@ -151,7 +152,7 @@ describe('Gemini authorized workspace project runner',()=>{
         "if(!deniedRead||!deniedWrite)process.exit(42);",
         "fs.writeFileSync('task-ran.txt','inside-ok');"
       ].join('\n'));
-      const done=await runGeminiProjectTask({...input(),root:project,task:'test',signal:AbortSignal.timeout(45000)});
+      const done=await run({...input(),root:project,task:'test',signal:AbortSignal.timeout(45000)});
       await pipesClosed;
       expect(done,'Bounded native fixture diagnostics: '+diagnostics).toEqual({exitCode:0});
       expect(await fs.readFile(path.join(project,'task-ran.txt'),'utf8')).toBe('inside-ok');
@@ -185,5 +186,27 @@ describe('Gemini authorized workspace project runner',()=>{
     const {stdout}=await promisify(execFile)(process.execPath,['--input-type=module','-e',source],{cwd:root});
     expect(JSON.parse(stdout)).toEqual({unique:3,bytes:['alpha','beta','beta'],denied:true});
   });
+});
 
+describe('Gemini authorized workspace project runner on Linux',()=>{
+  it('runs a fixed npm task with a minimal environment and withholds output',async()=>{
+    const i=input();
+    await fs.writeFile(path.join(root,'package.json'),JSON.stringify({name:'local-fixture',version:'1.0.0',scripts:{test:'node fixture.cjs'}}));
+    await fs.writeFile(path.join(root,'fixture.cjs'),"require('node:fs').writeFileSync('task-ran.txt','inside-ok');console.log('private-project-secret');");
+    const done=await runGeminiProjectTask({...i,task:'test',signal:AbortSignal.timeout(60000)},'linux');
+    expect(done).toEqual({exitCode:0});
+    expect(await fs.readFile(path.join(root,'task-ran.txt'),'utf8')).toBe('inside-ok');
+    expect(JSON.stringify(i.onOutput.mock.calls)).not.toContain('private-project-secret');
+  },70000);
+  it('never spawns on a revoked grant',async()=>{
+    const i=input();
+    await expect(runGeminiProjectTask({...i,authorize:async()=>false},'linux')).rejects.toThrow();
+  });
+  it.skipIf(['/usr/local/bin/node','/usr/bin/node','/bin/node','/snap/bin/node'].some(p=>{try{return existsSync(p);}catch{return false;}}))('fails closed without a system Node/npm bootstrap',async()=>{
+    const i=input();
+    const saved=process.env.PATH;
+    process.env.PATH='/nonexistent-comgu-path';
+    try{ await expect(runGeminiProjectTask(i,'linux')).rejects.toThrow('PROJECT_TASK_LINUX_BOOTSTRAP_UNAVAILABLE'); }
+    finally{ process.env.PATH=saved; }
+  });
 });

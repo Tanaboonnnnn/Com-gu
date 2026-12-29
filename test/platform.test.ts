@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { defaultConfig, effectiveCapabilities } from '../src/main/config.js';
-import { capabilitiesForPlatform, desktopAutomationSupported, hostPlatformInfo } from '../src/main/platform.js';
+import { capabilitiesForPlatform, desktopAutomationSupported, geminiSupported, hostPlatformInfo } from '../src/main/platform.js';
 import { surfaceIsUseful } from '../src/main/mcp/surfaces.js';
 import { serverInstructions } from '../src/main/mcp/instructions.js';
 import { unifiedExecEnvForPlatform } from '../src/main/codex/unified-exec-constants.js';
@@ -23,6 +23,11 @@ const allCapabilities = (): Capabilities => ({
 });
 
 describe('cross-platform product surface', () => {
+  it('enables the Gemini connector on Windows and Linux only', () => {
+    expect(geminiSupported('win32')).toBe(true);
+    expect(geminiSupported('linux')).toBe(true);
+    expect(geminiSupported('darwin')).toBe(false);
+  });
   it.each(['darwin', 'linux'] as const)('keeps Core fully usable while leaving Desktop off by default on %s', (platform) => {
     const config = defaultConfig(platform);
     expect(config.capabilities).toMatchObject({

@@ -14,7 +14,7 @@ type Runner = (p: {root:string; task:Task; scope:Scope; signal:AbortSignal;
   authorize(scope:Scope):Promise<boolean>; onOutput(chunk:string):void}) => Promise<{exitCode:number|null;cancelled?:true}>;
 type Consent = {kind:'project'; root:string; task:Task};
 interface Options {
-  driver(): DesktopDriver;
+  driver(): DesktopDriver | Promise<DesktopDriver>;
   confirm(value:Consent, signal?:AbortSignal): Promise<boolean>;
   workspaceNames(): readonly string[];
   workspaceKey: string;
@@ -41,7 +41,7 @@ const scopeFields: Record<string,Record<string,unknown>> = {
   cancel_job:{job_id:id}
 };
 const descriptions: Record<string,string> = {
-  run_project_task:'Queue a locally approved Node project test, build or typecheck in the ComGu Windows sandbox. Use a unique request_id for a new run and reuse it if a reply is lost. Returns a job_id.',
+  run_project_task:'Queue a locally approved Node project test, build or typecheck in the approved project folder. Use a unique request_id for a new run and reuse it if a reply is lost. Returns a job_id.',
   job_status:'Read an existing project job status and actual exit code without starting a new run.',
   job_logs:'Read a bounded page of available job log events using a cursor. Raw command output is not shared by default.',
   cancel_job:'Ask the native backend to stop a project job. Cancelling is not confirmed cancelled.'

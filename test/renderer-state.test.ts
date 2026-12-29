@@ -581,7 +581,7 @@ it('toggles folder authority from the Home row and repaints only from the main-p
   expect(doc.querySelector<HTMLInputElement>('.root .sw input.root-enabled-toggle')!.checked).toBe(false);
 });
 
-it('offers one unified Gemini toggle and independent GPT control only on Windows', async () => {
+it('offers one unified Gemini toggle and independent GPT control on Windows and Linux', async () => {
   const writes: object[] = [];
   let remote: any;
   const mounted = await mountDesktop({ platform: { family: 'windows', desktopAutomation: true } }, {
@@ -614,6 +614,10 @@ it('offers one unified Gemini toggle and independent GPT control only on Windows
   await settle();
   expect(writes.at(-1)).toEqual({ enabled: true, gemini: 'edit' });
   remote.platform.family = 'linux';
+  mounted.push(structuredClone(remote));
+  expect(doc.getElementById('addGeminiFolder')!.hidden).toBe(false);
+  expect(control('gemini-toggle')).not.toBeNull();
+  remote.platform.family = 'macos';
   mounted.push(structuredClone(remote));
   expect(doc.getElementById('addGeminiFolder')!.hidden).toBe(true);
   expect(control('gemini-toggle')).toBeNull();
@@ -899,12 +903,20 @@ it('fails closed on status errors and ignores a slow Gemini status after permiss
   expect((doc.getElementById('geminiCheck') as HTMLButtonElement).disabled).toBe(false);
 });
 
-it.each(['linux', 'macos'])('does not offer or inspect Windows Gemini pairing on %s', async family => {
+it('does not offer or inspect Gemini pairing on macOS', async () => {
   const getGeminiCandidateSetup = vi.fn(async () => ({ ok: true, data: true }));
-  const mounted = await mountDesktop({ platform: { family, desktopAutomation: family === 'linux' } },
+  const mounted = await mountDesktop({ platform: { family: 'macos', desktopAutomation: false } },
     { getGeminiCandidateSetup });
   expect(mounted.window.document.getElementById('geminiCandidateSetup')!.hidden).toBe(true);
   expect(getGeminiCandidateSetup).not.toHaveBeenCalled();
+});
+
+it('offers and inspects Gemini pairing on Linux', async () => {
+  const getGeminiCandidateSetup = vi.fn(async () => ({ ok: true, data: { state: 'missing', configPath: 'fixture' } }));
+  const mounted = await mountDesktop({ platform: { family: 'linux', desktopAutomation: true } },
+    { getGeminiCandidateSetup });
+  expect(mounted.window.document.getElementById('geminiCandidateSetup')!.hidden).toBe(false);
+  expect(getGeminiCandidateSetup).toHaveBeenCalled();
 });
 
 it('drops a late pairing reply if the approved folder changed while waiting', async () => {

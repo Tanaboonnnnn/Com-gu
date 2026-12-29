@@ -10,6 +10,7 @@ import { geminiRoots } from '../shared/gemini-roots.js';
 import { isPathIssuer } from './gemini-route.js';
 import { GEMINI_SHARED_MOUNTS } from './gemini-path.js';
 import { createGeminiSetup } from './gemini-setup.js';
+import { geminiSupported } from './platform.js';
 import { offerZrokBrowserHandoff } from './gemini-zrok-handoff.js';
 import { logError, logInfo, logWarn } from './logger.js';
 import { writePerfReadyMarker } from './perf-marker.js';
@@ -346,7 +347,7 @@ const desktopBootstrap = app.whenReady().then(async () => {
 
   // From here on a second launch may safely focus/recreate the window: renderer security policy
   // is installed and the renderer's fixed IPC methods already have handlers before it can load.
-  if (process.platform === 'win32') {
+  if (geminiSupported()) {
     geminiSetup = createGeminiSetup(userData, async (route, purpose, reservation) => {
       if (!window || window.isDestroyed()) return false;
       const owner = window;

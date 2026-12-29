@@ -5,7 +5,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { serveConfig } from '../src/main/gemini-serve-client.js';
 
 const mocks = vi.hoisted(() => ({
-  spawn: vi.fn(), platform: vi.fn(() => 'win32'), arch: vi.fn(() => 'x64'), oldHTTP: vi.fn(() => {
+  spawn: vi.fn(), platform: vi.fn(() => 'win32'), arch: vi.fn(() => 'x64'),
+  oldHTTP: vi.fn<(options: Record<string, unknown>, callback: (res: unknown) => void) => unknown>(() => {
     throw new Error('Direct Node HTTP fixture must not be used');
   })
 }));
@@ -107,7 +108,7 @@ it('refuses unsupported hosts or architecture and invalid CAS without spawning',
     await expect(serveConfig.write(body,digest('{}'))).rejects.toThrow(refuse);
   mocks.arch.mockReturnValue('ia32');
   await expect(serveConfig.read()).rejects.toThrow(refuse);
-  mocks.platform.mockReturnValue('linux');
+  mocks.platform.mockReturnValue('darwin');
   await expect(serveConfig.read()).rejects.toThrow(refuse);
   expect(mocks.spawn).not.toHaveBeenCalled();
   expect(mocks.oldHTTP).not.toHaveBeenCalled();
@@ -121,4 +122,61 @@ it('does not expose a malformed acknowledgment or attempt a fallback when the he
   await expect(serveConfig.read()).rejects.toThrow(refuse);
   expect(mocks.spawn).toHaveBeenCalledTimes(2);
   expect(mocks.oldHTTP).not.toHaveBeenCalled();
+});
+
+function linuxResponse(status: number, headers: Record<string, string>, payload: string) {
+  const request = Object.assign(new EventEmitter(), { end: vi.fn(), destroy: vi.fn() });
+  mocks.oldHTTP.mockImplementationOnce((_options: Record<string, unknown>, callback: (res: unknown) => void) => {
+    const response = Object.assign(new EventEmitter(), { statusCode: status, headers, resume: vi.fn() });
+    callback(response);
+    queueMicrotask(() => {
+      if (payload) response.emit('data', Buffer.from(payload));
+      response.emit('end');
+    });
+    return request;
+  });
+  return request;
+}
+
+it('uses the Linux daemon Unix socket LocalAPI with If-Match and validates the ETag', async () => {
+  mocks.platform.mockReturnValue('linux');
+  vi.stubEnv('COMGU_TAILSCALE_SOCKET', '/run/tailscale/tailscaled.sock');
+  try {
+    const body = JSON.stringify({ Web: { 'host:443': { Handlers: {} } } });
+    const tag = digest(body);
+    linuxResponse(200, { etag: tag }, body);
+    await expect(serveConfig.read()).resolves.toEqual({ config: JSON.parse(body), etag: tag });
+    const [options] = mocks.oldHTTP.mock.calls[0]!;
+    expect(options).toMatchObject({ socketPath: '/run/tailscale/tailscaled.sock', path: '/localapi/v0/serve-config', method: 'GET' });
+    expect((options.headers as Record<string, string>).Host).toBe('local-tailscaled.sock');
+    const next = { Web: { sibling: true } };
+    const writer = linuxResponse(200, {}, '');
+    await serveConfig.write(next, tag);
+    const [writeOptions] = mocks.oldHTTP.mock.calls[1]!;
+    expect(writeOptions).toMatchObject({ method: 'POST', headers: { Host: 'local-tailscaled.sock', 'If-Match': tag, 'Content-Type': 'application/json' } });
+    expect(writer.end).toHaveBeenCalledWith(Buffer.from(JSON.stringify(next)));
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  } finally { vi.unstubAllEnvs(); }
+});
+
+it('refuses stale, unauthorized, malformed or mismatched Linux LocalAPI replies', async () => {
+  mocks.platform.mockReturnValue('linux');
+  vi.stubEnv('COMGU_TAILSCALE_SOCKET', '/run/tailscale/tailscaled.sock');
+  try {
+    const body = '{}';
+    for (const [status, headers, payload] of [
+      [412, {}, ''], [401, {}, ''], [500, {}, ''],
+      [200, { etag: digest(body) }, '{"other":true}'],
+      [200, { etag: 'a'.repeat(64) }, body],
+      [200, { etag: digest(body), 'content-encoding': 'gzip' }, body]
+    ] as const) {
+      linuxResponse(status, { ...headers }, payload);
+      await expect(serveConfig.read()).rejects.toThrow(refuse);
+    }
+    linuxResponse(412, {}, '');
+    await expect(serveConfig.write({}, digest('{}'))).rejects.toThrow(refuse);
+    linuxResponse(200, {}, 'unexpected');
+    await expect(serveConfig.write({}, digest('{}'))).rejects.toThrow(refuse);
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  } finally { vi.unstubAllEnvs(); }
 });

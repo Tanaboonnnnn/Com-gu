@@ -645,7 +645,7 @@ function rootRow(root: AppState['config']['roots'][number]): HTMLElement {
   const path = el('span', '', root.path);
   path.title = root.path;
   row.append(icon('i-folder'), label, path);
-  if (state?.platform?.family === 'windows') {
+  if (state?.platform?.family === 'windows' || state?.platform?.family === 'linux') {
     row.classList.add('root-multi');
     row.append(rename, remove, providerControls(root));
     return row;
@@ -778,7 +778,7 @@ function apply(next: AppState): void {
   }
 
   // ---- folders
-  const showGeminiFolders = next.platform?.family === 'windows';
+  const showGeminiFolders = next.platform?.family === 'windows' || next.platform?.family === 'linux';
   $('addGeminiFolder').hidden = !showGeminiFolders;
   $('providerNote').hidden = !showGeminiFolders;
   $('addFolder').querySelector('span')!.textContent = showGeminiFolders ? 'GPT' : tr('common.add');
@@ -1470,7 +1470,7 @@ $('readOnlyBtn').addEventListener('click', () => {
 
 $('addFolder').addEventListener('click', () => void addFolder());
 $('addGeminiFolder').addEventListener('click', async () => {
-  if (state?.platform?.family !== 'windows') return;
+  if (state?.platform?.family !== 'windows' && state?.platform?.family !== 'linux') return;
   const next = await run(api.addGeminiRoot());
   if (next) apply(next);
 });
@@ -1634,9 +1634,9 @@ async function checkGeminiSetup(notice?: MessageKey, explicit = false): Promise<
 }
 
 function syncGeminiSetup(next: AppState): void {
-  const windows = next.platform?.family === 'windows';
-  $('geminiCandidateSetup').hidden = !windows;
-  if (!windows) {
+  const supported = next.platform?.family === 'windows' || next.platform?.family === 'linux';
+  $('geminiCandidateSetup').hidden = !supported;
+  if (!supported) {
     if (geminiSettings) {
       geminiGeneration++;
       geminiSettings = '';
@@ -1662,7 +1662,7 @@ $('geminiManageFolders').addEventListener('click', () => {
 $('geminiClear').addEventListener('click', clearGeminiCandidateDetails);
 geminiCheckButton.addEventListener('click', () => void checkGeminiSetup(undefined, true));
 geminiDisconnectButton.addEventListener('click', async () => {
-  if (geminiDisconnectButton.disabled || geminiDisconnectButton.hidden || state?.platform?.family !== 'windows') return;
+  if (geminiDisconnectButton.disabled || geminiDisconnectButton.hidden || (state?.platform?.family !== 'windows' && state?.platform?.family !== 'linux')) return;
   const generation = geminiGeneration;
   geminiDisconnecting = true;
   paintGeminiSetup();
@@ -1677,7 +1677,7 @@ geminiDisconnectButton.addEventListener('click', async () => {
 async function beginGeminiPairing(add: boolean): Promise<void> {
   const draft = add ? undefined : routeEditor.reservationDraft;
   const button = add ? geminiAddAccountButton : geminiPairButton;
-  if (button.disabled || (!draft && geminiStatus?.state !== 'ready') || state?.platform?.family !== 'windows') return;
+  if (button.disabled || (!draft && geminiStatus?.state !== 'ready') || (state?.platform?.family !== 'windows' && state?.platform?.family !== 'linux')) return;
   const generation = geminiGeneration;
   geminiPairing = true;
   geminiAdding = add;

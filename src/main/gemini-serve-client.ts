@@ -1,5 +1,8 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
+import { platform } from 'node:os';
 import path from 'node:path';
 import { verifiedLocalAPIExecutable } from './gemini-localapi-integrity.js';
 
@@ -18,7 +21,7 @@ const validETag = (tag: unknown): tag is string =>
 // The official Windows library establishes the same-account LocalAPI
 // connection. Never fall back to raw Node HTTP or independent CLI edits: a
 // read followed by CLI set-path cannot enforce our exact approved snapshot.
-async function exchange(op: 'read' | 'cas', input?: Buffer): Promise<Buffer> {
+async function exchangeWindows(op: 'read' | 'cas', input?: Buffer): Promise<Buffer> {
   const deadline = performance.now() + 4000;
   const executable = await verifiedLocalAPIExecutable(deadline);
   if (performance.now() >= deadline) throw unavailable();
@@ -60,6 +63,93 @@ async function exchange(op: 'read' | 'cas', input?: Buffer): Promise<Buffer> {
     });
     child.stdin.end(input);
   });
+}
+
+// On Linux the daemon exposes the same LocalAPI over its Unix socket, so the
+// exact If-Match transaction runs in-process without an external helper.
+function tailscaleSocket(): string {
+  const explicit = process.env['COMGU_TAILSCALE_SOCKET'];
+  if (explicit && path.isAbsolute(explicit)) return explicit;
+  const candidates = ['/run/tailscale/tailscaled.sock', '/var/run/tailscale/tailscaled.sock'];
+  const runtime = process.env['XDG_RUNTIME_DIR'];
+  if (runtime) candidates.push(path.join(runtime, 'tailscale', 'tailscaled.sock'));
+  candidates.push('/tmp/tailscaled.sock');
+  for (const candidate of candidates) if (existsSync(candidate)) return candidate;
+  throw unavailable();
+}
+
+function exchangeLinux(op: 'read' | 'cas', input?: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (error: Error | null, value?: Buffer) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (error) reject(error); else resolve(value ?? Buffer.alloc(0));
+    };
+    let etag: string | undefined;
+    let body: Buffer | undefined;
+    if (op === 'cas') {
+      if (!input || input.length <= etagSize || input.length > headerSize + limit || input[etagSize] !== 10) {
+        finish(unavailable());
+        return;
+      }
+      etag = input.subarray(0, etagSize).toString('latin1');
+      if (!validETag(etag)) { finish(unavailable()); return; }
+      body = input.subarray(headerSize);
+    }
+    let socketPath: string;
+    try { socketPath = tailscaleSocket(); } catch (error) { finish(error as Error); return; }
+    const headers: Record<string, string> = { Host: 'local-tailscaled.sock' };
+    if (op === 'cas') {
+      headers['If-Match'] = etag!;
+      headers['Content-Type'] = 'application/json';
+      headers['Content-Length'] = String(body!.length);
+    }
+    const request = httpRequest({
+      socketPath, path: '/localapi/v0/serve-config', method: op === 'read' ? 'GET' : 'POST', headers
+    }, response => {
+      const status = response.statusCode ?? 0;
+      if (status !== 200) { response.resume(); finish(unavailable()); return; }
+      if (op === 'cas') {
+        let ack = 0;
+        response.on('data', (chunk: Buffer) => { ack += chunk.length; });
+        response.on('end', () => finish(ack === 0 ? null : unavailable()));
+        response.on('error', () => finish(unavailable()));
+        return;
+      }
+      const tag = response.headers['etag'];
+      const encoding = response.headers['content-encoding'];
+      if (typeof tag !== 'string' || !validETag(tag) || (encoding !== undefined && encoding !== 'identity')) {
+        response.resume();
+        finish(unavailable());
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let size = 0;
+      response.on('data', (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > limit + 1) { request.destroy(); finish(unavailable()); return; }
+        chunks.push(chunk);
+      });
+      response.on('end', () => {
+        if (size > limit) { finish(unavailable()); return; }
+        const payload = Buffer.concat(chunks, size);
+        if (createHash('sha256').update(payload).digest('hex') !== tag) { finish(unavailable()); return; }
+        finish(null, Buffer.concat([Buffer.from(tag + '\n', 'latin1'), payload]));
+      });
+      response.on('error', () => finish(unavailable()));
+    });
+    timer = setTimeout(() => { request.destroy(); finish(unavailable()); }, 4000);
+    request.on('error', () => finish(unavailable()));
+    request.end(body);
+  });
+}
+
+async function exchange(op: 'read' | 'cas', input?: Buffer): Promise<Buffer> {
+  if (platform() === 'linux') return exchangeLinux(op, input);
+  return exchangeWindows(op, input);
 }
 
 export const serveConfig: ServeConfigClient = {

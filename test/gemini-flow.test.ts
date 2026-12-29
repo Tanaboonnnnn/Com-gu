@@ -38,7 +38,7 @@ vi.mock('../src/main/desktop/windows.js', () => ({ windowsDesktopDriver: () => (
 // Only the fixture transport varies by host. Exercise the real Windows starter on
 // Windows; elsewhere inject the same scoped Core and gateway, not a platform override.
 const fixtureStart: typeof startGeminiConnection = async options => {
-  if (process.platform === 'win32') return startGeminiConnection(options);
+  if (process.platform === 'win32' || process.platform === 'linux') return startGeminiConnection(options);
   const workspace = await createGeminiWorkspaceCore(options.selectedRoot);
   try {
     const gateway = await startDesktopCandidate({
@@ -81,8 +81,8 @@ async function loopbackPort() {
 const issuer = 'https://machine.tailnet.ts.net:8443';
 const redirect = 'https://oauth-redirect.googleusercontent.com/r/comgu-local-flow';
 const toolNames = (tools: { name: string }[]) => tools.map(tool => tool.name);
-const windowsTools = process.platform === 'win32' ? ['observe', 'computer'] : [];
-const windowsJobTools = process.platform === 'win32' ? ['run_project_task', 'job_status', 'job_logs', 'cancel_job'] : [];
+const desktopTools = process.platform === 'win32' ? ['observe', 'computer'] : [];
+const jobTools = process.platform === 'win32' || process.platform === 'linux' ? ['run_project_task', 'job_status', 'job_logs', 'cancel_job'] : [];
 const projectCall = { name: 'run_project_task', arguments: { task: 'test', request_id: 'flow-fixture-test' } };
 const noJobJournal = async (dir: string) => expect((await readdir(dir)).some(name => name.includes('.jobs.sqlite'))).toBe(false);
 
@@ -173,7 +173,7 @@ test('Setup requires consent, resumes a scoped local pairing and leaves ChatGPT 
     const list = async () => toolNames((await rpc('tools/list')).result.tools);
     const workspaceTools = ['read', 'view_image', 'apply_patch', 'files_patch_v1', 'exec_command', 'write_stdin'];
     const limitedTools = ['read', 'view_image', 'apply_patch', 'files_patch_v1'];
-    const enabledTools = [...workspaceTools, ...windowsTools, ...windowsJobTools];
+    const enabledTools = [...workspaceTools, ...desktopTools, ...jobTools];
     expect(await list()).toEqual(enabledTools);
     await noJobJournal(dir);
     expect(windows.observe).not.toHaveBeenCalled();
@@ -204,7 +204,7 @@ test('Setup requires consent, resumes a scoped local pairing and leaves ChatGPT 
     await noJobJournal(dir);
     expect(await readFile(path.join(root.path, 'note.txt'), 'utf8')).toBe('test workspace');
     await saveConfig({ ...config, roots: [{ ...root, enabled: false }] });
-    if (process.platform !== 'win32') {
+    if (process.platform === 'darwin') {
       // The fallback gateway uses synthetic in-process grants; exercise its observed revocation.
       expect(await list()).toEqual([]);
     }
